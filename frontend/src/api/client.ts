@@ -131,13 +131,18 @@ interface RequestOptions {
   token?: string
   /** Extra request headers — the approval requests' Idempotency-Key, for one. */
   headers?: Record<string, string>
+  /**
+   * Lets the caller stop the request — the operator console's «Yükləməni dayandır». An aborted request
+   * THROWS an AbortError, exactly like a timeout. Ignored when `timeoutMs` is also set.
+   */
+  signal?: AbortSignal
 }
 
 export async function apiRequest<T = unknown>(
   path: string,
   options: RequestOptions = {},
 ): Promise<ApiResponse<T>> {
-  const { method = 'GET', body, auth = true, timeoutMs, token: asToken, headers: extra } = options
+  const { method = 'GET', body, auth = true, timeoutMs, token: asToken, headers: extra, signal } = options
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extra }
   if (auth) {
@@ -152,7 +157,7 @@ export async function apiRequest<T = unknown>(
     // Guarded: an old WebView without AbortSignal.timeout simply gets no deadline, as before.
     signal: timeoutMs !== undefined && typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
       ? AbortSignal.timeout(timeoutMs)
-      : undefined,
+      : signal,
   })
 
   // Only bounce to login for authenticated calls — a 401 from login itself means bad credentials —

@@ -63,6 +63,16 @@ services:
       Rekognition__SecretKey: ""
       Push__PublicKey: ""
       Push__PrivateKey: ""
+      # Outgoing e-mail (the console's login invitation). Empty by default like the services above, so a
+      # test company never mails a real person; set Email__* in .env.staging to try it with a test mailbox.
+      Email__Host: ${Email__Host:-}
+      Email__Port: ${Email__Port:-587}
+      Email__Username: ${Email__Username:-}
+      Email__Password: ${Email__Password:-}
+      Email__From: ${Email__From:-}
+      Email__FromName: ${Email__FromName:-QRLog (test)}
+      Email__Security: ${Email__Security:-auto}
+      Email__LoginUrl: ${Email__LoginUrl:-https://test.qrlog.az}
       # Daily management report on Telegram — staging has its OWN test bot (a token is polled by one server
       # only; sharing prod's would steal its «/start» messages). Empty = off.
       DailyReport__TelegramBotToken: ${DailyReport__TelegramBotToken:-}

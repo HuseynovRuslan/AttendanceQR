@@ -56,6 +56,16 @@ services:
       Storage__Minio__UseSsl: ${Storage__Minio__UseSsl:-true}
       # SigV4 signing region: empty for MinIO, "auto" for Cloudflare R2, bucket region for AWS S3.
       Storage__Minio__Region: ${Storage__Minio__Region:-}
+      # Outgoing e-mail (SMTP) — OPTIONAL. Empty host/sender = off; the operator console then shows the
+      # new company's login invitation for you to hand over instead of mailing it.
+      Email__Host: ${Email__Host:-}
+      Email__Port: ${Email__Port:-587}
+      Email__Username: ${Email__Username:-}
+      Email__Password: ${Email__Password:-}
+      Email__From: ${Email__From:-}
+      Email__FromName: ${Email__FromName:-QRLog}
+      Email__Security: ${Email__Security:-auto}
+      Email__LoginUrl: ${Email__LoginUrl:-http://localhost:8081}
       # Change requests and approval areas (docs/tesdiq-sistemi-faza1.md). Off unless set.
       Approvals__Enabled: ${Approvals__Enabled:-false}
       # Explicitly Production so seed/dev endpoints stay disabled and dev appsettings never loads.

@@ -20,6 +20,8 @@ public class LocationConfiguration : IEntityTypeConfiguration<Location>
             .IsRequired()
             .HasMaxLength(200);
 
+        builder.Property(l => l.Address).HasMaxLength(300);
+
         // TimeOnly maps natively to PostgreSQL `time`, DateOnly to `date` (Npgsql 10).
         builder.Property(l => l.ShiftStart);
         builder.Property(l => l.ShiftEnd);
