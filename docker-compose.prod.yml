@@ -84,6 +84,17 @@ services:
       Push__PublicKey: ${Push__PublicKey:-}
       Push__PrivateKey: ${Push__PrivateKey:-}
       Push__Subject: ${Push__Subject:-mailto:admin@qrlog.az}
+      # Outgoing e-mail (SMTP) — the operator console's login invitation to a new company's responsible
+      # person. Empty host/sender = off: nothing is sent and the console shows the invitation for the
+      # operator to hand over. Port 587 = STARTTLS, 465 = TLS; Security: auto|ssl|starttls|none.
+      Email__Host: ${Email__Host:-}
+      Email__Port: ${Email__Port:-587}
+      Email__Username: ${Email__Username:-}
+      Email__Password: ${Email__Password:-}
+      Email__From: ${Email__From:-}
+      Email__FromName: ${Email__FromName:-QRLog}
+      Email__Security: ${Email__Security:-auto}
+      Email__LoginUrl: ${Email__LoginUrl:-https://app.qrlog.az}
       # FCM (native app push — the Capacitor app's WebView can't do Web Push). The service-account JSON
       # is passed base64-encoded. Empty = native push off; Web Push still serves browsers/PWAs.
       Fcm__ProjectId: ${Fcm__ProjectId:-}

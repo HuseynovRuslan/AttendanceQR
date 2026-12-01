@@ -18,6 +18,7 @@ import {
 import { IconCheck, IconMapPin, IconQr, IconTrash, IconX } from '../../components/icons'
 import { LocationMapPicker } from '../../components/LocationMapPicker'
 import { listFailureText } from '../../lib/listFailure'
+import { locationInUseText, type LocationInUse } from '../../lib/deleteRefusal'
 import { shiftParenLabel } from '../../lib/shiftLabel'
 
 type FormState = {
@@ -33,6 +34,8 @@ type FormState = {
   requireGeofence: boolean
   /** «Ştat» as typed; empty = not set. */
   headcount: string
+  /** «Mövcudluq yoxlaması» for everybody here: every N hours, 0 = off. */
+  presenceEveryHours: number
 }
 
 // Index = JS Date.getDay() / .NET DayOfWeek (Sunday=0 ... Saturday=6) — same convention as the
@@ -52,6 +55,7 @@ const EMPTY: FormState = {
   qrlessCheckIn: false,
   requireGeofence: true,
   headcount: '',
+  presenceEveryHours: 0,
 }
 
 const ERRORS: Record<string, string> = {
@@ -67,25 +71,19 @@ const ERRORS: Record<string, string> = {
   LocationNotFound: 'Filial tapılmadı',
   WorkDaysMaskInvalid: 'İş günləri seçimi yanlışdır',
   FaceMatchDisabled: 'Üz tanıma bu serverdə söndürülüb — QR-siz giriş açıla bilməz (selfi yeganə lövbərdir)',
+  PresenceIntervalInvalid: 'Mövcudluq yoxlaması yalnız 2, 3 və ya 4 saatdan bir ola bilər',
+  PresenceCadenceAdminOnly: 'Filialın mövcudluq yoxlamasını yalnız admin dəyişə bilər',
 }
 
-/** Why this branch will not delete, and what to do about it — the two causes have different answers.
- *  Staff can be moved and the branch then deletes; history cannot, so that branch is deactivated
- *  instead. Saying only "it is in use" left an admin hunting for staff they could not see. */
-function inUseMessage(name: string, employees: number, history: number): string {
-  if (history > 0) {
-    return `«${name}» filialında ${history} davamiyyət qeydi var — silinsə tarixçə itərdi. ` +
-      'Əvəzinə «Dayandır» ilə deaktiv edin: kiosk QR bağlanır, məlumat qalır.'
-  }
-  return `«${name}» filialında ${employees} işçi var. Əvvəlcə onları başqa filiala köçürün ` +
-    '(İşçilər → redaktə → Filial), sonra silin. Özünüz də o filialda ola bilərsiniz.'
-}
+/** How often a branch may ask everybody (PresenceCheckRules.AllowedEveryHours on the server). */
+const PRESENCE_EVERY_HOURS = [2, 3, 4]
 
 export function LocationsPage() {
   // Admin's shape for the Company administrator, the narrowed one for everybody else in Enforced. Below,
   // each action asks for its own right: an observer sees the branches and touches none of them.
   const role = useScopedRole('locations.view')
   const isManager = role === 'Manager'
+  const isAdmin = role === 'Admin'
   const mayEdit = useHolds('locations.update', true)
   const mayPrint = useHolds('locations.qr_print', true)
   // Pasting a map link beats typing two long decimals — see geoLink for the shapes Google produces.
@@ -225,6 +223,7 @@ export function LocationsPage() {
       qrlessCheckIn: l.qrlessCheckIn,
       requireGeofence: l.requireGeofence,
       headcount: l.headcount ? String(l.headcount) : '',
+      presenceEveryHours: l.presenceCheckEveryHours ?? 0,
     })
     setError(null)
     setOk(null)
@@ -249,6 +248,8 @@ export function LocationsPage() {
       requireGeofence: form.requireGeofence,
       // Empty field = clear it (0); the server keeps null for «not set».
       headcount: form.headcount.trim() === '' ? 0 : Math.max(0, Math.floor(Number(form.headcount)) || 0),
+      // Admin only: anybody else's form leaves it as it is (omitted), whatever it shows.
+      ...(isAdmin ? { presenceCheckEveryHours: form.presenceEveryHours } : {}),
     }
     const { status, data } = editingId
       ? await updateLocation(editingId, payload)
@@ -277,8 +278,8 @@ export function LocationsPage() {
       if (editingId === l.id) closeForm()
       await refresh()
     } else if (data && typeof data === 'object' && 'error' in data) {
-      const d = data as { error: string; employeeCount?: number; historyCount?: number }
-      setError(d.error === 'LocationInUse' ? inUseMessage(l.name, d.employeeCount ?? 0, d.historyCount ?? 0) : ERRORS[d.error] ?? 'Silinmədi')
+      const d = data as { error: string } & LocationInUse
+      setError(d.error === 'LocationInUse' ? locationInUseText(l.name, d) : ERRORS[d.error] ?? 'Silinmədi')
     } else {
       setError('Silinmədi')
     }
@@ -617,6 +618,31 @@ export function LocationsPage() {
               GPS divarı da sönülüdür — bu filialda yerlə bağlı heç bir yoxlama qalmır, yeganə lövbər
               selfi və üz tanımadır.</>
             )}
+          </p>
+        </div>
+
+        {/* Asked of everybody at the place, like the poster's absence above — set once here, inherited by a
+            new hire. The per-person switch on the employee's profile still works on its own. */}
+        <div className="form-row">
+          <label className="form-label" htmlFor="loc-presence">Mövcudluq yoxlaması</label>
+          <select
+            id="loc-presence"
+            className="inp"
+            value={form.presenceEveryHours}
+            disabled={!isAdmin}
+            onChange={(e) => setForm((f) => ({ ...f, presenceEveryHours: Number(e.target.value) }))}
+          >
+            <option value={0}>Söndürülüb</option>
+            {PRESENCE_EVERY_HOURS.map((h) => (
+              <option key={h} value={h}>Hər {h} saatdan bir</option>
+            ))}
+          </select>
+          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            Bu filialda giriş etmiş hər kəsdən iş günü ərzində təxminən seçilən saatdan bir, təsadüfi anda yerini
+            təsdiqləməsi istənir (telefona bildiriş gəlir, 15 dəqiqə vaxt var). Girişdən sonrakı və növbə bitməzdən
+            əvvəlki 20 dəqiqədə soruşulmur. Filialdan kənarda cavab versə, menecerə bildiriş gəlir. Giriş, saat və
+            maaşa heç nə təsir etmir.
+            {!isAdmin && <><br />Bu ayarı yalnız admin dəyişə bilər.</>}
           </p>
         </div>
 

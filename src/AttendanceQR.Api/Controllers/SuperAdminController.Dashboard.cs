@@ -1,3 +1,4 @@
+using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -132,6 +133,19 @@ public partial class SuperAdminController
             .Select(a => new { actorName = a.ActorName, action = a.Action, details = a.Details, createdAtUtc = a.CreatedAtUtc })
             .ToListAsync(ct);
 
+        // Same rule as the list's hasAdmin: an admin account somebody can actually sign in with.
+        var hasAdmin = await _db.Employees.IgnoreQueryFilters()
+            .AnyAsync(e => e.TenantId == id && e.IsActive && e.Role == EmployeeRole.Admin
+                           && (e.PhoneNumber != null || e.Email != null), ct);
+        // Whether the invited person has set their own PIN yet — «dəvət qəbul edilib». Read off the admin who
+        // signs in with the contact address, so a company with no contact has no answer rather than a guess.
+        var invitee = t.ContactEmail is null
+            ? null
+            : await _db.Employees.IgnoreQueryFilters()
+                .Where(e => e.TenantId == id && e.IsActive && e.Role == EmployeeRole.Admin && e.Email == t.ContactEmail)
+                .Select(e => new { e.MustChangePin })
+                .FirstOrDefaultAsync(ct);
+
         return Ok(new
         {
             id = t.Id,
@@ -147,6 +161,21 @@ public partial class SuperAdminController
             locationCount,
             checkInsThisMonth,
             lastScanDate = lastScan?.ToString("yyyy-MM-dd"),
+            scannedToday = lastScan is DateOnly ls && ls >= today,
+            hasAdmin,
+            taxId = t.TaxId,
+            industry = t.Industry,
+            contactName = t.ContactName,
+            contactEmail = t.ContactEmail,
+            contactPhone = t.ContactPhone,
+            inviteSentAtUtc = t.InviteSentAtUtc,
+            inviteAccepted = invitee is null ? (bool?)null : !invitee.MustChangePin,
+            plan = t.Plan,
+            maxEmployees = t.MaxEmployees,
+            maxLocations = t.MaxLocations,
+            monthlyPriceOverride = t.MonthlyPriceOverride,
+            trialEndsAtUtc = t.TrialEndsAtUtc,
+            disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
             admins,
             recentActions,
             selfCorrections = new

@@ -1,6 +1,7 @@
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
+using AttendanceQR.Domain;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Infrastructure.Persistence;
@@ -105,7 +106,10 @@ public class AbsenceMarksController : ControllerBase
                 .IsFlexible)
             return BadRequest(new { error = "FlexibleSchedule" });
 
-        var note = reason[..Math.Min(reason.Length, 200)]; // the column holds 200; the audit line keeps all of it
+        // The mark keeps the first 200 and the audit line below keeps all of it. The column itself is text: the 200 is
+        // what the removal's audit line can quote beside its own reason and still fit (AuditLogs.Reason, 1000). Cut by
+        // SafeText — a plain slice could end in half an emoji, which Npgsql refuses to write.
+        var note = SafeText.Truncate(reason, 200);
 
         var existing = await _db.AbsenceMarks
             .FirstOrDefaultAsync(a => a.EmployeeId == request.EmployeeId && a.Date == request.Date, ct);
@@ -129,11 +133,12 @@ public class AbsenceMarksController : ControllerBase
 
         _db.AuditLogs.Add(CorrectionReason.Audit(request.EmployeeId, User.EmployeeId(),
             HttpContext.Connection.RemoteIpAddress?.ToString(), $"Qayıb qoyuldu {request.Date:yyyy-MM-dd}", reason));
-        await _db.SaveChangesAsync(ct);
+        await PlanRebuilds.SaveWithNotesAsync(_db, [request.Date], ct);
 
         // Rebuild the day so the tabel and the reports agree at once. A no-op for today by design —
-        // today is computed live everywhere, and the board already reads the mark.
-        await _summaries.GenerateForDateAsync(request.Date, ct);
+        // today is computed live everywhere, and the board already reads the mark. Noted with the mark and
+        // run to the end even if the request is abandoned (PlanRebuilds).
+        await PlanRebuilds.FinishAsync(_db, _summaries, [request.Date], null);
 
         return Ok(new { ok = true });
     }
@@ -164,8 +169,8 @@ public class AbsenceMarksController : ControllerBase
         _db.AuditLogs.Add(CorrectionReason.Audit(employeeId, User.EmployeeId(),
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             $"Qayıb götürüldü {date:yyyy-MM-dd} (qoyulanda: {row.Note ?? "—"})", reason));
-        await _db.SaveChangesAsync(ct);
-        await _summaries.GenerateForDateAsync(date, ct);
+        await PlanRebuilds.SaveWithNotesAsync(_db, [date], ct);
+        await PlanRebuilds.FinishAsync(_db, _summaries, [date], null);
 
         return Ok(new { ok = true });
     }

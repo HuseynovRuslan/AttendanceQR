@@ -633,6 +633,28 @@ public partial class AuthController : ControllerBase
         }
         _cache.Remove(faceLockKey); // a genuine match clears the failure counter
 
+        // Out-of-band alert so a fraudulent self-service reset is visible to the real employee straight
+        // away. Sent BEFORE the reset below, on purpose: the reset bumps TokenVersion, and a push goes only
+        // to the devices of the CURRENT session (PushSessionBinding) — sent after, it would reach none of
+        // the devices the real employee is signed in on, which are exactly the ones it is for. Nothing is
+        // pending on the context yet, so the notifier's own save (pruning) cannot commit half a reset.
+        // Best-effort and bounded: the alert never fails the reset, never delays it past a few seconds, and is not
+        // cut short by the request — a reset the person has proven with both factors goes through whatever push does.
+        try
+        {
+            using var alertDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _pushNotifier.NotifyEmployeesAsync(
+                new[] { employee.Id },
+                "PIN sıfırlandı",
+                "PIN-iniz özünə-xidmət (üz təsdiqi) ilə sıfırlandı. Siz deyildinizsə, dərhal administratora müraciət edin.",
+                "/login",
+                alertDeadline.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Forgot-pin verify: reset notification failed for {EmployeeId}", employee.Id);
+        }
+
         // Both factors passed — reset the PIN and hand it back, same reset an admin ResetPin does.
         var pin = PinRules.Generate();
         employee.PasswordHash = _passwordHasher.Hash(pin);
@@ -668,23 +690,6 @@ public partial class AuthController : ControllerBase
         if (_cache.TryGetValue(appLoginIpKey, out int appIpFails) && appIpFails > 0)
             _cache.Set(appLoginIpKey, appIpFails - 1, AppLoginIpWindow);
 
-        // Out-of-band alert so a fraudulent self-service reset is visible to the real employee straight
-        // away, even though this same call just logged them out. Best-effort — never fail the reset if
-        // push is unavailable (the account is already reset by here).
-        try
-        {
-            await _pushNotifier.NotifyEmployeesAsync(
-                new[] { employee.Id },
-                "PIN sıfırlandı",
-                "PIN-iniz özünə-xidmət (üz təsdiqi) ilə sıfırlandı. Siz deyildinizsə, dərhal administratora müraciət edin.",
-                "/login",
-                HttpContext.RequestAborted);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Forgot-pin verify: reset notification failed for {EmployeeId}", employee.Id);
-        }
-
         return Ok(new { verified = true, pin });
     }
 
@@ -703,14 +708,31 @@ public partial class AuthController : ControllerBase
         if (employee is null)
             return Unauthorized(new { error = "InvalidToken" });
 
-        if (!_passwordHasher.Verify(employee.PasswordHash, request.CurrentPassword))
-            return Unauthorized(new { error = "InvalidCurrentPassword" });
-
-        // Same rules as activation — a changed password must stay a PIN, and must not be a guess.
+        // The new PIN's shape FIRST, before the current PIN is looked at, so the answer about the new PIN
+        // never depends on the current one.
         if (!PinRules.IsWellFormed(request.NewPassword))
             return BadRequest(new { error = "PinInvalid" });
         if (PinRules.IsTooWeak(request.NewPassword))
             return BadRequest(new { error = "PinTooWeak" });
+
+        // Wrong current PINs are counted per ACCOUNT, the same budget a login has, and a locked account is
+        // answered without running the hash at all.
+        var lockoutKey = $"pinchange:{employee.Id}";
+        if (_lockoutStore.IsLockedOut(lockoutKey))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+
+        if (!_passwordHasher.Verify(employee.PasswordHash, request.CurrentPassword))
+        {
+            // 400, never 401. The session is fine — the person mistyped their old PIN. Every 401 signs the
+            // device out (client.ts), so a typo on this sheet used to throw the worker to the login screen.
+            var remaining = _lockoutStore.RecordFailure(lockoutKey);
+            if (remaining <= 0)
+                return StatusCode(StatusCodes.Status429TooManyRequests,
+                    new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+            return BadRequest(new { error = "InvalidCurrentPassword", remaining });
+        }
+        _lockoutStore.RecordSuccess(lockoutKey);
 
         employee.PasswordHash = _passwordHasher.Hash(request.NewPassword);
         employee.MustChangePin = false;

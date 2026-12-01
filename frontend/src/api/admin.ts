@@ -271,6 +271,9 @@ export interface AdminLocation {
   /** «Ştat» — places the branch is staffed for; the daily report's vacancy = ştat − people on its list.
    *  Null = not set. On save: a number sets it, 0 clears it, omitted leaves it as it is. */
   headcount?: number | null
+  /** «Mövcudluq yoxlaması» for everybody checked in here, about every N hours (2, 3 or 4). Null = off.
+   *  On save: a number sets it, 0 switches it off, omitted leaves it as it is. Admin only. */
+  presenceCheckEveryHours?: number | null
 }
 
 /** Create/update payload — active state is managed separately via setLocationActive. */
@@ -735,6 +738,9 @@ export interface AdminEmployeeRow {
   canFieldCheckIn?: boolean
   /** May this account ride on a brigade's shared phone? Off unless an admin grants it. */
   canShareDevice?: boolean
+  /** «Yalnız panel» — runs the panel, is not counted on the board, the tabel or any report. Read-only here:
+   *  the operator sets it, and no form sends it (so no edit can switch it off). */
+  panelOnly?: boolean
   /** The named shift they are on, if any, plus its name for display. */
   scheduleId?: string | null
   scheduleName?: string | null
@@ -1302,6 +1308,19 @@ export interface SuperTenant {
   trialEndsAtUtc: string | null
   /** Feature keys turned OFF for this tenant (see /super/features for the catalogue). */
   disabledFeatures: string[]
+  /** True when the company's last scan is Baku's today — «Bu gün skan edən». */
+  scannedToday: boolean
+  /** VÖEN (10 digits) or null. */
+  taxId: string | null
+  /** «Fəaliyyət sahəsi» — a label from /super/industries, or null. */
+  industry: string | null
+  /** «Məsul şəxs» — company metadata; the login is the Admin account. */
+  contactName: string | null
+  contactEmail: string | null
+  /** 9 digits, no leading 0. */
+  contactPhone: string | null
+  /** When the login invitation last went out by e-mail, or null. */
+  inviteSentAtUtc: string | null
 }
 
 export interface CreateTenantInput {
@@ -1314,7 +1333,20 @@ export interface CreateTenantInput {
   locationName?: string
   latitude?: number
   longitude?: number
+  taxId?: string
+  industry?: string
+  contactName?: string
+  contactEmail?: string
+  contactPhone?: string
+  locationAddress?: string
+  /** «İlkin status»; omitted = active. */
+  isActive?: boolean
+  /** Omitted = send the invitation when there is an address. */
+  sendInvite?: boolean
 }
+
+/** Why the login invitation did not go by e-mail — the console then hands it over itself. */
+export type InviteError = 'NotConfigured' | 'SendFailed' | 'TenantInactive'
 
 export interface CreateTenantResult {
   id: string
@@ -1322,12 +1354,188 @@ export interface CreateTenantResult {
   /** What the operator typed — the handover card names the company, not its hostname label. */
   displayName: string
   host: string
+  isActive: boolean
   /** The company's admin account. It exists from creation; it belongs to nobody until named. */
   adminId: string
+  adminName: string
   /** Null when the company was created without naming an admin — the ordinary case now. */
   adminPhone: string | null
+  adminEmail: string | null
   /** Shown once — there is no way to read it back, only to reset it. Null with no admin named. */
   tempPin: string | null
+  inviteSent: boolean
+  inviteError: InviteError | null
+}
+
+/** GET /api/super/tenants/{id} — one company in depth (the details screen). */
+export interface SuperTenantDetail {
+  id: string
+  slug: string
+  displayName: string
+  name: string
+  color: string | null
+  logoUrl: string | null
+  host: string
+  isActive: boolean
+  createdAtUtc: string
+  employeeCount: number
+  locationCount: number
+  checkInsThisMonth: number
+  lastScanDate: string | null
+  scannedToday: boolean
+  hasAdmin: boolean
+  taxId: string | null
+  industry: string | null
+  contactName: string | null
+  contactEmail: string | null
+  contactPhone: string | null
+  inviteSentAtUtc: string | null
+  /** Null when there is no admin signing in with the contact address. */
+  inviteAccepted: boolean | null
+  plan: string | null
+  maxEmployees: number | null
+  maxLocations: number | null
+  monthlyPriceOverride: number | null
+  trialEndsAtUtc: string | null
+  disabledFeatures: string[]
+  admins: { id: string; name: string; phone: string | null }[]
+  recentActions: { actorName: string; action: string; details: string | null; createdAtUtc: string }[]
+  selfCorrections: { last90Days: number; latest: SuperSelfCorrection[] }
+}
+
+export function getSuperTenantDetail(id: string, signal?: AbortSignal) {
+  return apiRequest<SuperTenantDetail | { error: string }>(`/api/super/tenants/${id}`, { signal })
+}
+
+/** GET /api/super/industries — the «Fəaliyyət sahəsi» catalogue. */
+export function getIndustries() {
+  return apiRequest<string[] | { error: string }>('/api/super/industries')
+}
+
+export interface TenantProfileInput {
+  displayName: string
+  taxId: string | null
+  industry: string | null
+  contactName: string | null
+  contactEmail: string | null
+  contactPhone: string | null
+}
+
+/** PUT /api/super/tenants/{id}/profile — «Redaktə et». Replaces every field: always send the whole form. */
+export function setTenantProfile(id: string, input: TenantProfileInput) {
+  return apiRequest<{ id: string } | { error: string; field?: string; max?: number }>(
+    `/api/super/tenants/${id}/profile`,
+    { method: 'PUT', body: input },
+  )
+}
+
+export interface SendInviteResult {
+  adminId: string
+  fullName: string
+  email: string
+  tempPin: string
+  inviteSent: boolean
+  inviteError: InviteError | null
+}
+
+/** POST /api/super/tenants/{id}/invite — «Dəvəti göndər»: a fresh temporary PIN, mailed to the contact. */
+export function sendTenantInvite(id: string) {
+  return apiRequest<SendInviteResult | { error: string }>(`/api/super/tenants/${id}/invite`, { method: 'POST' })
+}
+
+/** POST /api/super/tenants/bulk-active — «Passiv et» / «Geri qaytar» on a selection. */
+export function bulkSetTenantActive(ids: string[], isActive: boolean) {
+  return apiRequest<
+    { isActive: boolean; updated: string[]; skipped: { id: string; error: string }[] } | { error: string }
+  >('/api/super/tenants/bulk-active', { method: 'POST', body: { ids, isActive } })
+}
+
+/** GET /api/super/tenants/export — the list as .xlsx (all companies, or just `ids`). Saves the file. */
+export async function downloadTenantsExport(ids?: string[]): Promise<boolean> {
+  const qs = ids && ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : ''
+  const token = getToken()
+  const res = await fetch(`${API_BASE_URL}/api/super/tenants/export${qs}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) return false
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  const disposition = res.headers.get('Content-Disposition') ?? ''
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition)
+  a.download = match ? decodeURIComponent(match[1]) : 'sirketler.xlsx'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return true
+}
+
+export interface TenantEmployeeRow {
+  id: string
+  fullName: string
+  position: string | null
+  phone: string | null
+  email: string | null
+  role: 'Employee' | 'Manager' | 'Admin'
+  isActive: boolean
+  locationName: string | null
+  lastActiveAtUtc: string | null
+  createdAtUtc: string
+}
+
+export interface TenantEmployeesPage {
+  total: number
+  page: number
+  pageSize: number
+  rows: TenantEmployeeRow[]
+}
+
+/** GET /api/super/tenants/{id}/employees — the «İşçilər» tab, paged and searched on the server. */
+export function getTenantEmployees(
+  id: string,
+  params: { q?: string; status?: 'active' | 'inactive' | 'all'; page?: number; pageSize?: number } = {},
+) {
+  const qs = new URLSearchParams()
+  if (params.q) qs.set('q', params.q)
+  if (params.status) qs.set('status', params.status)
+  if (params.page) qs.set('page', String(params.page))
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize))
+  return apiRequest<TenantEmployeesPage | { error: string }>(`/api/super/tenants/${id}/employees?${qs.toString()}`)
+}
+
+export interface TenantLocationRow {
+  id: string
+  name: string
+  address: string | null
+  isActive: boolean
+  latitude: number
+  longitude: number
+  radiusMeters: number
+  qrlessCheckIn: boolean
+  employeeCount: number
+  lastScanDate: string | null
+}
+
+/** GET /api/super/tenants/{id}/locations — the «Filiallar» tab. */
+export function getTenantLocations(id: string) {
+  return apiRequest<TenantLocationRow[] | { error: string }>(`/api/super/tenants/${id}/locations`)
+}
+
+export interface TenantScanRow {
+  id: string
+  employeeName: string
+  locationName: string
+  date: string
+  checkInAtUtc: string | null
+  checkOutAtUtc: string | null
+  faceMatchStatus: string
+}
+
+/** GET /api/super/tenants/{id}/scans — «Bütün skanlara bax». */
+export function getTenantScans(id: string, take = 100) {
+  return apiRequest<TenantScanRow[] | { error: string }>(`/api/super/tenants/${id}/scans?take=${take}`)
 }
 
 export interface SuperMe {
@@ -1372,8 +1580,8 @@ export function setOperatorRole(employeeId: string, role: string) {
   )
 }
 
-export function getSuperTenants() {
-  return apiRequest<SuperTenant[] | { error: string }>('/api/super/tenants')
+export function getSuperTenants(signal?: AbortSignal) {
+  return apiRequest<SuperTenant[] | { error: string }>('/api/super/tenants', { signal })
 }
 
 export interface SuperDashboard {

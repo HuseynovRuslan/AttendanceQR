@@ -196,6 +196,12 @@ var pushOptions = builder.Configuration.GetSection(PushOptions.SectionName).Get<
 builder.Services.AddSingleton(pushOptions);
 builder.Services.AddSingleton<IPushSender, WebPushSender>();
 
+// Outgoing e-mail (SMTP) — today only the operator console's login invitation for a new company. Empty
+// host/sender = off: nothing is sent, and the console shows the invitation for the operator to hand over.
+var emailOptions = builder.Configuration.GetSection(EmailOptions.SectionName).Get<EmailOptions>() ?? new EmailOptions();
+builder.Services.AddSingleton(emailOptions);
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+
 // FCM (native app push). The service-account JSON is multi-line, so it arrives base64-encoded in the
 // environment (Fcm:ServiceAccountBase64) and is decoded here; unset = FCM off, Web Push carries on.
 var fcmOptions = builder.Configuration.GetSection(FcmOptions.SectionName).Get<FcmOptions>() ?? new FcmOptions();
@@ -210,6 +216,8 @@ builder.Services.AddSingleton<IFcmSender, FirebaseFcmSender>();
 
 // Scoped: fans a notification out over an employee's subscriptions (needs the DbContext).
 builder.Services.AddScoped<IPushNotifier, PushNotifier>();
+// Once at startup: binds subscriptions registered before they followed the session. See PushSessionBinding.
+builder.Services.AddHostedService<PushSubscriptionAdoption>();
 builder.Services.AddScoped<IVoteAnnouncer, VoteAnnouncer>();
 
 // Pushes "you forgot to check out" once a shift has been over for a while — the only reminder that
@@ -246,6 +254,17 @@ builder.Services.AddSingleton<AttendanceQR.Api.DailyReport.IPdfRenderer, Attenda
 builder.Services.AddScoped<AttendanceQR.Api.DailyReport.DailyReportService>();
 builder.Services.AddHostedService<AttendanceQR.Api.DailyReport.DailyReportJob>();
 builder.Services.AddHostedService<AttendanceQR.Api.DailyReport.TelegramUpdatesWorker>();
+
+// The notification module (Api/Notifications): a check-in writes an outbox row in its own save (NotificationOutbox);
+// NotificationWorker turns it into center lines, pushes (through IPushNotifier above) and a live SignalR pop-up for the
+// people who switched the type on and may see the person's branch. Off the scan path: it never delays a check-in.
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<AttendanceQR.Api.Notifications.HubTickets>();
+builder.Services.AddSingleton<AttendanceQR.Api.Notifications.LiveConnections>();
+builder.Services.AddSingleton<AttendanceQR.Api.Notifications.INotificationHint, AttendanceQR.Api.Notifications.NotificationHint>();
+builder.Services.AddSingleton<AttendanceQR.Api.Notifications.NotificationOutbox>();
+builder.Services.AddSingleton<AttendanceQR.Api.Notifications.INotificationLive, AttendanceQR.Api.Notifications.SignalRNotificationLive>();
+builder.Services.AddHostedService<NotificationWorker>();
 
 // JWT bearer authentication (login tokens).
 var jwt = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
@@ -393,7 +412,11 @@ builder.Services
                     context.HttpContext.Items[TemporaryPinGate.ItemKey] = true;
             }
         };
-    });
+    })
+    // The live notification channel authenticates by a short-lived ticket, never the long-lived session JWT
+    // (a WebSocket carries it in the URL). See NotificationsHub / HubTickets.
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, AttendanceQR.Api.Notifications.HubTicketAuthentication>(
+        AttendanceQR.Api.Notifications.HubTicketAuthentication.SchemeName, _ => { });
 builder.Services.AddAuthorization();
 
 // CORS: the SPA calls the API cross-origin. Every tenant lives at its own <slug>.qrlog.az subdomain,
@@ -417,7 +440,9 @@ builder.Services.AddCors(options =>
         policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()));
 
 builder.Services
-    .AddControllers()
+    // A value that does not fit its column answers 400 TextTooLong/NumberTooLarge with the field and its limit,
+    // from every controller, instead of an empty 500 (FieldLimitFilter, FieldLimits).
+    .AddControllers(options => options.Filters.Add<FieldLimitFilter>())
     .AddJsonOptions(options =>
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
@@ -784,5 +809,12 @@ app.MapMethods("/health", new[] { "GET", "HEAD" }, async (AppDbContext db, Cance
 }).AllowAnonymous();
 
 app.MapControllers();
+// A live connection is closed the moment its session ends (LiveConnections, swept by NotificationWorker). Besides that,
+// after HubTicketAuthentication.ConnectionLifetime the server closes it anyway and the client reconnects with a fresh
+// ticket — which re-runs the whole JWT check. A backstop, not the revocation.
+if (int.TryParse(app.Configuration["Notifications:LiveConnectionMinutes"], out var liveMinutes) && liveMinutes is >= 1 and <= 120)
+    AttendanceQR.Api.Notifications.HubTicketAuthentication.ConnectionLifetime = TimeSpan.FromMinutes(liveMinutes);
+app.MapHub<AttendanceQR.Api.Notifications.NotificationsHub>(
+    AttendanceQR.Api.Notifications.NotificationsHub.Path, o => o.CloseOnAuthenticationExpiration = true);
 
 app.Run();

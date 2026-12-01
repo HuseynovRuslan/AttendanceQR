@@ -98,7 +98,10 @@ public class AdminController : ControllerBase
             "pending" => q.Where(e => e.ActivatedAtUtc == null),
             // Never got going: no invite accepted, OR still holding the PIN an admin generated.
             "notstarted" => q.Where(e => e.ActivatedAtUtc == null || e.MustChangePin),
-            "nopush" => q.Where(e => !_db.PushSubscriptions.Any(p => p.EmployeeId == e.Id)),
+            // A device counts only while its session is the current one (PushSessionBinding) — a revoked
+            // session's row reaches nobody, so it must not read as «push açıq».
+            "nopush" => q.Where(e => !_db.PushSubscriptions.Any(p => p.EmployeeId == e.Id
+                && (p.TokenVersion == e.TokenVersion || p.TokenVersion < 0))),
             "nodevice" => q.Where(e => !_db.DeviceBindings.Any(d => d.EmployeeId == e.Id && d.IsActive)),
             _ => q,
         };
@@ -183,6 +186,7 @@ public class AdminController : ControllerBase
                 e.WorkCycleOnDays,
                 e.CanFieldCheckIn,
                 e.CanShareDevice,
+                e.PanelOnly,
                 e.Role,
                 e.PhoneNumber,
                 e.LocationId,
@@ -190,7 +194,8 @@ public class AdminController : ControllerBase
                 Activated = e.ActivatedAtUtc != null,
                 e.MustChangePin,
                 e.LastActiveAtUtc,
-                PushEnabled = _db.PushSubscriptions.Any(p => p.EmployeeId == e.Id),
+                PushEnabled = _db.PushSubscriptions.Any(p => p.EmployeeId == e.Id
+                    && (p.TokenVersion == e.TokenVersion || p.TokenVersion < 0)),
                 DeviceCount = _db.DeviceBindings.Count(d => d.EmployeeId == e.Id && d.IsActive),
                 Newest = _db.DeviceBindings
                     .Where(d => d.EmployeeId == e.Id && d.IsActive)
@@ -228,6 +233,7 @@ public class AdminController : ControllerBase
             workCycleOnDays = e.WorkCycleOnDays,
             canFieldCheckIn = e.CanFieldCheckIn,
             canShareDevice = e.CanShareDevice,
+            panelOnly = e.PanelOnly,
             role = e.Role.ToString(),
             phoneNumber = e.PhoneNumber,
             locationId = e.LocationId,
@@ -267,7 +273,8 @@ public class AdminController : ControllerBase
             .Select(x => new
             {
                 Employee = x,
-                PushEnabled = _db.PushSubscriptions.Any(p => p.EmployeeId == x.Id),
+                PushEnabled = _db.PushSubscriptions.Any(p => p.EmployeeId == x.Id
+                    && (p.TokenVersion == x.TokenVersion || p.TokenVersion < 0)),
                 DeviceCount = _db.DeviceBindings.Count(d => d.EmployeeId == x.Id && d.IsActive),
                 Newest = _db.DeviceBindings
                     .Where(d => d.EmployeeId == x.Id && d.IsActive)
@@ -364,7 +371,8 @@ public class AdminController : ControllerBase
         // opened the app has no push subscription for a reason that is not about notifications, and
         // counting them would hide how well the reachable ones are covered.
         var noPush = await q.CountAsync(
-            e => e.ActivatedAtUtc != null && !_db.PushSubscriptions.Any(p => p.EmployeeId == e.Id), ct);
+            e => e.ActivatedAtUtc != null && !_db.PushSubscriptions.Any(p => p.EmployeeId == e.Id
+                && (p.TokenVersion == e.TokenVersion || p.TokenVersion < 0)), ct);
         var noDevice = await q.CountAsync(
             e => !_db.DeviceBindings.Any(d => d.EmployeeId == e.Id && d.IsActive), ct);
         // «İşdən çıxanlar» is counted company-wide and whichever list is on screen, because the button
@@ -520,6 +528,7 @@ public class AdminController : ControllerBase
         _db.Employees.Add(employee!);
         await RegisterPositionsAsync();
         ApprovalGate.RecordDirect(_db, approval, User.EmployeeId(), employee!, DateTime.UtcNow);
+        AuditCreatedWithRole(employee!, RoleChangeAudit.Via.AdminInvite);
         await _db.SaveChangesAsync();
         // A new Admin or Manager holds their role in the permission model from the first request.
         await AccessSeeder.ReconcileAfterWriteAsync(_db, employee!.TenantId, _logger, HttpContext.RequestAborted);
@@ -540,10 +549,11 @@ public class AdminController : ControllerBase
     /// Resolves one row's branch and role: the row's own if it names them, otherwise the batch's.
     /// A spreadsheet carries a branch NAME, so it is matched against this tenant's branches — case
     /// and surrounding space are the typist's business, not theirs to get exactly right. A name that
-    /// matches nothing fails that row alone rather than silently landing the person somewhere else.
+    /// matches nothing fails that row alone rather than silently landing the person somewhere else,
+    /// and so does a name that matches more than one branch (see <see cref="BranchesByName"/>).
     /// </summary>
     private static (Guid LocationId, EmployeeRole Role, string? Error) ResolveRowScope(
-        BulkInviteRow row, Guid batchLocationId, EmployeeRole batchRole, Dictionary<string, Guid> locationsByName,
+        BulkInviteRow row, Guid batchLocationId, EmployeeRole batchRole, Dictionary<string, Guid?> locationsByName,
         bool impersonating)
     {
         var locationId = batchLocationId;
@@ -551,7 +561,9 @@ public class AdminController : ControllerBase
         {
             if (!locationsByName.TryGetValue(row.LocationName.Trim(), out var found))
                 return (default, default, "LocationNotFound");
-            locationId = found;
+            if (found is not Guid only)
+                return (default, default, "LocationAmbiguous");
+            locationId = only;
         }
 
         var role = batchRole;
@@ -582,10 +594,35 @@ public class AdminController : ControllerBase
         _ => null,
     };
 
-    private async Task<Dictionary<string, Guid>> LocationsByNameAsync(CancellationToken ct) =>
-        (await _db.Locations.Select(l => new { l.Id, l.Name }).ToListAsync(ct))
-        .GroupBy(l => l.Name.Trim(), StringComparer.OrdinalIgnoreCase)
-        .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+    private async Task<Dictionary<string, Guid?>> LocationsByNameAsync(CancellationToken ct) =>
+        BranchesByName((await _db.Locations.Select(l => new { l.Id, l.Name, l.IsActive }).ToListAsync(ct))
+            .Select(l => (l.Id, l.Name, l.IsActive)));
+
+    /// <summary>
+    /// Each branch name a spreadsheet may carry → the one branch it means, or null when it means more than one.
+    ///
+    /// Nothing stops a company from having two branches of the same name — most often a deactivated one and the
+    /// new one that replaced it, since deactivating is what we tell admins to do instead of deleting. This used to
+    /// take the first of the matches in whatever order the database returned them, which is no order: the import
+    /// filed new staff under the closed branch on one day and the open one on another, and said nothing either way.
+    ///
+    /// So: an active branch wins over a deactivated one, because nobody imports people into a closed branch on
+    /// purpose. A name that leaves more than one candidate after that is refused, never guessed — the row fails
+    /// as LocationAmbiguous and the admin decides. A deactivated branch is still found when it is the only one of
+    /// that name: naming it is then a deliberate choice, and the template's list offers it. The answer does not
+    /// depend on the order the rows arrive in, because a tie is never broken.
+    /// </summary>
+    internal static Dictionary<string, Guid?> BranchesByName(IEnumerable<(Guid Id, string Name, bool IsActive)> branches) =>
+        branches
+            .GroupBy(b => b.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var preferred = g.Any(b => b.IsActive) ? g.Where(b => b.IsActive).ToList() : g.ToList();
+                    return preferred.Count == 1 ? preferred[0].Id : (Guid?)null;
+                },
+                StringComparer.OrdinalIgnoreCase);
 
     // POST /api/admin/employees/bulk-invite — add many employees at once (one shared location + role).
     // Each row is validated on its own: a duplicate phone or missing name is reported back in `failed`
@@ -627,6 +664,7 @@ public class AdminController : ControllerBase
             }
 
             _db.Employees.Add(employee!);
+            AuditCreatedWithRole(employee!, RoleChangeAudit.Via.AdminBulkInvite);
             created.Add(new
             {
                 employeeId = employee!.Id,
@@ -687,6 +725,7 @@ public class AdminController : ControllerBase
             }
 
             _db.Employees.Add(employee!);
+            AuditCreatedWithRole(employee!, RoleChangeAudit.Via.AdminBulkImport);
             created.Add(new
             {
                 employeeId = employee!.Id,
@@ -1245,6 +1284,13 @@ public class AdminController : ControllerBase
         if (identifierChanged && ImpersonationRefusal(employee) is { } identifierRefusal)
             return identifierRefusal;
 
+        // The role and branches as they stand, for the audit row below (RoleChangeAudit).
+        var roleBefore = employee.Role;
+        var branchesBefore = await _db.ManagedLocations
+            .Where(m => m.EmployeeId == employee.Id)
+            .Select(m => m.LocationId)
+            .ToListAsync(HttpContext.RequestAborted);
+
         // A token carries the role and never expires, and nothing re-checks it per request — so
         // changing either of these has to invalidate the sessions already issued. Without this a
         // demoted admin keeps the admin panel and a deactivated employee keeps scanning, both for as
@@ -1289,6 +1335,11 @@ public class AdminController : ControllerBase
         if (scopeError is not null)
             return BadRequest(new { error = scopeError });
 
+        // Who changed whose role, from what to what, and how — written by the same save as the change.
+        RoleChangeAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id,
+            roleBefore, branchesBefore, employee.Role, RoleChangeAudit.PendingBranches(_db, employee.Id),
+            RoleChangeAudit.Via.AdminEmployeeEdit);
+
         await _db.SaveChangesAsync();
         // A changed role or set of managed branches reaches the permission model now, not at the next start.
         await AccessSeeder.ReconcileAfterWriteAsync(_db, employee.TenantId, _logger, HttpContext.RequestAborted);
@@ -1297,6 +1348,22 @@ public class AdminController : ControllerBase
 
     /// <summary>Whitespace and empty are the same as "not set" — a blank box must not become a value.</summary>
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>The caller's address, as every other audit row here records it.</summary>
+    private string? ClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString();
+
+    /// <summary>
+    /// A new account that starts above Employee is a role given, and is audited like one (RoleChangeAudit).
+    /// Added to the context, not saved: the caller's save writes the account and its row together. Plain staff
+    /// are not a role change and write nothing.
+    /// </summary>
+    private void AuditCreatedWithRole(Employee employee, string via)
+    {
+        if (employee.Role == EmployeeRole.Employee)
+            return;
+        RoleChangeAudit.Add(_db, User, ClientIp(), _db.CurrentTenantId, employee.Id, RoleChangeAudit.Actions.Created,
+            fromRole: null, fromBranches: [], toRole: employee.Role, toBranches: [], via);
+    }
 
     /// <summary>
     /// Sets which branches a Manager may see in the reports. Null → leave alone; a list → replace.
@@ -1377,14 +1444,43 @@ public class AdminController : ControllerBase
         if (employee is null)
             return NotFound(new { error = "EmployeeNotFound" });
 
-        // Attendance/summary/device-change FKs are Restrict — refuse to delete an employee with
-        // history (it would fail at the DB anyway) unless the caller explicitly opts into a
-        // force delete (e.g. wiping a test account), which purges that history first.
-        var hasHistory = await _db.AttendanceRecords.AnyAsync(a => a.EmployeeId == id)
-                         || await _db.DailySummaries.AnyAsync(d => d.EmployeeId == id)
-                         || await _db.DeviceChangeRequests.AnyAsync(r => r.EmployeeId == id || r.ReviewedByEmployeeId == id);
+        // Every row that names this person and that the database will not clean up by itself — read from
+        // the model (RowReferences), so a table added next year is found without anyone remembering this
+        // action. It used to be a hand-written list of three; role assignments and PIN-reset requests came
+        // later, and every delete of a former manager or of anyone who had pressed «PIN-i unutdum» was an
+        // unhandled 500 — and, when forced, a 500 AFTER the person's attendance had already been wiped.
+        var holding = new List<(RowReferences.Reference Reference, DeleteRules.Rule? Rule, int Count)>();
+        foreach (var reference in RowReferences.Holding(_db.Model, typeof(Employee)))
+        {
+            var count = await RowReferences.CountAsync(_db, reference, id);
+            if (count > 0)
+                holding.Add((reference, DeleteRules.Employee.GetValueOrDefault(reference.Name), count));
+        }
+
+        // A reference nobody has decided about is not guessed at — before anything is touched, and before the
+        // admin is asked to confirm a wipe that would then be refused anyway.
+        var undecided = holding.Where(h => h.Rule is null).Select(h => h.Reference.Table).Distinct().ToList();
+        if (undecided.Count > 0)
+        {
+            _logger.LogError("Employee {EmployeeId} is held by {Tables}, which DeleteRules.Employee does not cover", id, undecided);
+            return Conflict(new { error = "EmployeeReferenced", tables = undecided });
+        }
+
+        // Some of it is history somebody may still ask about (DeleteRules says which) — refuse unless the
+        // caller explicitly opts into a force delete (e.g. wiping a test account). Say what the history is:
+        // «davamiyyət» alone was wrong about an admin whose only past was a phone change they approved.
+        // Role rows and PIN-reset requests are not history: they go with the person, no question asked.
+        var hasHistory = holding.Any(h => h.Rule!.History is not null);
         if (hasHistory && !force)
-            return Conflict(new { error = "EmployeeHasHistory" });
+        {
+            int Of(DeleteRules.Kind kind) => holding.Where(h => h.Rule!.History == kind).Sum(h => h.Count);
+            return Conflict(new
+            {
+                error = "EmployeeHasHistory",
+                attendance = Of(DeleteRules.Kind.Attendance),
+                requests = Of(DeleteRules.Kind.Requests),
+            });
+        }
 
         // Every photo of this person, collected BEFORE the rows that name them are deleted — after
         // that the keys are unrecoverable and the objects are orphans nobody can find, let alone
@@ -1423,21 +1519,31 @@ public class AdminController : ControllerBase
             visit.WorkPhotoKey = null;
         }
 
-        if (hasHistory)
-        {
-            await _db.AttendanceRecords.Where(a => a.EmployeeId == id).ExecuteDeleteAsync();
-            await _db.DailySummaries.Where(d => d.EmployeeId == id).ExecuteDeleteAsync();
-            // Own requests are this employee's history — remove them. Requests they merely
-            // reviewed belong to someone else's history — keep the request, just anonymize
-            // the reviewer (mirrors the AuditLogs SetNull behavior on employee delete).
-            await _db.DeviceChangeRequests.Where(r => r.EmployeeId == id).ExecuteDeleteAsync();
-            await _db.DeviceChangeRequests.Where(r => r.ReviewedByEmployeeId == id)
-                .ExecuteUpdateAsync(s => s.SetProperty(r => r.ReviewedByEmployeeId, (Guid?)null));
-        }
+        // Their own rows go with them; rows they merely reviewed or resolved belong to someone else — kept,
+        // with the name cleared (as the database does for AuditLogs). Removals first, so a request they
+        // reviewed themselves simply goes.
+        //
+        // Tracked, not ExecuteDelete: these used to be bulk statements, each committing on its own before the
+        // person's own DELETE ran — so when that DELETE was refused, the history was already gone for good and
+        // the person was still there. Now everything is one SaveChanges, one transaction: all of it or none.
+        foreach (var (reference, _, _) in holding.Where(h => h.Rule!.Action == DeleteRules.Action.Remove))
+            await RowReferences.RemoveAsync(_db, reference, id);
+        foreach (var (reference, _, _) in holding.Where(h => h.Rule!.Action == DeleteRules.Action.Detach))
+            await RowReferences.DetachAsync(_db, reference, id);
 
-        // DeviceBinding and ManagedLocations cascade; AuditLogs are set null.
+        // DeviceBinding, ManagedLocations, LeaveRecords and PresenceChecks cascade; AuditLogs are set null.
         _db.Employees.Remove(employee);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (DeleteRules.IsForeignKeyRefusal(ex, out var table))
+        {
+            // Something the model does not see, or a row written in the moment since the count. Nothing has
+            // changed — the transaction rolled back — and no photo has been touched yet. Say what holds them.
+            _logger.LogError(ex, "Employee {EmployeeId} delete refused by the database: still referenced from {Table}", id, table);
+            return Conflict(new { error = "EmployeeReferenced", tables = table is null ? Array.Empty<string>() : new[] { table } });
+        }
 
         // After the database, never before: object storage has no transaction to join, so a purge
         // that ran first would delete a living employee's face if the delete below then failed.

@@ -102,6 +102,8 @@ public class AdminLocationsController : ControllerBase
             RequireGeofence = request.RequireGeofence ?? true,
             Headcount = request.Headcount is > 0 ? request.Headcount : null
         };
+        if (ApplyPresenceCadence(location, request.PresenceCheckEveryHours) is { } cadenceRefused)
+            return cadenceRefused;
         _db.Locations.Add(location);
         await _db.SaveChangesAsync();
         return Ok(Project(location));
@@ -147,6 +149,8 @@ public class AdminLocationsController : ControllerBase
         }
         if (request.Headcount is int headcount)
             location.Headcount = headcount > 0 ? headcount : null;
+        if (ApplyPresenceCadence(location, request.PresenceCheckEveryHours) is { } cadenceRefused)
+            return cadenceRefused;
         if (request.QrlessCheckIn is bool qrless && qrless != location.QrlessCheckIn)
         {
             // Loud either way: this flips how every person at the branch records their day.
@@ -211,8 +215,33 @@ public class AdminLocationsController : ControllerBase
         var ct = HttpContext.RequestAborted;
         var employeeCount = await _db.Employees.CountAsync(e => e.LocationId == id, ct);
         var historyCount = await _db.AttendanceRecords.CountAsync(a => a.LocationId == id, ct);
-        if (employeeCount > 0 || historyCount > 0)
-            return Conflict(new { error = "LocationInUse", employeeCount, historyCount });
+        // Records of decisions about this branch, kept on purpose and never deleted: a grant a PERSON made
+        // here (revoked ones too — «who could act here on the 3rd»), an approval area, an approval request
+        // (a rejected «new employee» for this branch included). Each holds the branch with a Restrict key;
+        // they were not counted, so such a branch answered a bare 500 instead of saying what holds it.
+        // The answer for them is the one for scans: deactivate.
+        var accessCount = await _db.RoleAssignments.CountAsync(a => a.LocationId == id && a.CreatedByEmployeeId != null, ct);
+        var approvalCount = await _db.ApprovalAreas.CountAsync(a => a.LocationId == id, ct)
+                            + await _db.ChangeRequests.CountAsync(r => r.LocationId == id, ct);
+        // And anything the model holds the branch with that this action has not been taught about — named,
+        // not guessed at (DeleteRulesTests fails until someone decides).
+        var otherTables = new List<string>();
+        foreach (var reference in RowReferences.Holding(_db.Model, typeof(Location)).Where(r => !DeleteRules.Location.Contains(r.Name)))
+        {
+            if (await RowReferences.CountAsync(_db, reference, id, ct) > 0)
+                otherTables.Add(reference.Table);
+        }
+        if (employeeCount > 0 || historyCount > 0 || accessCount > 0 || approvalCount > 0 || otherTables.Count > 0)
+            return Conflict(new { error = "LocationInUse", employeeCount, historyCount, accessCount, approvalCount, otherTables });
+
+        // The SYSTEM's grants here are mirrors of «manages this branch» (AccessSeeder writes one per
+        // ManagedLocations row and only ever revokes it). ManagedLocations go with the branch by cascade,
+        // so their mirrors go with it too — otherwise every branch that was ever ticked for a manager
+        // could never be deleted, revoked mirrors being kept for ever.
+        var mirrors = await _db.RoleAssignments
+            .Where(a => a.LocationId == id && a.CreatedByEmployeeId == null)
+            .ToListAsync(ct);
+        _db.RoleAssignments.RemoveRange(mirrors);
 
         // DailySummaries used to count as history here, and that is what made empty branches
         // undeletable for months: a summary is DERIVED — the night job writes one per employee per day,
@@ -251,7 +280,21 @@ public class AdminLocationsController : ControllerBase
         }
 
         _db.Locations.Remove(location);
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (DeleteRules.IsForeignKeyRefusal(ex, out var table))
+        {
+            // A row written since the counts above (somebody moved onto this branch in the moment), or one the
+            // model cannot see. One SaveChanges, so nothing moved and nothing was removed. Say what holds it.
+            _logger.LogWarning(ex, "Location {LocationId} delete refused by the database: still referenced from {Table}", id, table);
+            return Conflict(new
+            {
+                error = "LocationInUse", employeeCount = 0, historyCount = 0, accessCount = 0, approvalCount = 0,
+                otherTables = table is null ? new List<string>() : new List<string> { table },
+            });
+        }
         return Ok(new { deleted = id, summariesMoved = moved, summariesRemoved = dropped });
     }
 
@@ -360,6 +403,7 @@ public class AdminLocationsController : ControllerBase
         qrlessCheckIn = l.QrlessCheckIn,
         requireGeofence = l.RequireGeofence,
         headcount = l.Headcount,
+        presenceCheckEveryHours = l.PresenceCheckEveryHours,
         structureId = l.StructureId
     };
 
@@ -377,6 +421,39 @@ public class AdminLocationsController : ControllerBase
         if (!TimeOnly.TryParse(r.ShiftEnd, CultureInfo.InvariantCulture, out end)) { error = "ShiftEndInvalid"; return false; }
         if (r.WorkDaysMask is < 0 or > 127) { error = "WorkDaysMaskInvalid"; return false; }
         if (r.Headcount is < 0 or > 100_000) { error = "HeadcountInvalid"; return false; }
+        if (r.PresenceCheckEveryHours is int every && every != 0 && !PresenceCheckRules.AllowedEveryHours.Contains(every))
+        {
+            error = "PresenceIntervalInvalid";
+            return false;
+        }
         return true;
+    }
+
+    /// <summary>
+    /// Applies a requested change of the branch-wide presence cadence, if any, and writes it down. Admin only: it asks
+    /// every person at the branch, so it is a company decision, not a branch manager's. A request that does not
+    /// change it (null, or the value it already has) is no change, whoever sends it.
+    /// </summary>
+    private IActionResult? ApplyPresenceCadence(Location location, int? requested)
+    {
+        if (requested is not int value)
+            return null;
+        int? next = value == 0 ? null : value;
+        if (next == location.PresenceCheckEveryHours)
+            return null;
+        if (User.Role() != EmployeeRole.Admin)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "PresenceCadenceAdminOnly" });
+
+        _logger.LogWarning("Location {LocationId} ({Name}): PresenceCheckEveryHours {From} -> {To}",
+            location.Id, location.Name, location.PresenceCheckEveryHours, next);
+        _db.AuditLogs.Add(new AuditLog
+        {
+            EmployeeId = User.EmployeeId(),
+            EventType = AuditEventType.PresenceCheckSettingChanged,
+            Reason = next is int h ? $"branch {location.Name}: every {h}h" : $"branch {location.Name}: off",
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        });
+        location.PresenceCheckEveryHours = next;
+        return null;
     }
 }
