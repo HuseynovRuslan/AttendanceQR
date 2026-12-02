@@ -10,6 +10,14 @@ namespace AttendanceQR.Api.Contracts;
 /// <param name="Slug">Becomes the hostname: &lt;slug&gt;.qrlog.az. Lowercase, 2–20 chars.</param>
 /// <param name="AdminPin">Their first PIN, 4 digits. Omit and one is generated — either way they are
 /// forced to replace it on first login, and it is shown once and never readable again.</param>
+/// <param name="TaxId">VÖEN, exactly ten digits, or blank.</param>
+/// <param name="Industry">One of the TenantIndustries labels, or blank.</param>
+/// <param name="ContactName">«Məsul şəxs» — also the name the company's admin account is given.</param>
+/// <param name="ContactEmail">Where the login invitation goes; it becomes the admin's sign-in address.</param>
+/// <param name="ContactPhone">Optional; becomes a second way for the admin to sign in.</param>
+/// <param name="LocationAddress">The first branch's street address, as text.</param>
+/// <param name="IsActive">«İlkin status». Null = active, as every company was before this existed.</param>
+/// <param name="SendInvite">Null = send the invitation when there is an address to send it to.</param>
 public record CreateTenantRequest(
     string Slug,
     string? DisplayName = null,
@@ -20,7 +28,31 @@ public record CreateTenantRequest(
     double? Latitude = null,
     double? Longitude = null,
     string? Color = null,
-    string? LogoUrl = null);
+    string? LogoUrl = null,
+    string? TaxId = null,
+    string? Industry = null,
+    string? ContactName = null,
+    string? ContactEmail = null,
+    string? ContactPhone = null,
+    string? LocationAddress = null,
+    bool? IsActive = null,
+    bool? SendInvite = null);
+
+/// <summary>
+/// «Redaktə et» on a company: its name and profile. Every field is REPLACED — a blank one clears it — so the
+/// console always sends the whole form, the way the plan endpoint works. The name may not be blank.
+/// Never touches anybody's credentials: the contact is company metadata, the login is the Admin row.
+/// </summary>
+public record TenantProfileRequest(
+    string? DisplayName = null,
+    string? TaxId = null,
+    string? Industry = null,
+    string? ContactName = null,
+    string? ContactEmail = null,
+    string? ContactPhone = null);
+
+/// <summary>«Passiv et» / «Geri qaytar» on several companies at once.</summary>
+public record BulkTenantActiveRequest(Guid[]? Ids, bool IsActive);
 
 /// <summary>Display name / accent colour / logo. A null field is left alone; an empty string clears
 /// it back to the built-in default.</summary>

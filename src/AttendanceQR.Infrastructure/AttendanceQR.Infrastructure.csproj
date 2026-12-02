@@ -8,6 +8,7 @@
     <PackageReference Include="AWSSDK.Rekognition" Version="4.0.100.3" />
     <PackageReference Include="AWSSDK.S3" Version="4.0.100.2" />
     <PackageReference Include="FirebaseAdmin" Version="3.6.0" />
+    <PackageReference Include="MailKit" Version="5.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.4">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>

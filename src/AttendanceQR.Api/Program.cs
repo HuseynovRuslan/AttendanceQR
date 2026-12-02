@@ -196,6 +196,12 @@ var pushOptions = builder.Configuration.GetSection(PushOptions.SectionName).Get<
 builder.Services.AddSingleton(pushOptions);
 builder.Services.AddSingleton<IPushSender, WebPushSender>();
 
+// Outgoing e-mail (SMTP) — today only the operator console's login invitation for a new company. Empty
+// host/sender = off: nothing is sent, and the console shows the invitation for the operator to hand over.
+var emailOptions = builder.Configuration.GetSection(EmailOptions.SectionName).Get<EmailOptions>() ?? new EmailOptions();
+builder.Services.AddSingleton(emailOptions);
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+
 // FCM (native app push). The service-account JSON is multi-line, so it arrives base64-encoded in the
 // environment (Fcm:ServiceAccountBase64) and is decoded here; unset = FCM off, Web Push carries on.
 var fcmOptions = builder.Configuration.GetSection(FcmOptions.SectionName).Get<FcmOptions>() ?? new FcmOptions();

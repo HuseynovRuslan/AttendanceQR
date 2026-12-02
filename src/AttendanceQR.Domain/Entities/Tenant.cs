@@ -33,6 +33,31 @@ public class Tenant
 
     public DateTime CreatedAtUtc { get; set; }
 
+    // ── Company profile (super-admin managed — the operator console's «Şirkət məlumatları») ─────────
+
+    /// <summary>VÖEN — the company's 10-digit tax id. Optional; when set it is exactly ten digits.</summary>
+    public string? TaxId { get; set; }
+
+    /// <summary>«Fəaliyyət sahəsi» — one of the <see cref="TenantIndustries"/> labels, or null. A catalogue,
+    /// not free text, for the same reason job titles are: one sector spelled three ways cannot be filtered.</summary>
+    public string? Industry { get; set; }
+
+    /// <summary>
+    /// «Məsul şəxs» — the person at the customer who answers for the account. Company metadata only: the
+    /// login itself is the Admin employee row, and editing these never touches anybody's credentials. The
+    /// e-mail is where the login invitation goes (see <see cref="InviteSentAtUtc"/>).
+    /// </summary>
+    public string? ContactName { get; set; }
+
+    public string? ContactEmail { get; set; }
+
+    /// <summary>Normalised the way login phones are (9 digits, no leading 0 / +994).</summary>
+    public string? ContactPhone { get; set; }
+
+    /// <summary>When the login invitation last went out by e-mail. Null = never sent by e-mail (no address,
+    /// mail not configured on this server, or the send failed and the operator handed it over by hand).</summary>
+    public DateTime? InviteSentAtUtc { get; set; }
+
     // ── Commercial plan, limits and per-tenant feature flags (super-admin managed) ──────────────────
 
     /// <summary>The commercial package this company is on — "Start" / "Biznes" / "Korporativ" /

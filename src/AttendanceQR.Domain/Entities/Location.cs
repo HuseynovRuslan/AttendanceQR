@@ -14,6 +14,13 @@ public class Location : ITenantScoped
 
     public string Name { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The branch's street address as a person writes it («Nizami küç. 12»). Optional and informational: it
+    /// is what the operator types for a company's first branch, and it never decides anything — the
+    /// geofence is <see cref="Latitude"/>/<see cref="Longitude"/>, not this text.
+    /// </summary>
+    public string? Address { get; set; }
+
     public double Latitude { get; set; }
 
     public double Longitude { get; set; }

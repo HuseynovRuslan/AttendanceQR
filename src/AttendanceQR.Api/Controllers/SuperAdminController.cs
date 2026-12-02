@@ -39,10 +39,13 @@ public partial class SuperAdminController : ControllerBase
     private readonly AppOptions _appOptions;
     private readonly IPhotoStorageService? _photoStorage;
     private readonly ILogger<SuperAdminController>? _logger;
+    private readonly IEmailSender? _email;
 
     /// <param name="photoStorage">Only the tenant delete needs it, and only to clean the bucket after
     /// the rows are gone. Optional so the console's other twenty endpoints — and their tests — do not
     /// have to know about object storage; DI always supplies it in the running app.</param>
+    /// <param name="email">Only the login invitation needs it. Absent (tests) behaves exactly like a
+    /// server with no mail configured: nothing is sent and the console hands the invitation over by hand.</param>
     public SuperAdminController(
         AppDbContext db,
         ITenantContext tenant,
@@ -50,7 +53,8 @@ public partial class SuperAdminController : ControllerBase
         IJwtService jwt,
         AppOptions options,
         IPhotoStorageService? photoStorage = null,
-        ILogger<SuperAdminController>? logger = null)
+        ILogger<SuperAdminController>? logger = null,
+        IEmailSender? email = null)
     {
         _db = db;
         _tenant = tenant;
@@ -60,6 +64,7 @@ public partial class SuperAdminController : ControllerBase
         _appOptions = options;
         _photoStorage = photoStorage;
         _logger = logger;
+        _email = email;
     }
 
     // An impersonation token carries sub = the impersonated TENANT admin, not the operator. If that admin
@@ -174,6 +179,12 @@ public partial class SuperAdminController : ControllerBase
 
         var tenants = await _db.Tenants.OrderBy(t => t.CreatedAtUtc).ToListAsync(ct);
 
+        // «Bu gün skan edən» is a question about Baku's today, not the server's: the console is read in
+        // Baku and so are the scans. Asked here rather than on the client so a laptop in another zone
+        // cannot shift a company in or out of the count.
+        var tz = TimeZoneInfo.FindSystemTimeZoneById(_appOptions.TimeZone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz));
+
         return Ok(tenants.Select(t => new
         {
             id = t.Id,
@@ -187,6 +198,7 @@ public partial class SuperAdminController : ControllerBase
             employeeCount = employeeCounts.GetValueOrDefault(t.Id, 0),
             locationCount = locationCounts.GetValueOrDefault(t.Id, 0),
             lastScanDate = lastScan.TryGetValue(t.Id, out var d) ? d.ToString("yyyy-MM-dd") : null,
+            scannedToday = lastScan.TryGetValue(t.Id, out var last) && last >= today,
             hasAdmin = claimedAdmins.Contains(t.Id),
             plan = t.Plan,
             maxEmployees = t.MaxEmployees,
@@ -194,6 +206,12 @@ public partial class SuperAdminController : ControllerBase
             monthlyPriceOverride = t.MonthlyPriceOverride,
             trialEndsAtUtc = t.TrialEndsAtUtc,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
+            taxId = t.TaxId,
+            industry = t.Industry,
+            contactName = t.ContactName,
+            contactEmail = t.ContactEmail,
+            contactPhone = t.ContactPhone,
+            inviteSentAtUtc = t.InviteSentAtUtc,
         }));
     }
 
@@ -219,20 +237,32 @@ public partial class SuperAdminController : ControllerBase
 
         var displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? slug : request.DisplayName.Trim();
 
+        // The profile the «Yeni şirkət» form collects: VÖEN, sector and the responsible person. Each is
+        // optional here — the API predates the form — but each is checked when it is given.
+        var (profile, profileError) = ReadProfile(
+            request.TaxId, request.Industry, request.ContactName, request.ContactEmail, request.ContactPhone);
+        if (profileError is not null)
+            return BadRequest(new { error = profileError });
+
         // The customer's admin no longer has to be named here. The operator sets a company up before
         // handing it over — branches, staff, shifts — and at minute zero they often do not yet know
         // which person at the customer will hold the account, or their number. Leaving the phone out
         // creates the admin WITHOUT a way to sign in: no phone, no email, and a password nobody
         // holds. It exists so the company has an admin to configure it through (impersonation needs
         // one), and POST tenants/{id}/admin gives it to a real person at handover.
-        var wantsCredentials = !string.IsNullOrWhiteSpace(request.AdminPhone);
+        //
+        // The console's form names the responsible person up front instead — their e-mail (and phone, if
+        // given) become the admin's sign-in, and the invitation goes to that address.
         string? phone = null;
-        if (wantsCredentials)
+        if (!string.IsNullOrWhiteSpace(request.AdminPhone))
         {
             phone = PhoneNumbers.Normalize(request.AdminPhone);
             if (phone is null)
                 return BadRequest(new { error = "AdminPhoneInvalid" });
         }
+        phone ??= profile.ContactPhone;
+        var email = profile.ContactEmail;
+        var wantsCredentials = phone is not null || email is not null;
 
         var pin = string.IsNullOrWhiteSpace(request.AdminPin)
             ? PinRules.Generate()
@@ -250,7 +280,14 @@ public partial class SuperAdminController : ControllerBase
             // Every tenant but the original wears QRLog's own identity — see the branding policy.
             Color = request.Color ?? "#1E70C8",
             LogoKey = request.LogoUrl ?? "/brand/qrlog.svg",
-            IsActive = true,
+            // «İlkin status». A company created passive exists and keeps everything, but its address
+            // does not resolve until somebody switches it on — the same state «Passiv et» leaves.
+            IsActive = request.IsActive ?? true,
+            TaxId = profile.TaxId,
+            Industry = profile.Industry,
+            ContactName = profile.ContactName,
+            ContactEmail = profile.ContactEmail,
+            ContactPhone = profile.ContactPhone,
         };
         _db.Tenants.Add(tenant);
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
@@ -262,6 +299,7 @@ public partial class SuperAdminController : ControllerBase
             var starterLocation = new Location
             {
                 Name = string.IsNullOrWhiteSpace(request.LocationName) ? "Baş ofis" : request.LocationName.Trim(),
+                Address = string.IsNullOrWhiteSpace(request.LocationAddress) ? null : request.LocationAddress.Trim(),
                 // Baku, until the admin drops a map link on it. A branch at the wrong coordinates
                 // refuses every scan as "outside the area", so this is the first thing to fix.
                 Latitude = request.Latitude ?? 40.4093,
@@ -280,14 +318,15 @@ public partial class SuperAdminController : ControllerBase
 
             var firstAdmin = new Employee
             {
-                FullName = string.IsNullOrWhiteSpace(request.AdminName) ? "Admin" : request.AdminName.Trim(),
-                // No email. This used to synthesise "admin-{slug}@baki.local" — an address at a domain
-                // that does not exist, carrying the name of the first customer, shown back to the
-                // operator as if it were something the account owned. Login is by phone, and the
-                // ordinary create-employee path already keeps a null email for a phone-only employee
-                // ("no synthesised placeholder", AdminController). The unique index is (TenantId,
-                // Email) and Postgres treats NULLs as distinct, so any number of them coexist.
-                Email = null,
+                FullName = !string.IsNullOrWhiteSpace(request.AdminName) ? request.AdminName.Trim()
+                    : profile.ContactName ?? "Admin",
+                // Never a synthesised address. This used to make up "admin-{slug}@baki.local" — an
+                // address at a domain that does not exist, carrying the name of the first customer, shown
+                // back to the operator as if it were something the account owned. The only address an
+                // admin gets is the real one the operator typed for the responsible person, and it is
+                // stored lowercased because sign-in matches it exactly. The unique index is (TenantId,
+                // Email) and Postgres treats NULLs as distinct, so any number of null ones coexist.
+                Email = email,
                 PhoneNumber = phone,
                 Role = EmployeeRole.Admin,
                 LocationId = starterLocation.Id,
@@ -310,9 +349,21 @@ public partial class SuperAdminController : ControllerBase
         });
 
         await AuditAsync("TenantCreated", tenant.Id, slug,
-            $"'{displayName}' — admin {phone ?? "(təyin edilməyib)"}", HttpContext.RequestAborted);
+            $"'{displayName}' — admin {email ?? phone ?? "(təyin edilməyib)"}" + (tenant.IsActive ? "" : " — passiv"),
+            HttpContext.RequestAborted);
         // The new company starts with its template roles, and its first admin holds Company administrator.
         await AccessSeeder.ReconcileAfterWriteAsync(_db, tenant.Id, _logger, HttpContext.RequestAborted);
+
+        // The invitation goes out only when there is an address, nobody asked to hold it back, and the
+        // company can actually be signed into — a passive company's address does not resolve, so an
+        // invitation to it would be a PIN that opens nothing. «Dəvəti göndər» sends it later.
+        (bool Sent, string? Error) invite = (false, null);
+        if (email is not null && request.SendInvite != false)
+        {
+            invite = await SendInviteMailAsync(tenant, admin.FullName, email, pin);
+            if (invite.Sent)
+                await AuditAsync("TenantInviteSent", tenant.Id, slug, email, HttpContext.RequestAborted);
+        }
 
         return Ok(new
         {
@@ -320,11 +371,18 @@ public partial class SuperAdminController : ControllerBase
             slug,
             displayName,
             host = $"{slug}.qrlog.az",
+            isActive = tenant.IsActive,
             adminId = admin.Id,
+            adminName = admin.FullName,
             adminPhone = phone,
-            // Shown once. There is no way to read it back — only a reset. Null when no phone was
-            // given: nothing was issued, because there is nobody yet to issue it to.
+            adminEmail = email,
+            // Shown once. There is no way to read it back — only a reset. Null when neither a phone nor
+            // an e-mail was given: nothing was issued, because there is nobody yet to issue it to. It is
+            // returned even when the invitation went out, so a mail that never arrives is not a dead end.
             tempPin = wantsCredentials ? pin : null,
+            inviteSent = invite.Sent,
+            // NotConfigured | SendFailed | TenantInactive — why the console has to hand it over itself.
+            inviteError = invite.Error,
         });
     }
 

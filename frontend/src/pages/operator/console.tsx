@@ -42,9 +42,10 @@ export function TenantAvatar({ name, size = 32 }: { name: string; size?: number 
         width: size,
         height: size,
         fontSize: size * 0.4,
-        color: `hsl(${hue} 80% 78%)`,
-        background: `hsl(${hue} 60% 50% / 0.18)`,
-        borderColor: `hsl(${hue} 60% 60% / 0.32)`,
+        // Drawn for the console's light ground (the redesign) — a deep tone of the hue on a pale wash of it.
+        color: `hsl(${hue} 55% 34%)`,
+        background: `hsl(${hue} 70% 55% / 0.12)`,
+        borderColor: `hsl(${hue} 55% 50% / 0.24)`,
       }}
     >
       {initials}
