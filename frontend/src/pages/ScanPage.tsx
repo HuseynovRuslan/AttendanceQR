@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-// Type only — the runtime library is imported dynamically (see loadScanner) so its ~150 kB (gzipped)
-// of QR-decoder code stays OUT of the eager bundle every employee downloads to reach Login/Home. It is
-// prefetched the moment ScanPage mounts, so by the time the camera opens (after the device + GPS
-// checks) it is already in hand, and the service worker caches it after the first scan.
-import type { Html5Qrcode } from 'html5-qrcode'
+// html5-qrcode itself is imported dynamically (see loadScanner) so its ~150 kB (gzipped) of QR-decoder
+// code stays OUT of the eager bundle every employee downloads to reach Login/Home. It is prefetched
+// the moment ScanPage mounts, so by the time the camera opens (after the device + GPS checks) it is
+// already in hand, and the service worker caches it after the first scan.
+import { ScanCamera, type CameraState } from '../lib/scanCamera'
+import { logCamera } from '../lib/cameraLog'
 import { apiRequest } from '../api/client'
 import {
   getMyToday,
@@ -127,7 +128,9 @@ function reloadForStaleBundle(): boolean {
 
 export function ScanPage() {
   const navigate = useNavigate()
-  const scannerRef = useRef<Html5Qrcode | null>(null)
+  // The QR camera — start, stop, retries, and what happens when the phone takes it away. All of it
+  // lives in lib/scanCamera; this page says when it wants the camera and listens to what became of it.
+  const cameraRef = useRef<ScanCamera | null>(null)
   // Photo audit: a hidden <video> we briefly attach the front camera to — on demand, AFTER the QR
   // (back) camera is released, since iOS Safari allows only one camera at a time — to grab a single
   // silent selfie frame at check-in. Best-effort: if the front camera is unavailable we skip the
@@ -138,12 +141,12 @@ export function ScanPage() {
   // camera session, not per render; `foreignQr` is the one bit the UI needs.
   const foreignRef = useRef(new ForeignQrDetector())
   const [foreignQr, setForeignQr] = useState(false)
-  // True while this page is mounted — so a start() that resolves AFTER the employee tapped "Bağla"
-  // releases the camera instead of leaving it held (a held camera is what turns the next scan black).
+  // True while this page is mounted — the camera reports on its own schedule (back from the
+  // background, a late answer from the browser), and a report after "Bağla" has nobody to tell.
   const mountedRef = useRef(true)
-  // A start is in flight — blocks a second overlapping start() from stacking a second video (and a
-  // second, black stream) onto #reader.
-  const startingRef = useRef(false)
+  // Which runChecks is the current one. An older run that was overtaken must not take the checklist
+  // down from under the newer one.
+  const checksRunRef = useRef(0)
   // True while a scan result is on screen — keeps the today-status reload (which flips today.kind)
   // from re-running the camera effect and wiping the result message. Cleared when scanning restarts.
   const scanDoneRef = useRef(false)
@@ -153,6 +156,14 @@ export function ScanPage() {
   const [pushGate, setPushGate] = useState<'undecided' | 'show' | 'skip'>('undecided')
   const [phase, setPhase] = useState<Phase>('scanning')
   const [cameraError, setCameraError] = useState<CameraFailKind | null>(null)
+  // The browser was asked for the camera and has not answered. Usually a permission prompt the
+  // employee is still reading — so the reader stays up and that same request stays wanted — but a
+  // screen that says nothing while nothing happens is what this state exists to end.
+  const [cameraSlow, setCameraSlow] = useState(false)
+  // The camera is being opened and there is no picture yet. On a first open the checklist covers
+  // this; when the camera is brought back by itself (the app returned from the background) nothing
+  // does, and an empty reader with no word under it is exactly what a broken camera looks like.
+  const [cameraOpening, setCameraOpening] = useState(false)
   // Torch (flashlight) — only some phones/browsers expose it on the back camera. `torchAvailable`
   // gates the button so it never shows where it can't work (iOS Safari, most laptops); `torchOn`
   // tracks its state. For a gardener scanning a poster at 08:00 in winter dark this is the difference
@@ -255,9 +266,20 @@ export function ScanPage() {
     // Start fetching the QR library now, while the device/GPS checks run — so it's ready by the time
     // the camera opens instead of adding a wait there. Fire-and-forget; startCamera awaits it anyway.
     void loadScanner()
+    // Made here rather than once per component: the effect's cleanup disposes it, so a remount gets
+    // its own (and a camera that was mid-start when the screen closed is released when it answers).
+    const camera = new ScanCamera({
+      readerId: READER_ID,
+      load: loadScanner,
+      classify: cameraFailKind,
+      onState: onCameraState,
+      log: logCamera,
+    })
+    cameraRef.current = camera
     return () => {
       mountedRef.current = false
-      void stopCamera()
+      camera.dispose()
+      if (cameraRef.current === camera) cameraRef.current = null
     }
   }, [])
 
@@ -330,6 +352,10 @@ export function ScanPage() {
   // are shown one after another (ScanChecklist) so the process is visible, not a hidden pause.
   // Device is advisory (the server still enforces it on the scan); location is the real gate.
   async function runChecks() {
+    const run = ++checksRunRef.current
+    // The checks start from no camera: the reader is about to be hidden (GPS is being re-checked),
+    // and a camera left wanted would be brought back behind whatever this run ends up showing.
+    void stopCamera()
     setVerifying(true)
     setCameraError(null)
     setResult(null)
@@ -463,16 +489,24 @@ export function ScanPage() {
       return
     }
 
-    // 3) Camera — the reader is now visible (phase 'scanning' + geo ready), so html5-qrcode attaches.
-    await new Promise((r) => requestAnimationFrame(() => r(null)))
-    await startCamera()
-    await delay(150)
-    if (scannerRef.current) {
+    // 3) Camera. The reader becomes visible with this render (phase 'scanning' + geo ready); the
+    // camera waits for it to be on screen before attaching — see lib/scanCamera.
+    const camera = await startCamera()
+    // Overtaken — a newer run, a stop, or the app went to the background. Whoever overtook it owns
+    // the checklist now; when nobody does (the background), it must not be left up.
+    if (camera.status === 'idle') {
+      if (run === checksRunRef.current) setVerifying(false)
+      return
+    }
+    if (camera.status === 'live') {
       setChecks((c) => ({ ...c, camera: 'ok' }))
       await delay(200)
       setVerifying(false)
+    } else if (camera.status === 'slow') {
+      // Asked, not answered yet: step aside so the reader and the «still waiting» note can be seen.
+      setVerifying(false)
     } else {
-      // startCamera set cameraError — reveal CameraHelp.
+      // onCameraState set cameraError — reveal CameraHelp.
       setChecks((c) => ({ ...c, camera: 'fail' }))
       await delay(700)
       setVerifying(false)
@@ -571,76 +605,79 @@ export function ScanPage() {
     }
   }
 
-  async function startCamera() {
-    // One start at a time: a second overlapping start() stacks a second (black) video onto #reader.
-    if (startingRef.current) return
-    startingRef.current = true
+  /**
+   * Ask for the QR camera. Resolves with the first thing worth telling — live, failed, or «slow»
+   * (asked, not answered) — or idle when something newer took over. Everything after that arrives
+   * through onCameraState, including the restarts nobody on this page asked for.
+   *
+   * `askedByHand`: the employee tapped «Yenidən cəhd et» under a camera that has not answered.
+   */
+  function startCamera(askedByHand = false): Promise<CameraState> {
     scanDoneRef.current = false
     setCameraError(null)
+    setCameraSlow(false)
     setResult(null)
     setPhase('scanning')
     busyRef.current = false
+    const camera = cameraRef.current
+    if (!camera) return Promise.resolve({ status: 'idle' })
+    // `fresh` only for a tap on «Yenidən cəhd et»: everything else waits for the request that is
+    // already with the browser instead of making a second one behind it.
+    return camera.start(onDecoded, { fresh: askedByHand })
+  }
 
-    try {
-      // Two attempts: start() can resolve while the device is still held by a prior stream and deliver
-      // only black frames. If no real frame arrives we tear the whole thing down and try once more;
-      // only then do we give up to CameraHelp. This is what the employee used to do by hand (refresh).
-      for (let attempt = 0; attempt < 2; attempt++) {
-        // Always clear any previous scanner (and its stream) before attaching a new one.
-        await stopCamera()
-        if (!mountedRef.current) return
-
-        // Let the reader element become visible before the camera attaches.
-        await new Promise((r) => requestAnimationFrame(() => r(null)))
-
-        try {
-          const { Html5Qrcode } = await loadScanner()
-          // A fresh camera session starts with a clean slate — a hint earned aiming at last
-          // attempt's wrong code must not greet this one.
-          foreignRef.current.reset()
-          setForeignQr(false)
-          const scanner = new Html5Qrcode(READER_ID, { verbose: false })
-          scannerRef.current = scanner
-          await scanner.start(
-            { facingMode: 'environment' },
-            { fps: 10, qrbox: { width: 250, height: 250 } },
-            onDecoded,
-            undefined,
-          )
-        } catch (err) {
-          // A real getUserMedia failure (denied / no camera / in use) — no point retrying.
-          await stopCamera()
-          const kind = cameraFailKind(err)
-          // The scanner file itself would not load — almost always a bundle left over from before a
-          // deploy. Reload into the new one instead of blaming the camera.
-          if (kind === 'loadfailed' && reloadForStaleBundle()) return
-          setCameraError(kind)
-          // Surface it to the admin's Problems screen — a phone whose camera won't open is a scan that
-          // silently never happened, otherwise visible only as a phone call. The KIND goes with it:
-          // these all used to arrive as one 'CameraBlocked', so the screen could say a scan failed but
-          // never why, and "have you allowed the camera?" was the only answer anyone could give.
-          reportFailure(CAMERA_FAIL_REASON[kind])
-          return
-        }
-
-        // Left the screen while start() was in flight — release the camera and stop.
-        if (!mountedRef.current) {
-          await stopCamera()
-          return
-        }
-
-        // start() resolved; confirm the stream is actually producing frames, not sitting black.
-        if (await waitForReaderFrame(3500)) {
-          detectTorch() // the track is live now — see whether it can light the flash
-          return // success — scannerRef stays set
-        }
-
-        // Black. Tear down and loop; after the last attempt fall through to the CameraHelp below.
-        await stopCamera()
-      }
-      if (mountedRef.current) setCameraError('inuse')
-    } finally {
-      startingRef.current = false
+  /**
+   * What became of the camera. Called for every change — the ones this page asked for and the ones it
+   * did not: back from the background, a stream the phone took away, a late answer from the browser.
+   */
+  function onCameraState(state: CameraState) {
+    if (!mountedRef.current) return
+    switch (state.status) {
+      case 'starting':
+        // A fresh camera session starts with a clean slate — a hint earned aiming at last
+        // attempt's wrong code must not greet this one. And the reader must be on screen for the
+        // camera to attach to it, so a previous failure's help steps aside.
+        foreignRef.current.reset()
+        setForeignQr(false)
+        setCameraError(null)
+        setCameraSlow(false)
+        setCameraOpening(true)
+        // A restart is a new track, and a new track's flash is off — whatever the button last said.
+        setTorchAvailable(false)
+        setTorchOn(false)
+        break
+      case 'slow':
+        setCameraOpening(false)
+        setCameraSlow(true)
+        break
+      case 'live':
+        setCameraOpening(false)
+        setCameraSlow(false)
+        setCameraError(null)
+        detectTorch() // the track is live now — see whether it can light the flash
+        break
+      case 'failed':
+        setCameraOpening(false)
+        setCameraSlow(false)
+        setTorchAvailable(false)
+        setTorchOn(false)
+        // The scanner file itself would not load — almost always a bundle left over from before a
+        // deploy. Reload into the new one instead of blaming the camera.
+        if (state.kind === 'loadfailed' && reloadForStaleBundle()) return
+        setCameraError(state.kind)
+        // Surface it to the admin's Problems screen — a phone whose camera won't open is a scan that
+        // silently never happened, otherwise visible only as a phone call. The KIND goes with it:
+        // these all used to arrive as one 'CameraBlocked', so the screen could say a scan failed but
+        // never why, and "have you allowed the camera?" was the only answer anyone could give.
+        reportFailure(CAMERA_FAIL_REASON[state.kind])
+        break
+      case 'idle':
+        // The torch dies with the track; forget it so a fresh start re-detects on the new stream.
+        setCameraOpening(false)
+        setCameraSlow(false)
+        setTorchAvailable(false)
+        setTorchOn(false)
+        break
     }
   }
 
@@ -648,7 +685,7 @@ export function ScanPage() {
   // throws if the scanner isn't running, and many devices/browsers simply don't report `torch`.
   function detectTorch() {
     try {
-      const caps = scannerRef.current?.getRunningTrackCapabilities() as (MediaTrackCapabilities & { torch?: boolean }) | undefined
+      const caps = cameraRef.current?.liveScanner?.getRunningTrackCapabilities() as (MediaTrackCapabilities & { torch?: boolean }) | undefined
       setTorchAvailable(caps?.torch === true)
     } catch {
       setTorchAvailable(false)
@@ -658,7 +695,7 @@ export function ScanPage() {
   // Toggle the flash on the live scan track. Never touches the scan pipeline — a failure just hides
   // the button (the torch isn't usable) and scanning continues exactly as before.
   async function toggleTorch() {
-    const scanner = scannerRef.current
+    const scanner = cameraRef.current?.liveScanner
     if (!scanner) return
     const next = !torchOn
     try {
@@ -670,26 +707,13 @@ export function ScanPage() {
     }
   }
 
+  // Release the QR camera. Resolves once nothing of this page holds it — the selfie's front camera
+  // is opened right after, and iOS Safari allows only one camera at a time.
   async function stopCamera() {
-    const scanner = scannerRef.current
-    scannerRef.current = null
     // The torch dies with the track; forget it so a fresh start re-detects on the new stream.
     setTorchAvailable(false)
     setTorchOn(false)
-    // Kill the injected <video>'s stream FIRST — it survives a stop() that throws because start()
-    // was still mid-flight, and a leaked track keeps the (single) camera busy → next start() is black.
-    releaseReaderTracks()
-    if (!scanner) return
-    try {
-      await scanner.stop()
-    } catch {
-      /* not started yet, or already stopped — the stream is handled above */
-    }
-    try {
-      scanner.clear()
-    } catch {
-      /* ignore */
-    }
+    await cameraRef.current?.stop()
   }
 
   // --- selfie (photo audit) front camera ------------------------------------
@@ -1357,12 +1381,33 @@ export function ScanPage() {
 
         {/* Camera container stays mounted so html5-qrcode can always find it. */}
         <div className={showCamera ? 'w-full max-w-sm' : 'hidden'}>
-          <div id={READER_ID} className="w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl" />
+          {/* Empty until the camera attaches — held open meanwhile, so «opening» looks like a
+              viewfinder warming up and not like a line across the screen. */}
+          <div
+            id={READER_ID}
+            className={`w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl ${cameraOpening || cameraSlow ? 'min-h-56' : ''}`}
+          />
+          {cameraOpening && (
+            <p className="mt-3 text-center text-xs font-medium text-slate-400 animate-pulse">Kamera açılır…</p>
+          )}
           {/* The same wrong code, frame after frame — they are aiming at a QR that is not ours.
               A hint, not an error: the camera never stops. */}
           {foreignQr && (
             <div className="mt-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-xs font-medium text-amber-200">
               Bu kod QRLog posterinin kodu deyil — divardakı davamiyyət posterini skan edin
+            </div>
+          )}
+          {/* Asked for the camera, no answer yet. The reader stays up — the same request is still
+              wanted, and a permission prompt answered late opens the camera with nothing else to do. */}
+          {cameraSlow && (
+            <div className="mt-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-xs font-medium text-amber-200">
+              <p>Kamera hələ açılmayıb. İcazə pəncərəsi görünürsə, «İcazə ver» seçin.</p>
+              <button
+                onClick={() => void startCamera(true)}
+                className="mt-3 w-full rounded-xl bg-amber-400 py-3 text-sm font-bold text-slate-950 transition active:scale-[0.98] cursor-pointer"
+              >
+                Yenidən cəhd et
+              </button>
             </div>
           )}
           <p className="text-center text-xs font-medium text-slate-300 mt-3">QR kodu kameraya tutun</p>
@@ -1820,37 +1865,6 @@ function waitForVideoFrame(video: HTMLVideoElement, timeoutMs: number): Promise<
     }
     tick()
   })
-}
-
-// Resolve true once html5-qrcode's injected <video> is actually producing frames (videoWidth > 0),
-// false after a timeout. A start() that resolves but never delivers a frame is the "black camera"
-// case — the device is still held by a stream that was never released.
-function waitForReaderFrame(timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const start = performance.now()
-    const tick = () => {
-      const video = document.getElementById(READER_ID)?.querySelector('video') as HTMLVideoElement | null
-      if (video && video.videoWidth > 0) {
-        resolve(true)
-        return
-      }
-      if (performance.now() - start >= timeoutMs) {
-        resolve(false)
-        return
-      }
-      requestAnimationFrame(tick)
-    }
-    tick()
-  })
-}
-
-// Stop every track on the scanner's <video>, even when html5-qrcode's own stop() can't (it throws if
-// start() hadn't finished). A live track holds the one camera the phone allows, so the next start()
-// resolves to black until a full reload — this is what stops that from ever being needed.
-function releaseReaderTracks() {
-  const video = document.getElementById(READER_ID)?.querySelector('video') as HTMLVideoElement | null
-  const stream = video?.srcObject as MediaStream | null
-  stream?.getTracks().forEach((t) => t.stop())
 }
 
 function delay(ms: number): Promise<void> {
