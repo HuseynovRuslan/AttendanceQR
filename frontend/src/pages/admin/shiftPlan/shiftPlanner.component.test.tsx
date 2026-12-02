@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../../../api/shiftPlan', () => api)
 
 import { ShiftPlanner } from './ShiftPlanner'
+import { dayLabel } from './planModel'
 
 const DAY = 'd1'
 const NIGHT = 'n1'
@@ -100,7 +101,9 @@ describe('the week', () => {
     await openWeek()
     const g = grid(api.getShiftPlan.mock.calls[0][1])
     const target = g.employees[1].days[5].date
-    const cell = screen.getAllByRole('button', { name: /Elçin Quliyev/ }).find((b) => b.getAttribute('aria-label')!.includes(Number(target.slice(8)).toString()))!
+    // Matched on the whole «Elçin Quliyev, 5 dekabr:» prefix: the bare day number also turns up in the hours
+    // («15:00» holds a 5), and that picked the week's first cell whenever the target fell on the 1st–9th.
+    const cell = screen.getAllByRole('button', { name: /Elçin Quliyev/ }).find((b) => b.getAttribute('aria-label')!.startsWith(`Elçin Quliyev, ${dayLabel(target)}:`))!
     fireEvent.click(cell)
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /İstirahət/ }))
 
