@@ -98,6 +98,21 @@ describe('ölçmə rejimi', () => {
     expect(report).not.toContain('abc')
   })
 
+  it('keeps the scan itself in the list when there were many requests, and leaves Home\'s out', () => {
+    vi.advanceTimersByTime(20_000)
+    timingReset()
+    const at = performance.now()
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+      { name: 'http://localhost:5103/api/announcements', startTime: at - 600, duration: 59 },
+      ...Array.from({ length: 9 }, (_, i) => ({ name: `http://localhost:5103/api/x/r${i}`, startTime: at + i, duration: i })),
+      { name: 'http://localhost:5103/api/attendance/scan', startTime: at + 4_000, duration: 70 },
+    ] as unknown as PerformanceEntryList)
+
+    const report = timingReport()
+    expect(report).toContain('attendance/scan 70')
+    expect(report).not.toContain('announcements')
+  })
+
   it('keeps earlier scans only on a phone where the mode is on', () => {
     timingSave()
     expect(timingHistory()).toEqual([])

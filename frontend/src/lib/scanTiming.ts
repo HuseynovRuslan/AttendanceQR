@@ -127,13 +127,14 @@ function line(): string | null {
  */
 function requests(): { api: string | null; site: number | null } {
   try {
-    const since = (marks.open ?? 0) - 1_000
-    const all = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((e) => e.startTime >= since)
+    const all = performance.getEntriesByType('resource') as PerformanceResourceTiming[]
+    // From the moment this screen opened: Home's own requests, made a second before, are not this scan's.
+    // The last eight, so that the scan itself, which comes at the end, is never the one left out.
     const api = all
-      .filter((e) => e.name.startsWith(`${API_BASE_URL}/api/`))
+      .filter((e) => e.startTime >= (marks.open ?? 0) - 50 && e.name.startsWith(`${API_BASE_URL}/api/`))
       .map((e) => `${new URL(e.name).pathname.split('/').slice(-2).join('/')} ${Math.round(e.duration)}`)
     const site = all.filter((e) => new URL(e.name).pathname === '/version.json').pop()
-    return { api: api.length > 0 ? api.slice(0, 8).join(' · ') : null, site: site ? Math.round(site.duration) : null }
+    return { api: api.length > 0 ? api.slice(-8).join(' · ') : null, site: site ? Math.round(site.duration) : null }
   } catch {
     return { api: null, site: null }
   }
