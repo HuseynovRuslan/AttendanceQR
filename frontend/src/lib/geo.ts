@@ -66,15 +66,37 @@ export function platform(): Platform {
  */
 export async function permissionState(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
   try {
-    const status = await navigator.permissions?.query({ name: 'geolocation' as PermissionName })
+    // Bounded: the first checklist waits for this answer before it asks for a position, and a browser
+    // that never gives one must not hold the scan up. «Unknown» simply asks the ordinary way.
+    const status = await Promise.race([
+      navigator.permissions?.query({ name: 'geolocation' as PermissionName }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), PERMISSION_ANSWER_MS)),
+    ])
     return status?.state ?? 'unknown'
   } catch {
     return 'unknown'
   }
 }
 
+/** How long a browser may think about «what is the permission?» before it counts as not saying. */
+export const PERMISSION_ANSWER_MS = 500
+
+/** The coarse attempt's own time limit, and ours on top of it. */
+const NETWORK_FIX_MS = 8_000
+const NETWORK_FIX_GRACE_MS = 2_000
+
 function once(options: PositionOptions): Promise<GeolocationPosition> {
-  return new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, options))
+  return new Promise((resolve, reject) => {
+    // The browser's own timeout does not run while a permission question is on screen, and some phones
+    // never call back at all. Without a clock of our own that is a promise that never settles — and a
+    // scan screen that waits on it for ever.
+    const timer = setTimeout(() => reject({ code: 3 }), (options.timeout ?? NETWORK_FIX_MS) + NETWORK_FIX_GRACE_MS)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => { clearTimeout(timer); resolve(pos) },
+      (err) => { clearTimeout(timer); reject(err) },
+      options,
+    )
+  })
 }
 
 /**
@@ -99,6 +121,17 @@ function once(options: PositionOptions): Promise<GeolocationPosition> {
  * rather than looking frozen: a wait nobody can see is a wait people abandon.
  */
 const COLD_FIX_BUDGET_MS = 45_000
+
+/**
+ * The longest getPosition can take, whatever the phone does: the watch, then the coarse attempt.
+ *
+ * Anything that gives up on a position must give up AFTER this. The scan screen took its checklist
+ * down after 25 seconds — right in July, when the whole wait was twenty — and nobody moved that number
+ * when this budget grew in August. From then on a phone with a slow or silent GPS showed an EMPTY
+ * screen from the 25th second to the 53rd, under «Bu gün hələ giriş etməmisiniz»: two people stood in
+ * front of it on 03.12.2026 and reported that the camera does not open.
+ */
+export const POSITION_BUDGET_MS = COLD_FIX_BUDGET_MS + NETWORK_FIX_MS + NETWORK_FIX_GRACE_MS
 
 /**
  * How long to keep listening after a COARSE first fix, for the phone to refine it.
@@ -230,8 +263,9 @@ export async function getPosition(
 
   // Nothing from the sky. A network position needs the internet, so this is the branch that helps
   // somebody with data and cannot help somebody without it.
+  onCountdown?.(0)
   try {
-    const pos = await once({ enableHighAccuracy: false, timeout: 8_000, maximumAge: 120_000 })
+    const pos = await once({ enableHighAccuracy: false, timeout: NETWORK_FIX_MS, maximumAge: 120_000 })
     // This one may be two minutes old by the phone's own account, so it is never called new.
     return { ok: true, coords: pos.coords, receivedAt: 0 }
   } catch (err) {

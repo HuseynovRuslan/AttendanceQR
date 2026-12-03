@@ -1,4 +1,5 @@
 import { platform, type GeoFailKind } from '../lib/geo'
+import { isNativeApp } from '../lib/host'
 
 // "Turn on GPS" is three separate switches, and employees hunt for the wrong one: the phone's global
 // location toggle, the browser app's own OS permission (the one everybody misses), and the per-site
@@ -23,6 +24,13 @@ const STEPS: Record<ReturnType<typeof platform>, Step[]> = {
   ],
 }
 
+// Inside the QRLog Android app there is no Chrome to look for and no address bar: the permission belongs
+// to the app itself. Sent to «Tətbiqlər → Chrome», people changed a setting this app never reads.
+const APP_STEPS: Step[] = [
+  STEPS.android[0],
+  { title: 'Tətbiqin icazəsi', body: 'Ayarlar → Tətbiqlər → QRLog → İcazələr → Məkan → «Tətbiq istifadə edilərkən», «Dəqiq məkandan istifadə» açıq.' },
+]
+
 // The trap behind most repeat refusals. Android and Chrome both ask with a «this time» choice, and that
 // permission is gone once the app closes — so the scan works today and is refused tomorrow. In the week
 // to 04.10.2026, 56 people at Bakı Abadlıq were refused for location on three days or more. Exact
@@ -36,7 +44,8 @@ const ONE_TIME_TRAP = {
  *  flag the two permission layers rather than pretend to know which one it is. */
 function highlightFor(kind: GeoFailKind, os: ReturnType<typeof platform>): number[] {
   if (kind === 'denied') return os === 'other' ? [1] : [1, 2]
-  if (kind === 'unavailable') return [0]
+  // No answer at all is also what a phone with its location switched off gives, in the Android app.
+  if (kind === 'unavailable' || kind === 'timeout') return [0]
   return []
 }
 
@@ -51,7 +60,7 @@ const HEADLINE: Record<GeoFailKind, { title: string; detail: string }> = {
   },
   timeout: {
     title: 'GPS siqnal tapmadı',
-    detail: 'Açıq yerə çıxın, 10 saniyə gözləyin və yenidən yoxlayın.',
+    detail: 'Telefonun «Məkan»ı açıqdırsa, pəncərəyə yaxın və ya açıq yerə çıxın, 10 saniyə gözləyin və yenidən yoxlayın.',
   },
   unsupported: {
     title: 'Bu brauzer məkanı dəstəkləmir',
@@ -61,7 +70,9 @@ const HEADLINE: Record<GeoFailKind, { title: string; detail: string }> = {
 
 export function GpsHelp({ kind, onRetry, busy }: { kind: GeoFailKind; onRetry: () => void; busy?: boolean }) {
   const os = platform()
-  const steps = STEPS[os]
+  const all = isNativeApp() ? APP_STEPS : STEPS[os]
+  // Without a signal there is one switch worth checking; the permissions have already been given.
+  const steps = kind === 'timeout' ? all.slice(0, 1) : all
   const highlight = highlightFor(kind, os)
   const { title, detail } = HEADLINE[kind]
 
@@ -80,7 +91,7 @@ export function GpsHelp({ kind, onRetry, busy }: { kind: GeoFailKind; onRetry: (
         </div>
       )}
 
-      {kind !== 'timeout' && kind !== 'unsupported' && (
+      {kind !== 'unsupported' && (
         <ol className="mt-5 space-y-2">
           {steps.map((step, i) => {
             const on = highlight.includes(i)
