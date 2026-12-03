@@ -437,7 +437,11 @@ bool IsAllowedOrigin(string origin)
 }
 builder.Services.AddCors(options =>
     options.AddPolicy(SpaCorsPolicy, policy =>
-        policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()));
+        policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()
+            // Before every signed-in call the browser asks whether it may (OPTIONS) — one more round trip. Told
+            // nothing, it forgets the answer after five seconds and asks again, which a weak line feels on every
+            // call. Chrome keeps it for two hours at most, Safari for ten minutes.
+            .SetPreflightMaxAge(TimeSpan.FromHours(2))));
 
 builder.Services
     // A value that does not fit its column answers 400 TextTooLong/NumberTooLarge with the field and its limit,
