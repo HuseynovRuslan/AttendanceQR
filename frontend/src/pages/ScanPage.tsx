@@ -434,7 +434,10 @@ export function ScanPage() {
     // position only where the permission is already given: a phone that has never been asked gets
     // its question from the checklist, after the notification gate, as before.
     const device = askDevice()
-    void device.then(() => timingMark('device'))
+    void device.then((got) => {
+      timingMark('device')
+      if (!got) timingNote('deviceLate', true)
+    })
     const head: NonNullable<typeof earlyRef.current> = {
       at: Date.now(), device, position: Promise.resolve(null), onLeft: null,
     }
@@ -897,6 +900,8 @@ export function ScanPage() {
     const me = decodeJwt(getToken() ?? '')?.sub ?? null
     const queued = await scansFor(me).catch(() => [] as QueuedScan[])
     const settle = (info: TodayInfo, asOf: number | null = null) => {
+      // The day as it was when the screen opened: the one read again after the scan already contains it.
+      if (!timingHas('today')) timingNote('day', info.kind === 'none' && info.again ? 'again' : info.kind)
       timingMark('today')
       setTodayAsOf(asOf)
       setToday(withQueued(info, queued))
@@ -918,6 +923,7 @@ export function ScanPage() {
     // «none»: that told people checked in since 07:38 they had not checked in, and the scan they then
     // made became their check-out.
     const fallback = () => {
+      timingNote('todayFallback', true)
       const known = knownToday(me)
       if (known) settle(recordToTodayInfo(known.record ?? undefined), known.atMs)
       else settle({ kind: 'none', unknown: whyUnreachable() })
