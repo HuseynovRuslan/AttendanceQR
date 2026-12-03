@@ -66,7 +66,7 @@ public class NotificationScanOutboxTests
             };
         }
 
-        public ScanRequest Scan() => new(_qr.Generate(World.B1, 1), "device-fp-notif", Lat, Lng, PhotoBase64: null);
+        public ScanRequest Scan(string? photo = null) => new(_qr.Generate(World.B1, 1), "device-fp-notif", Lat, Lng, PhotoBase64: photo);
 
         public void Dispose() => World.Dispose();
     }
@@ -140,8 +140,66 @@ public class NotificationScanOutboxTests
         Assert.Empty(r.Hint.Tenants);
     }
 
+    // --- a save that fails is not a duplicate ------------------------------------------------------------------
+    //
+    // «DuplicateCheckIn» is a code the phone acts on: an offline scan being replayed is filed as "already recorded"
+    // and dropped from its queue (offlineSync.ts). So it may be said only when the day's slot really is taken. A
+    // database that simply failed used to get the same answer, and that is how a tap could vanish.
+
+    [Fact]
+    public async Task A_database_failure_while_saving_a_check_in_is_thrown_not_called_a_duplicate()
+    {
+        using var r = new Rig(new FailWhenAdded<AttendanceRecord>(() => new DbUpdateException("simulated: the connection dropped")));
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => r.Controller.Scan(r.Scan()));
+
+        Assert.Empty(r.World.Context(AccessWorld.TenantA).AttendanceRecords);
+    }
+
+    [Fact]
+    public async Task A_slot_that_really_is_taken_is_still_answered_as_a_duplicate()
+    {
+        using var r = new Rig(new FailWhenAdded<AttendanceRecord>(
+            () => PostgresStandIns.UniqueViolation("IX_AttendanceRecords_OneOpenPerDay")));
+
+        var refused = Assert.IsType<ConflictObjectResult>(await r.Controller.Scan(r.Scan()));
+
+        Assert.Equal("DuplicateCheckIn",
+            System.Text.Json.JsonSerializer.SerializeToElement(refused.Value).GetProperty("error").GetString());
+        Assert.Empty(r.World.Context(AccessWorld.TenantA).AttendanceRecords);
+    }
+
+    [Fact]
+    public async Task A_photo_that_cannot_be_queued_does_not_fail_the_check_in_it_came_with()
+    {
+        // The photo row is refused. The check-in is already committed by then, and the saves that follow it — the
+        // audit line — must not trip over the row that would not go in.
+        using var r = new Rig(new FailWhenAdded<PendingPhotoUpload>(() => new DbUpdateException("simulated: the photo queue refused the row")));
+
+        var arrival = Assert.IsType<OkObjectResult>(await r.Controller.Scan(r.Scan(Convert.ToBase64String(new byte[64]))));
+
+        Assert.Equal("CheckIn", JsonAction(arrival));
+        Assert.False(System.Text.Json.JsonSerializer.SerializeToElement(arrival.Value).GetProperty("photoStored").GetBoolean());
+        Assert.Single(r.World.Context(AccessWorld.TenantA).AttendanceRecords);
+        Assert.Empty(r.World.Context(AccessWorld.TenantA).PendingPhotoUploads);
+    }
+
     private static string? JsonAction(OkObjectResult ok) =>
         System.Text.Json.JsonSerializer.SerializeToElement(ok.Value).GetProperty("action").GetString();
+
+    /// <summary>A database that fails every save carrying a new row of one kind, with the exception it is given.</summary>
+    private sealed class FailWhenAdded<T>(Func<DbUpdateException> failure) : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+        where T : class
+    {
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<T>().Any(e => e.State == EntityState.Added))
+                throw failure();
+            return ValueTask.FromResult(result);
+        }
+    }
 
     /// <summary>A database that fails every save carrying an outbox row — whatever the reason might one day be.</summary>
     private sealed class RefuseEvents : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
