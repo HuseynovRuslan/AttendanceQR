@@ -63,6 +63,41 @@ describe('ölçmə rejimi', () => {
     expect(report).toContain('Nəticə: CheckOut')
   })
 
+  it('does not pass the app\'s own patience off as an answer from the server', () => {
+    vi.advanceTimersByTime(3_001); timingMark('device')
+    timingNote('deviceLate', true)
+
+    expect(timingReport()).toContain('Cihaz cavabı: 3 saniyə ərzində gəlmədi')
+  })
+
+  it('says why there is no camera: the day is finished', () => {
+    vi.advanceTimersByTime(800); timingMark('today')
+    timingNote('day', 'completed')
+
+    expect(timingReport()).toContain('Bugünkü vəziyyət məlum oldu: 800 ms (gün tamamlanıb, kamera açılmır)')
+  })
+
+  it('puts the requests of this scan beside the line they went over', () => {
+    vi.advanceTimersByTime(20_000)
+    timingReset()
+    const at = performance.now()
+    vi.stubGlobal('navigator', { userAgent: 'x', connection: { type: 'cellular', effectiveType: '3g', downlink: 1.2, rtt: 450 } })
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+      { name: 'http://localhost:5103/api/attendance/me/today', startTime: at - 15_000, duration: 40 },
+      { name: 'http://localhost:5103/api/attendance/me/today', startTime: at + 5, duration: 6_200.4 },
+      { name: 'http://localhost:5103/api/attendance/me/device?fingerprint=abc', startTime: at + 5, duration: 5_900 },
+      { name: 'https://app.example/version.json', startTime: at + 8, duration: 910 },
+      { name: 'https://fonts.example/css2?family=Inter', startTime: at + 8, duration: 5_000 },
+    ] as unknown as PerformanceEntryList)
+
+    const report = timingReport()
+    expect(report).toContain('İnternet: cellular · 3g · 1.2 Mbit/s · rtt 450 ms')
+    expect(report).toContain('İnternetin cavabı (version.json): 910 ms')
+    expect(report).toContain('API sorğuları (ms): me/today 6200 · me/device 5900')
+    expect(report).not.toContain('me/today 40')
+    expect(report).not.toContain('abc')
+  })
+
   it('keeps earlier scans only on a phone where the mode is on', () => {
     timingSave()
     expect(timingHistory()).toEqual([])

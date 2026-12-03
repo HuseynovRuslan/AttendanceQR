@@ -14,7 +14,9 @@
  * The marks themselves are always taken (a dozen clock readings a scan cost nothing); only the button,
  * the report and the kept history depend on the switch.
  */
+import { API_BASE_URL } from '../api/client'
 import { readCameraLog } from './cameraLog'
+import { androidFacts, type AndroidFacts } from './lite'
 
 const FLAG = 'attendanceqr.timing'
 const RING = 'attendanceqr.scanTimings'
@@ -26,6 +28,8 @@ export type TimingMark =
 
 let marks: Partial<Record<TimingMark, number>> = {}
 let notes: Record<string, string | number | boolean> = {}
+/** Chrome hides the phone's model and Android version from the user agent; asked for once, when it matters. */
+let facts: AndroidFacts | null = null
 
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
@@ -38,6 +42,7 @@ export function readTimingSwitch(search: string): void {
   } catch {
     /* no storage — the mode simply stays off */
   }
+  if (timingEnabled() && !facts) void androidFacts().then((got) => { facts = got })
 }
 
 export function timingEnabled(): boolean {
@@ -72,6 +77,13 @@ const between = (from: TimingMark, to: TimingMark): number | null =>
 
 const ms = (value: number | null): string => (value === null ? '—' : `${value} ms`)
 
+/** What the screen made of the day — it is why there may be no camera line at all. */
+const DAY: Record<string, string | undefined> = {
+  none: 'hələ giriş yoxdur',
+  'in-progress': 'giriş var, çıxış gözlənir',
+  completed: 'gün tamamlanıb, kamera açılmır',
+}
+
 function phone(): string {
   try {
     const ua = navigator.userAgent
@@ -79,14 +91,51 @@ function phone(): string {
     const ios = /(iPhone|iPad)[^)]*OS [\d_]+/.exec(ua)?.[0]?.replace(/_/g, '.')
     const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory
     const lite = document.documentElement.classList.contains('lite')
+    const told = facts?.version ? [`Android ${facts.version}`, facts.model].filter(Boolean).join('; ') : undefined
     return [
-      android ?? ios ?? 'kompüter',
+      told ?? android ?? ios ?? 'kompüter',
       memory ? `${memory} GB` : null,
       navigator.hardwareConcurrency ? `${navigator.hardwareConcurrency} nüvə` : null,
       `yüngül rejim: ${lite ? 'bəli' : 'yox'}`,
     ].filter(Boolean).join(' · ')
   } catch {
     return 'naməlum'
+  }
+}
+
+/** What the phone says about its line — «wifi · 4g · 10 Mbit/s · rtt 150 ms» — or null where it will not say. */
+function line(): string | null {
+  try {
+    const c = (navigator as unknown as { connection?: { type?: string; effectiveType?: string; downlink?: number; rtt?: number } }).connection
+    if (!c) return null
+    return [
+      c.type, c.effectiveType,
+      c.downlink ? `${c.downlink} Mbit/s` : null,
+      c.rtt ? `rtt ${c.rtt} ms` : null,
+    ].filter(Boolean).join(' · ') || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * How long this scan's requests took, as the browser measured them: connection, permission request and
+ * answer together. The first report from a real phone (03.12.2026) said «cihaz cavabı 3001 ms» and
+ * nothing more — the app's own patience running out, not an answer — and nobody could tell a slow
+ * server from a slow line. `/version.json` is the same line without the server's work in it: when it
+ * is slow too, the line is what is slow.
+ */
+function requests(): { api: string | null; site: number | null } {
+  try {
+    const since = (marks.open ?? 0) - 1_000
+    const all = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((e) => e.startTime >= since)
+    const api = all
+      .filter((e) => e.name.startsWith(`${API_BASE_URL}/api/`))
+      .map((e) => `${new URL(e.name).pathname.split('/').slice(-2).join('/')} ${Math.round(e.duration)}`)
+    const site = all.filter((e) => new URL(e.name).pathname === '/version.json').pop()
+    return { api: api.length > 0 ? api.slice(0, 8).join(' · ') : null, site: site ? Math.round(site.duration) : null }
+  } catch {
+    return { api: null, site: null }
   }
 }
 
@@ -110,11 +159,16 @@ export function timingReport(): string {
   const build = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
   const toCamera = between('open', 'camera')
   const afterRead = between('decoded', 'card')
+  const net = requests()
+  const day = DAY[String(notes.day)]
   const lines = [
     `QRLog ölçmə · ${new Date().toLocaleString('az-AZ')} · build ${build}`,
     `Telefon: ${phone()}`,
-    `Bugünkü vəziyyət məlum oldu: ${ms(between('open', 'today'))}`,
-    `Cihaz cavabı: ${ms(between('open', 'device'))}`,
+    `İnternet: ${line() ?? 'telefon demir'}`,
+    `İnternetin cavabı (version.json): ${ms(net.site)}`,
+    `API sorğuları (ms): ${net.api ?? '—'}`,
+    `Bugünkü vəziyyət məlum oldu: ${ms(between('open', 'today'))}${notes.todayFallback ? ' (server cavab vermədi, telefonun yaddaşı)' : ''}${day ? ` (${day})` : ''}`,
+    `Cihaz cavabı: ${notes.deviceLate ? '3 saniyə ərzində gəlmədi' : ms(between('open', 'device'))}`,
     `GPS: ${ms(between('open', 'position'))}${notes.accuracy !== undefined ? ` (±${notes.accuracy} m${notes.unrefined ? ', içəridə — gözlənilmədi' : ''})` : ''}`,
     `Kamera hazır: ${ms(toCamera)}${notes.earlyCamera ? ' (yoxlamalarla birlikdə açıldı)' : ''}`,
     `Poster tutulana qədər (insan): ${ms(between('camera', 'decoded'))}`,
