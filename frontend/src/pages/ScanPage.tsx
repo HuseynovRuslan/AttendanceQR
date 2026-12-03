@@ -20,7 +20,7 @@ import { shouldShowPushGate } from '../lib/push'
 import { enqueueScan, isServerUnavailable, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { mayPassOutsideFence, qrlessRoute, recallFence, recallFreeHours, recallQrless, rememberFence, rememberFreeHours, rememberQrless } from '../lib/qrless'
 import { decodeJwt } from '../lib/jwt'
-import { ForeignQrDetector, looksLikeQrToken } from '../lib/qrShape'
+import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
 import { todayStr, withPendingScans } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce, memoizeModule } from '../lib/staleBundle'
@@ -31,9 +31,10 @@ import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { PushGate } from '../components/PushGate'
 import { ScanChecklist, type ScanChecks } from '../components/ScanChecklist'
 import {
-  distanceMeters, FAILURE_REASON, firstPosition, getPosition, looksApproximate, permissionState,
-  POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, type GeoFailKind, type GeoResult,
+  distanceMeters, FAILURE_REASON, firstPosition, getPosition, insideFence, looksApproximate, permissionState,
+  POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
 } from '../lib/geo'
+import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
 import { PreciseLocationHelp } from '../components/PreciseLocationHelp'
 import { GpsHelp } from '../components/GpsHelp'
 import { CameraHelp, cameraFailKind, CAMERA_FAIL_REASON, type CameraFailKind } from '../components/CameraHelp'
@@ -159,6 +160,37 @@ function askDevice() {
     getMyDeviceStatus(getDeviceFingerprint()).catch(() => null),
     delay(3000).then(() => null),
   ])
+}
+type DeviceAnswer = Awaited<ReturnType<typeof askDevice>>
+
+/**
+ * The checklist's «this coarse fix will do»: the point is already inside the person's OWN branch.
+ *
+ * Only their own. The checklist also decides by place whether there is a poster to scan at all
+ * (qrlessRoute), and a coarse point that falls on a neighbouring branch would send somebody with no
+ * poster to a camera. Anywhere else the phone still gets its full time to refine.
+ */
+function acceptOwnBranch(device: Promise<DeviceAnswer>): Promise<AcceptFix | null> {
+  return device.then((dev) => {
+    const own = dev && dev.status === 200 && dev.data && 'location' in dev.data ? dev.data.location : null
+    return own ? (coords: GeolocationCoordinates) => insideFence(coords, own) : null
+  })
+}
+
+/**
+ * The front camera, asked for once more when the phone says it is busy. With the intro card skipped
+ * there is no pause between letting the QR camera go and opening this one, and an old phone may still
+ * be closing the first; without this the check-in would go through with no photo at all.
+ */
+async function openFrontCamera(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+  } catch (err) {
+    const name = (err as { name?: string } | null)?.name
+    if (name !== 'NotReadableError' && name !== 'AbortError' && name !== 'TrackStartError') throw err
+    await delay(600)
+    return navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+  }
 }
 
 /**
@@ -295,6 +327,12 @@ export function ScanPage() {
   // Set when the phone found no face in the selfie. The check-in still goes through — this only
   // offers a retake, because a camera that refuses to record attendance costs someone a day's pay.
   const [profile, setProfile] = useState<MyProfile | null>(null)
+  // Read by the scan itself, like todayRef: the camera's callback is made before the profile has
+  // arrived, and the one it was made with is the one that does not know about photo exemptions.
+  const profileRef = useRef<MyProfile | null>(profile)
+  profileRef.current = profile
+  // The branches of the last checklist — which fence the scan about to be sent will be judged by.
+  const fencesRef = useRef<{ own: Fence | null; all: (Fence & { id?: string })[] }>({ own: null, all: [] })
   // A newer build is published. AutoUpdater (App.tsx) deliberately never reloads /scan — a reload
   // mid-scan throws away a selfie, a position and possibly a queued tap. But a scan page sitting idle
   // at a poster IS safe to refresh, and leaving it on the old bundle is what breaks the next scan:
@@ -338,11 +376,14 @@ export function ScanPage() {
     // The device answer and the position, in parallel with today's status instead of after it. The
     // position only where the permission is already given: a phone that has never been asked gets
     // its question from the checklist, after the notification gate, as before.
+    const device = askDevice()
     earlyRef.current = {
       at: Date.now(),
-      device: askDevice(),
+      device,
       position: permissionState()
-        .then((state) => (state === 'granted' ? getPosition((left) => geoCountdownRef.current?.(left)) : null))
+        .then((state) => (state === 'granted'
+          ? getPosition((left) => geoCountdownRef.current?.(left), { accept: acceptOwnBranch(device) })
+          : null))
         .catch(() => null),
     }
     // Made here rather than once per component: the effect's cleanup disposes it, so a remount gets
@@ -462,10 +503,12 @@ export function ScanPage() {
     earlyRef.current = null
     const head = early && Date.now() - early.at < EARLY_CHECKS_MAX_AGE_MS ? early : null
     geoCountdownRef.current = (left) => setGeoWait(left <= 38 ? left : null)
+    const device = head ? head.device : askDevice()
     const [dev, position] = await Promise.all([
-      head ? head.device : askDevice(),
+      device,
       (head ? head.position : Promise.resolve(null))
-        .then((ready) => ready ?? getPosition((left) => geoCountdownRef.current?.(left))),
+        .then((ready) => ready
+          ?? getPosition((left) => geoCountdownRef.current?.(left), { accept: acceptOwnBranch(device) })),
     ])
     // A newer run has taken over the countdown; it is not this one's to switch off.
     if (run === checksRunRef.current) {
@@ -491,6 +534,7 @@ export function ScanPage() {
       dev && dev.status === 200 && dev.data && 'locations' in dev.data && dev.data.locations?.length
         ? dev.data.locations
         : assignedLocation ? [assignedLocation] : []
+    fencesRef.current = { own: assignedLocation, all: branches }
     setChecks((c) => ({ ...c, device: deviceStep }))
     if (deviceStep === 'fail') {
       await delay(400)
@@ -513,10 +557,22 @@ export function ScanPage() {
     const accuracy = Math.round(position.coords.accuracy)
     setGeo({ kind: 'ready', accuracy })
     if (accuracy > POOR_ACCURACY_METERS) {
-      reportFailure('GpsInaccurate', accuracy)
-      // The phone could not do better in the time it was given. Let it keep trying while the camera
-      // opens and the poster is aimed at — otherwise the scan itself begins with the same wait again.
-      refreshPosition()
+      // Coarse. Let the phone keep trying while the camera opens and the poster is aimed at —
+      // otherwise the scan itself begins with the same wait again.
+      const better = refreshPosition()
+      if (position.unrefined) {
+        // Taken at once because it was already inside: the phone was not given the time to do better,
+        // so «GPS zəifdir» is neither reported nor left on screen until it has been.
+        void better.then((got) => {
+          if (!got.ok) return
+          const refined = Math.round(got.coords.accuracy)
+          if (refined > POOR_ACCURACY_METERS) reportFailure('GpsInaccurate', refined)
+          if (mountedRef.current && refined < accuracy)
+            setGeo((g) => (g.kind === 'ready' && run === checksRunRef.current ? { kind: 'ready', accuracy: refined } : g))
+        })
+      } else {
+        reportFailure('GpsInaccurate', accuracy)
+      }
     }
 
     // Geofence pre-check: is the phone inside ANY company branch? Caught here so they don't scan and
@@ -832,19 +888,20 @@ export function ScanPage() {
   /**
    * Start taking a NEW position now, in the background. Called when the poster is read (so it is
    * taken while the selfie is) and after a coarse first fix (so the phone keeps refining while the
-   * poster is aimed at). Nothing waits on it here.
+   * poster is aimed at). No scan waits on it; it answers with what it found, for whoever asks.
    */
-  function refreshPosition() {
+  function refreshPosition(): Promise<GeoResult> {
     const current = refreshRef.current
     // Already under way, or only just in: one is enough.
-    if (current && !current.value) return
-    if (current?.value?.ok && Date.now() - current.value.receivedAt <= REFRESH_REUSE_MS) return
+    if (current && !current.value) return current.result
+    if (current?.value?.ok && Date.now() - current.value.receivedAt <= REFRESH_REUSE_MS) return current.result
     const entry: { result: Promise<GeoResult>; value: GeoResult | null } = {
       result: getPosition(undefined, { fresh: true }),
       value: null,
     }
     void entry.result.then((got) => { entry.value = got })
     refreshRef.current = entry
+    return entry.result
   }
 
   /**
@@ -857,14 +914,29 @@ export function ScanPage() {
    * ordinary request would accept, that is the position; when it has not, it is raced with the
    * ordinary request — so this is never slower than asking once, and never sends an older position
    * than before.
+   *
+   * `fence`: the one the server will judge this scan by — the poster's branch, or with no poster the
+   * person's own. The ordinary request stops at a coarse fix that is already inside it. Null when the
+   * phone does not know the branch: then it waits as it always did.
    */
-  function positionForScan(): Promise<GeoResult> {
+  function positionForScan(fence: Fence | null): Promise<GeoResult> {
+    const ask = () => getPosition(undefined, {
+      accept: Promise.resolve(fence ? (coords: GeolocationCoordinates) => insideFence(coords, fence) : null),
+    })
     const refresh = refreshRef.current
     refreshRef.current = null
-    if (!refresh) return getPosition()
+    if (!refresh) return ask()
     const got = refresh.value
     if (got?.ok && Date.now() - got.receivedAt <= POSITION_MAX_AGE_MS) return Promise.resolve(got)
-    return firstPosition(got ? [getPosition()] : [refresh.result, getPosition()])
+    return firstPosition(got ? [ask()] : [refresh.result, ask()])
+  }
+
+  /** The fence a scan with this token is judged by, when the phone knows it. */
+  function fenceFor(qrToken: string): Fence | null {
+    const { own, all } = fencesRef.current
+    if (qrToken === '') return own
+    const id = qrLocationId(qrToken)
+    return all.find((b) => b.id != null && b.id.toLowerCase() === id) ?? null
   }
 
   // --- selfie (photo audit) front camera ------------------------------------
@@ -914,7 +986,7 @@ export function ScanPage() {
       // Opened early, it is ready before the preview has even been drawn: let the screen show it.
       // Bounded — a page in the background gets no animation frames at all.
       if (early) await Promise.race([new Promise((r) => requestAnimationFrame(() => r(null))), delay(120)])
-      if (!stream) stream = await navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+      if (!stream) stream = await openFrontCamera()
       video.srcObject = stream
       await video.play().catch(() => {})
       // Wait for a real frame (+ a short settle for exposure/focus) so it isn't black, with a timeout.
@@ -924,7 +996,7 @@ export function ScanPage() {
         releaseStream(stream)
         stream = null
         video.srcObject = null
-        stream = await navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+        stream = await openFrontCamera()
         video.srcObject = stream
         await video.play().catch(() => {})
         await waitForVideoFrame(video, 2500)
@@ -1110,10 +1182,11 @@ export function ScanPage() {
   /**
    * Everything after the poster has been read — or, at a QR-less branch, in place of reading one.
    * `token` is '' for QR-less: the server then uses the employee's own branch (Location.QrlessCheckIn).
-   * `me` is passed explicitly by the pre-check because it may run before the profile state has
-   * rendered; the decoded-QR path leaves it to the state it already has.
+   * `known` is passed explicitly by the pre-check because it may run before the profile state has
+   * rendered; the decoded-QR path reads the latest one.
    */
-  async function proceed(token: string, me: MyProfile | null = profile) {
+  async function proceed(token: string, known: MyProfile | null = null) {
+    const me = known ?? profileRef.current
     setQrlessReady(null)
     busyRef.current = true
     foreignRef.current.reset()
@@ -1127,12 +1200,19 @@ export function ScanPage() {
     // An exempted employee never sees the camera: opening one and then throwing the frame away
     // would only teach everyone watching that the step is skippable.
     const willPhotograph = today.kind === 'none' && me?.photoRequired !== false
+    const lastHadNoFace = me?.lastCheckInUnverified === true
     let warm: Promise<MediaStream | null> | null = null
     if (willPhotograph) {
       // The front camera starts opening while the intro is read, so the preview is there on «Hazıram».
       warm = openSelfieCamera()
-      setPhase('intro')
-      await waitForIntro()
+      // The card is for the first few check-ins and after a faceless photo (lib/selfieIntro). For
+      // everybody else the preview itself, with its countdown, is the whole explanation.
+      const sub = decodeJwt(getToken() ?? '')?.sub
+      if (needsSelfieIntro(sub, lastHadNoFace)) {
+        setPhase('intro')
+        await waitForIntro()
+        countSelfieIntro(sub)
+      }
       setPhase('photo')
     } else {
       setPhase('processing')
@@ -1147,7 +1227,11 @@ export function ScanPage() {
     // read as "the camera is still working" while nothing is happening.
     if (photoBase64) setPhase('processing')
 
-    if (photoBase64 && (await checkForFace(photoBase64)) === 'noface') {
+    // Asked only of somebody whose last photo had no face (owner's decision, 03.12.2026). It cost
+    // everybody a paid detection and up to six seconds of «Yoxlanılır…» to catch a few. The audit
+    // still looks at every photo after the check-in, so a first faceless one brings the question —
+    // and the intro card — to that person's next check-in.
+    if (photoBase64 && lastHadNoFace && (await checkForFace(photoBase64)) === 'noface') {
       if (await askForRetake(photoBase64, 'ask')) {
         setPhase('photo')
         photoBase64 = (await captureSelfie()) ?? photoBase64
@@ -1173,7 +1257,7 @@ export function ScanPage() {
     const qrless = qrToken === ''
     // Asked for in the background since the poster was read, so this normally answers at once. If the
     // employee revoked the permission between the two, fall back to the same instructions.
-    const position = await positionForScan()
+    const position = await positionForScan(fenceFor(qrToken))
     if (!position.ok) {
       reportFailure(FAILURE_REASON[position.kind])
       setGeo({ kind: 'failed', fail: position.kind })

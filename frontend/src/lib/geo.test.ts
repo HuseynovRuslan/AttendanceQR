@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { firstPosition, getPosition, POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, REFINE_MS, type GeoResult } from './geo'
+import { firstPosition, getPosition, insideFence, POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, REFINE_MS, type GeoResult } from './geo'
 
 /**
  * What the phone hands back, and when. Real phones answer the watch asynchronously and often more
@@ -157,6 +157,71 @@ describe('getPosition', () => {
 
     expect(accuracyOf(box.result)).toBe(300)
     expect(box.result && box.result.ok && box.result.receivedAt).toBe(began + 2_000)
+  })
+})
+
+describe('a coarse fix already inside the fence', () => {
+  // The fake phone always stands at 40.34, 49.84.
+  const here = { latitude: 40.34, longitude: 49.84, radiusMeters: 150 }
+  const elsewhere = { latitude: 40.35, longitude: 49.84, radiusMeters: 150 } // ~1.1 km north
+  const accept = (fence: typeof here) => (c: GeolocationCoordinates) => insideFence(c, fence)
+  const ask = (accepting: Promise<((c: GeolocationCoordinates) => boolean) | null>) => {
+    const box: { result?: GeoResult } = {}
+    void getPosition(undefined, { accept: accepting }).then((r) => { box.result = r })
+    return box
+  }
+  const later = <T,>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
+
+  it('is taken at once, and says it was not refined', async () => {
+    const phone = fakePhone([{ at: 300, accuracy: 600 }])
+    const box = ask(Promise.resolve(accept(here)))
+
+    await vi.advanceTimersByTimeAsync(400)
+
+    expect(box.result).toMatchObject({ ok: true, unrefined: true })
+    expect(accuracyOf(box.result)).toBe(600)
+    expect(phone.clearWatch).toHaveBeenCalledWith(7)
+  })
+
+  it('waits for the fence when the fix comes first, and no longer', async () => {
+    fakePhone([{ at: 100, accuracy: 600 }])
+    const box = ask(later(2_000, accept(here)))
+
+    await vi.advanceTimersByTimeAsync(1_900)
+    expect(box.result).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(accuracyOf(box.result)).toBe(600)
+  })
+
+  it('outside the fence still gets the full time to refine', async () => {
+    fakePhone([{ at: 300, accuracy: 600 }])
+    const box = ask(Promise.resolve(accept(elsewhere)))
+
+    await vi.advanceTimersByTimeAsync(300 + REFINE_MS - 100)
+    expect(box.result).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(accuracyOf(box.result)).toBe(600)
+    expect(box.result).not.toHaveProperty('unrefined')
+  })
+
+  it('is not believed when the phone blurs its place on purpose', async () => {
+    fakePhone([{ at: 300, accuracy: 2000 }])
+    const box = ask(Promise.resolve(accept(here)))
+
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(box.result).toBeUndefined()
+  })
+
+  it('waits as before when the fence is not known', async () => {
+    fakePhone([{ at: 300, accuracy: 600 }])
+    const box = ask(Promise.resolve(null))
+
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(box.result).toBeUndefined()
   })
 })
 

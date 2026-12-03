@@ -43,6 +43,14 @@ export function looksLikeQrToken(text: string): boolean {
   return true
 }
 
+/** The branch a poster token names, lower-cased, or null. Read only to know which fence the scan will
+ *  be judged by — nothing is accepted or refused on it here; the server reads the token itself. */
+export function qrLocationId(text: string): string | null {
+  if (!looksLikeQrToken(text)) return null
+  const b64 = text.trim().replace(/-/g, '+').replace(/_/g, '/')
+  return atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)).split('.')[0].toLowerCase()
+}
+
 /**
  * Tells camera noise apart from a genuinely foreign QR code.
  *
