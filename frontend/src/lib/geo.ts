@@ -6,7 +6,9 @@
 export type GeoFailKind = 'denied' | 'unavailable' | 'timeout' | 'unsupported'
 
 export type GeoResult =
-  | { ok: true; coords: GeolocationCoordinates }
+  /** `receivedAt` — when the phone handed this fix over (ms, this phone's clock). For a `fresh`
+   *  request that is when the fix was taken; an ordinary one may be up to 30 s older than that. */
+  | { ok: true; coords: GeolocationCoordinates; receivedAt: number }
   | { ok: false; kind: GeoFailKind }
 
 /** Beyond this the fix says little against a ~150 m geofence. We warn and log it; we never block. */
@@ -116,9 +118,20 @@ const COLD_FIX_BUDGET_MS = 45_000
  */
 export const REFINE_MS = 15_000
 
-export async function getPosition(onCountdown?: (secondsLeft: number) => void): Promise<GeoResult> {
+/** How old a fix the phone may answer an ordinary request with. */
+export const POSITION_MAX_AGE_MS = 30_000
+
+/**
+ * `fresh`: do not answer from the phone's memory — take a new fix. For a request made ahead of time
+ * (see firstPosition), where the point is to have a position that is new when it is needed.
+ */
+export async function getPosition(
+  onCountdown?: (secondsLeft: number) => void,
+  options: { fresh?: boolean } = {},
+): Promise<GeoResult> {
   if (!navigator.geolocation) return { ok: false, kind: 'unsupported' }
 
+  let receivedAt = 0
   const watched = await new Promise<GeolocationPosition | GeolocationPositionError | null>((resolve) => {
     let settled = false
     // The most accurate fix seen so far — held, not returned, while it is too coarse to judge a fence.
@@ -137,6 +150,9 @@ export async function getPosition(onCountdown?: (secondsLeft: number) => void): 
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         const current = !best || pos.coords.accuracy < best.coords.accuracy ? pos : best
+        // Our own clock, not pos.timestamp: some older Android phones stamp a fix with the GPS
+        // chip's idea of the time, which can be hours out.
+        if (current !== best) receivedAt = Date.now()
         best = current
         if (current.coords.accuracy <= POOR_ACCURACY_METERS) return finish(current)
         // Coarse: give the phone a little longer to refine it — started once, by the first coarse fix,
@@ -146,7 +162,7 @@ export async function getPosition(onCountdown?: (secondsLeft: number) => void): 
       // A hard refusal is final and there is nothing to wait for; anything else may still resolve
       // itself when a satellite comes into view, so the watch stays open until the budget runs out.
       (err) => { if (err.code === 1) finish(err) },
-      { enableHighAccuracy: true, timeout: COLD_FIX_BUDGET_MS, maximumAge: 30_000 },
+      { enableHighAccuracy: true, timeout: COLD_FIX_BUDGET_MS, maximumAge: options.fresh ? 0 : POSITION_MAX_AGE_MS },
     )
 
     const startedAt = Date.now()
@@ -160,14 +176,15 @@ export async function getPosition(onCountdown?: (secondsLeft: number) => void): 
     const deadline = setTimeout(() => finish(best), COLD_FIX_BUDGET_MS)
   })
 
-  if (watched && 'coords' in watched) return { ok: true, coords: watched.coords }
+  if (watched && 'coords' in watched) return { ok: true, coords: watched.coords, receivedAt }
   if (watched && 'code' in watched && watched.code === 1) return { ok: false, kind: 'denied' }
 
   // Nothing from the sky. A network position needs the internet, so this is the branch that helps
   // somebody with data and cannot help somebody without it.
   try {
     const pos = await once({ enableHighAccuracy: false, timeout: 8_000, maximumAge: 120_000 })
-    return { ok: true, coords: pos.coords }
+    // This one may be two minutes old by the phone's own account, so it is never called new.
+    return { ok: true, coords: pos.coords, receivedAt: 0 }
   } catch (err) {
     const code = (err as GeolocationPositionError)?.code
     if (code === 1) return { ok: false, kind: 'denied' }
@@ -178,6 +195,33 @@ export async function getPosition(onCountdown?: (secondsLeft: number) => void): 
   }
 }
 
+/**
+ * The first of several position requests to SUCCEED — and when none does, what the last one in the
+ * list said.
+ *
+ * The scan screen asks for a new fix while the selfie is being taken, so that «Yoxlanılır…» does not
+ * begin with a second wait for the satellites (on a phone that only ever gets a coarse fix that wait
+ * was the full REFINE_MS, every scan). When the check-in is ready to send, that request is raced
+ * with the ordinary one: whichever has a position first is used, so this can only ever be as fast as
+ * asking once, the way it used to. The ordinary request goes LAST in the list — its refusal is the
+ * one the employee is shown, exactly as before.
+ */
+export function firstPosition(attempts: Promise<GeoResult>[]): Promise<GeoResult> {
+  return new Promise((resolve) => {
+    if (attempts.length === 0) return resolve({ ok: false, kind: 'unavailable' })
+    let pending = attempts.length
+    let last: GeoResult = { ok: false, kind: 'unavailable' }
+    attempts.forEach((attempt, index) => {
+      const settle = (result: GeoResult) => {
+        if (result.ok) return resolve(result)
+        if (index === attempts.length - 1) last = result
+        if (--pending === 0) resolve(last)
+      }
+      // getPosition never rejects; a caller's own promise might.
+      attempt.then(settle, () => settle({ ok: false, kind: 'unavailable' }))
+    })
+  })
+}
 
 /**
  * Words people type instead of a place.

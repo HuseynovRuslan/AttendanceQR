@@ -1682,6 +1682,10 @@ public class AttendanceController : ControllerBase
         {
             action = "CheckOut",
             recordId = record.Id,
+            // When the stretch being closed began — so the phone can say «N saat işlədiniz» from this
+            // reply. It used to fetch the person's whole history to work that out, a second round
+            // trip between the scan and the green card.
+            checkInAtUtc = record.CheckInAtUtc,
             checkOutAtUtc = nowUtc,
             // Tells the app to prompt for an early-departure reason (skippable).
             earlyDeparture = IsEarlyDeparture(

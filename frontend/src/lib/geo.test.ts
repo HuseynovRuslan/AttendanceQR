@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPosition, POOR_ACCURACY_METERS, REFINE_MS, type GeoResult } from './geo'
+import { firstPosition, getPosition, POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, REFINE_MS, type GeoResult } from './geo'
 
 /**
  * What the phone hands back, and when. Real phones answer the watch asynchronously and often more
@@ -9,7 +9,8 @@ type Emit = { at: number; accuracy: number } | { at: number; deny: true }
 
 function fakePhone(script: Emit[], network?: { at: number; accuracy: number }) {
   const clearWatch = vi.fn()
-  const watchPosition = vi.fn((ok: PositionCallback, fail?: PositionErrorCallback | null) => {
+  // `_options` is declared so a test can read what the phone was asked for (maximumAge).
+  const watchPosition = vi.fn((ok: PositionCallback, fail?: PositionErrorCallback | null, _options?: PositionOptions) => {
     for (const e of script) {
       setTimeout(() => {
         if ('deny' in e) fail?.({ code: 1, message: 'denied' } as GeolocationPositionError)
@@ -26,7 +27,7 @@ function fakePhone(script: Emit[], network?: { at: number; accuracy: number }) {
     }, network?.at ?? 100)
   })
   vi.stubGlobal('navigator', { geolocation: { watchPosition, clearWatch, getCurrentPosition } })
-  return { clearWatch, getCurrentPosition }
+  return { clearWatch, getCurrentPosition, watchPosition }
 }
 
 /** Starts a lookup and exposes its result as soon as it settles, so a test can ask "not yet?". */
@@ -133,5 +134,69 @@ describe('getPosition', () => {
 
     expect(accuracyOf(box.result)).toBe(2000)
     expect(phone.getCurrentPosition).not.toHaveBeenCalled()
+  })
+
+  it('lets the phone answer an ordinary request from memory, and a fresh one never', async () => {
+    const phone = fakePhone([{ at: 100, accuracy: 10 }])
+    void getPosition()
+    void getPosition(undefined, { fresh: true })
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(phone.watchPosition.mock.calls[0][2]).toMatchObject({ maximumAge: POSITION_MAX_AGE_MS })
+    expect(phone.watchPosition.mock.calls[1][2]).toMatchObject({ maximumAge: 0 })
+  })
+
+  it('says when the fix it returns was handed over — the best one, not the last one', async () => {
+    vi.setSystemTime(new Date('2026-12-03T08:00:00Z'))
+    const began = Date.now()
+    // The better fix comes first; a worse one after it must not make the answer look newer.
+    fakePhone([{ at: 2_000, accuracy: 300 }, { at: 9_000, accuracy: 900 }])
+    const box = start()
+
+    await vi.advanceTimersByTimeAsync(2_000 + REFINE_MS + 100)
+
+    expect(accuracyOf(box.result)).toBe(300)
+    expect(box.result && box.result.ok && box.result.receivedAt).toBe(began + 2_000)
+  })
+})
+
+describe('firstPosition', () => {
+  const fix = (accuracy: number): GeoResult =>
+    ({ ok: true, coords: { latitude: 40.34, longitude: 49.84, accuracy } as GeolocationCoordinates, receivedAt: 1 })
+  const after = (ms: number, result: GeoResult) => new Promise<GeoResult>((resolve) => setTimeout(() => resolve(result), ms))
+  const settled = (p: Promise<GeoResult>) => {
+    const box: { result?: GeoResult } = {}
+    void p.then((r) => { box.result = r })
+    return box
+  }
+
+  it('takes whichever request has a position first', async () => {
+    // The one made ahead of time is still refining; the ordinary one answers from memory at once.
+    const box = settled(firstPosition([after(8_000, fix(400)), after(50, fix(12))]))
+
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(accuracyOf(box.result)).toBe(12)
+  })
+
+  it('is not ended by the early request failing while the ordinary one is still looking', async () => {
+    const box = settled(firstPosition([after(100, { ok: false, kind: 'timeout' }), after(3_000, fix(20))]))
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(box.result).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(accuracyOf(box.result)).toBe(20)
+  })
+
+  it('reports the ordinary request’s refusal when nothing has a position', async () => {
+    const box = settled(firstPosition([
+      after(100, { ok: false, kind: 'unavailable' }),
+      after(50, { ok: false, kind: 'denied' }),
+    ]))
+
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(box.result).toEqual({ ok: false, kind: 'denied' })
   })
 })

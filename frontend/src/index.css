@@ -5,3 +5,26 @@ body,
 #root {
   height: 100%;
 }
+
+/*
+ * «Yüngül rejim» — an old phone (see lib/lite.ts). The blur behind every translucent card, the soft
+ * glows and the endless pulses are what such a phone cannot draw in time, least of all over a live
+ * camera picture. They are switched off; everything else is as it was.
+ */
+html.lite *,
+html.lite *::before,
+html.lite *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Decoration only: big blurred glows behind the content. */
+html.lite .lite-hide {
+  display: none !important;
+}
+
+/* The pulsing dot and the breathing «…» lines. Spinners and the capture ring are not these. */
+html.lite .animate-ping,
+html.lite .animate-pulse {
+  animation: none !important;
+}

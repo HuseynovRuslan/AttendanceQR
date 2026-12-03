@@ -46,9 +46,12 @@ function Indicator({ step }: { step: CheckStep }) {
 
 export function ScanChecklist({ checks, waitingHint }: { checks: ScanChecks; waitingHint?: string | null }) {
   return (
-    <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-6 bg-[#080C14]/95 px-6 backdrop-blur-2xl">
+    // Solid, with no blur behind the panel or its rows. It used to be 95 % opaque over a blur of the
+    // page beneath — the page with the camera picture about to open on it — so the phone blurred a
+    // full screen, three rows deep, for an effect nobody could see through the other 95 %.
+    <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-6 bg-[#080C14] px-6">
       {/* QRLog Ambient background light */}
-      <div className="pointer-events-none absolute h-64 w-64 rounded-full bg-blue-600/15 blur-3xl" />
+      <div className="lite-hide pointer-events-none absolute h-64 w-64 rounded-full bg-blue-600/15 blur-3xl" />
 
       <p className="text-xl font-extrabold tracking-tight text-white">Yoxlanılır…</p>
 
@@ -59,7 +62,7 @@ export function ScanChecklist({ checks, waitingHint }: { checks: ScanChecks; wai
           return (
             <div
               key={row.key}
-              className={`flex items-center gap-4 rounded-3xl border p-4 transition-all duration-500 backdrop-blur-xl ${
+              className={`flex items-center gap-4 rounded-3xl border p-4 transition-all duration-500 ${
                 active
                   ? 'border-white/15 bg-slate-900/80 shadow-lg'
                   : 'border-white/[0.05] bg-white/[0.02] opacity-40'
