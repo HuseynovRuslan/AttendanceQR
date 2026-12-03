@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { timingHistory, timingReport } from '../lib/scanTiming'
+import { timingEarlier, timingReport } from '../lib/scanTiming'
 
 /**
  * The ⏱ button of «ölçmə rejimi» (lib/scanTiming) — only ever rendered on a phone where the mode was
@@ -13,8 +13,7 @@ export function ScanTimingPanel() {
 
   function show() {
     // Read when asked for, so it is the scan that has just happened and not the one at page load.
-    const earlier = timingHistory().slice(-3, -1)
-    setText([timingReport(), ...earlier.reverse().map((r) => `— əvvəlki —\n${r}`)].join('\n\n'))
+    setText([timingReport(), ...timingEarlier().map((r) => `— əvvəlki —\n${r}`)].join('\n\n'))
     setCopied(false)
     setOpen(true)
   }

@@ -30,6 +30,8 @@ let marks: Partial<Record<TimingMark, number>> = {}
 let notes: Record<string, string | number | boolean> = {}
 /** Chrome hides the phone's model and Android version from the user agent; asked for once, when it matters. */
 let facts: AndroidFacts | null = null
+/** The scan on screen has a report in the kept history already. */
+let saved = false
 
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
@@ -57,6 +59,7 @@ export function timingEnabled(): boolean {
 export function timingReset(): void {
   marks = { open: now() }
   notes = {}
+  saved = false
 }
 
 /** The first time a step is reached — a retry inside the same scan does not move it. */
@@ -79,7 +82,8 @@ const ms = (value: number | null): string => (value === null ? '—' : `${value}
 
 /** What the screen made of the day — it is why there may be no camera line at all. */
 const DAY: Record<string, string | undefined> = {
-  none: 'hələ giriş yoxdur',
+  none: 'bu gün giriş yoxdur',
+  again: 'əvvəlki seans bağlıdır, yeni giriş gözlənir',
   'in-progress': 'giriş var, çıxış gözlənir',
   completed: 'gün tamamlanıb, kamera açılmır',
 }
@@ -127,13 +131,14 @@ function line(): string | null {
  */
 function requests(): { api: string | null; site: number | null } {
   try {
-    const since = (marks.open ?? 0) - 1_000
-    const all = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((e) => e.startTime >= since)
+    const all = performance.getEntriesByType('resource') as PerformanceResourceTiming[]
+    // From the moment this screen opened: Home's own requests, made a second before, are not this scan's.
+    // The last eight, so that the scan itself, which comes at the end, is never the one left out.
     const api = all
-      .filter((e) => e.name.startsWith(`${API_BASE_URL}/api/`))
+      .filter((e) => e.startTime >= (marks.open ?? 0) - 50 && e.name.startsWith(`${API_BASE_URL}/api/`))
       .map((e) => `${new URL(e.name).pathname.split('/').slice(-2).join('/')} ${Math.round(e.duration)}`)
     const site = all.filter((e) => new URL(e.name).pathname === '/version.json').pop()
-    return { api: api.length > 0 ? api.slice(0, 8).join(' · ') : null, site: site ? Math.round(site.duration) : null }
+    return { api: api.length > 0 ? api.slice(-8).join(' · ') : null, site: site ? Math.round(site.duration) : null }
   } catch {
     return { api: null, site: null }
   }
@@ -186,6 +191,7 @@ export function timingReport(): string {
 /** Keep this scan's report, for a phone that is only looked at later. */
 export function timingSave(): void {
   if (!timingEnabled()) return
+  saved = true
   try {
     const kept = JSON.parse(localStorage.getItem(RING) ?? '[]') as unknown
     const ring = Array.isArray(kept) ? (kept as string[]) : []
@@ -194,6 +200,16 @@ export function timingSave(): void {
   } catch {
     /* storage full or blocked — the report on screen is what remains */
   }
+}
+
+/**
+ * The last scans before the one on screen, newest first. The newest saved report IS the one on screen
+ * when a scan has just been made — and is not when the screen was only opened and looked at: on
+ * 03.12.2026 that dropped the one check-in that had worked from the text its owner sent.
+ */
+export function timingEarlier(count = 2): string[] {
+  const all = timingHistory()
+  return (saved ? all.slice(0, -1) : all).slice(-count).reverse()
 }
 
 /** Earlier scans' reports, oldest first. */

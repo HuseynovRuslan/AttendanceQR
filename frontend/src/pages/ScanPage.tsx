@@ -900,8 +900,9 @@ export function ScanPage() {
     const me = decodeJwt(getToken() ?? '')?.sub ?? null
     const queued = await scansFor(me).catch(() => [] as QueuedScan[])
     const settle = (info: TodayInfo, asOf: number | null = null) => {
+      // The day as it was when the screen opened: the one read again after the scan already contains it.
+      if (!timingHas('today')) timingNote('day', info.kind === 'none' && info.again ? 'again' : info.kind)
       timingMark('today')
-      timingNote('day', info.kind)
       setTodayAsOf(asOf)
       setToday(withQueued(info, queued))
     }
