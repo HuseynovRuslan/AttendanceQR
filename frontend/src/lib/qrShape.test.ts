@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ForeignQrDetector, looksLikeQrToken } from './qrShape'
+import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from './qrShape'
 
 /**
  * The one rule under test, from the file itself: a real token must never be rejected. These tokens
@@ -77,5 +77,16 @@ describe('ForeignQrDetector', () => {
     d.seen('x'); d.seen('x')
     d.reset()
     expect(d.seen('x')).toBe(false)
+  })
+})
+
+describe('qrLocationId', () => {
+  it('reads the branch a poster names, in lower case', () => {
+    expect(qrLocationId(realToken('FEDFBFB7-5A15-4465-B190-DCC63A8E7129'))).toBe('fedfbfb7-5a15-4465-b190-dcc63a8e7129')
+  })
+
+  it('has nothing to say about anything that is not a poster', () => {
+    expect(qrLocationId('')).toBeNull()
+    expect(qrLocationId('https://book.qrlog.az/qr/0123456789abcdef')).toBeNull()
   })
 })

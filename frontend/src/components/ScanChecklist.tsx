@@ -44,11 +44,25 @@ function Indicator({ step }: { step: CheckStep }) {
   return <span className="h-8 w-8 rounded-full border-[2px] border-white/10" />
 }
 
-export function ScanChecklist({ checks, waitingHint }: { checks: ScanChecks; waitingHint?: string | null }) {
+/**
+ * `onRetry` — given once the position is taking longer than is ordinary. The checklist then says what
+ * the person can do about it, and offers to ask again. It stays up meanwhile: what is behind it has
+ * nothing to show until there is a position.
+ */
+export function ScanChecklist({ checks, waitingHint, onRetry }: {
+  checks: ScanChecks
+  waitingHint?: string | null
+  onRetry?: () => void
+}) {
   return (
-    <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-6 bg-[#080C14]/95 px-6 backdrop-blur-2xl">
+    // Solid, with no blur behind the panel or its rows. It used to be 95 % opaque over a blur of the
+    // page beneath — the page with the camera picture about to open on it — so the phone blurred a
+    // full screen, three rows deep, for an effect nobody could see through the other 95 %.
+    <div className="absolute inset-0 z-40 flex overflow-y-auto bg-[#080C14] px-6">
+     {/* Centred while it fits, scrolled when it does not — a small phone with the help below. */}
+     <div className="m-auto flex w-full flex-col items-center gap-6 py-4">
       {/* QRLog Ambient background light */}
-      <div className="pointer-events-none absolute h-64 w-64 rounded-full bg-blue-600/15 blur-3xl" />
+      <div className="lite-hide pointer-events-none absolute h-64 w-64 rounded-full bg-blue-600/15 blur-3xl" />
 
       <p className="text-xl font-extrabold tracking-tight text-white">Yoxlanılır…</p>
 
@@ -59,7 +73,7 @@ export function ScanChecklist({ checks, waitingHint }: { checks: ScanChecks; wai
           return (
             <div
               key={row.key}
-              className={`flex items-center gap-4 rounded-3xl border p-4 transition-all duration-500 backdrop-blur-xl ${
+              className={`flex items-center gap-4 rounded-3xl border p-4 transition-all duration-500 ${
                 active
                   ? 'border-white/15 bg-slate-900/80 shadow-lg'
                   : 'border-white/[0.05] bg-white/[0.02] opacity-40'
@@ -87,6 +101,24 @@ export function ScanChecklist({ checks, waitingHint }: { checks: ScanChecks; wai
           )
         })}
       </div>
+
+      {onRetry && (
+        <div className="relative w-full max-w-sm rounded-3xl border border-amber-500/30 bg-amber-500/10 p-4 text-left" role="status">
+          <p className="text-sm font-bold text-amber-200">Telefon yerinizi hələ tapmayıb</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs font-medium leading-relaxed text-amber-100/90">
+            <li>Telefonda «Məkan» (GPS) açıq olsun.</li>
+            <li>Pəncərəyə yaxın və ya açıq yerə çıxın.</li>
+          </ul>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-3 w-full rounded-xl bg-amber-400 py-3 text-sm font-bold text-slate-950 transition active:scale-[0.98] cursor-pointer"
+          >
+            Yenidən yoxla
+          </button>
+        </div>
+      )}
+     </div>
 
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }
