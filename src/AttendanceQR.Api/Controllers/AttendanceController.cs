@@ -1329,12 +1329,23 @@ public class AttendanceController : ControllerBase
         var notice = _outbox is null ? null
             : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc);
 
-        var saved = await SaveCheckInAsync(record, ip);
+        bool saved;
+        try
+        {
+            saved = await SaveCheckInAsync(record, ip);
+        }
+        catch (DbUpdateException) when (notice is not null && _db.Entry(record).State == EntityState.Added)
+        {
+            // The save failed outright with the notification event in the same commit. The event gets no say in
+            // whether the person is checked in: once more without it, below — and if the check-in cannot be saved on
+            // its own either, that failure is thrown, not swallowed.
+            saved = false;
+        }
         if (!saved && notice is not null && _db.Entry(record).State == EntityState.Added)
         {
-            // SaveCheckInAsync files every refused save as a duplicate. If the outbox row is what the database refused,
-            // that would cost the person their check-in for a notification — so once more without it: a genuine
-            // duplicate is refused again, anything the event caused is not.
+            // If the outbox row is what the database refused, that would cost the person their check-in for a
+            // notification — so once more without it: a genuine duplicate is refused again, anything the event
+            // caused is not.
             _db.Entry(notice).State = EntityState.Detached;
             notice = null;
             saved = await SaveCheckInAsync(record, ip);
@@ -1444,7 +1455,17 @@ public class AttendanceController : ControllerBase
         }
         catch (DbUpdateException ex)
         {
-            if (Approvals.ChangeRequestDesk.UniqueViolation(ex)?.Contains("OneOpenPerDay") != true)
+            var violated = Approvals.ChangeRequestDesk.UniqueViolation(ex);
+            // Not a unique violation at all: the database FAILED — a dropped connection, a timeout, a full disk. It did
+            // not refuse a duplicate. This used to return false like everything else here, the caller answered
+            // «DuplicateCheckIn», and a phone replaying an offline scan files that code as "already recorded" and
+            // drops the tap (offlineSync.ts): a check-in lost to a moment's database trouble, with nothing anywhere to
+            // show for it. Thrown, it reaches the phone as a 5xx — which the replay keeps in its queue and sends again,
+            // safely, because the tap carries its own id; and somebody standing at the poster sees an error they can
+            // retry, instead of a refusal that is not true.
+            if (violated is null)
+                throw;
+            if (!violated.Contains("OneOpenPerDay"))
                 return false;
             var voided = await _db.AttendanceRecords.FirstOrDefaultAsync(r =>
                 r.EmployeeId == record.EmployeeId && r.AttendanceDate == record.AttendanceDate
@@ -1563,6 +1584,7 @@ public class AttendanceController : ControllerBase
         if (string.IsNullOrWhiteSpace(photoBase64))
             return null;
 
+        PendingPhotoUpload? pending = null;
         try
         {
             var bytes = DecodeImage(photoBase64);
@@ -1585,7 +1607,7 @@ public class AttendanceController : ControllerBase
                 return null;
             }
 
-            var pending = new PendingPhotoUpload
+            pending = new PendingPhotoUpload
             {
                 RecordId = record.Id,
                 EmployeeId = employee.Id,
@@ -1607,6 +1629,11 @@ public class AttendanceController : ControllerBase
         {
             _logger.LogWarning(ex,
                 "Photo audit: failed to queue check-in photo for employee {EmployeeId}, record {RecordId}", employee.Id, record.Id);
+            // The row that would not save must not stay behind as a pending insert: the very next save in this request
+            // — the audit line of a check-in that IS committed — would try it again, fail the same way, and answer 500
+            // for an arrival that was recorded. "Never throws" has to hold for what this leaves in the context too.
+            if (pending is not null && _db.Entry(pending).State == EntityState.Added)
+                _db.Entry(pending).State = EntityState.Detached;
             return null;
         }
     }
