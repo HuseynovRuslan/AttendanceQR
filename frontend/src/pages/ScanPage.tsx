@@ -35,6 +35,8 @@ import {
   POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
 } from '../lib/geo'
 import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
+import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave } from '../lib/scanTiming'
+import { ScanTimingPanel } from '../components/ScanTimingPanel'
 import { PreciseLocationHelp } from '../components/PreciseLocationHelp'
 import { GpsHelp } from '../components/GpsHelp'
 import { CameraHelp, cameraFailKind, CAMERA_FAIL_REASON, type CameraFailKind } from '../components/CameraHelp'
@@ -163,6 +165,16 @@ function askDevice() {
 }
 type DeviceAnswer = Awaited<ReturnType<typeof askDevice>>
 
+/** May this page open a camera without the phone asking the person anything? */
+async function cameraAllowed(): Promise<boolean> {
+  try {
+    return (await navigator.permissions.query({ name: 'camera' as PermissionName })).state === 'granted'
+  } catch {
+    // The browser will not say (Firefox, older Safari): then the camera waits for the checklist.
+    return false
+  }
+}
+
 /**
  * The checklist's «this coarse fix will do»: the point is already inside the person's OWN branch.
  *
@@ -248,6 +260,16 @@ export function ScanPage() {
   // The front camera, opened while the intro is still being read. Held here only until captureSelfie
   // takes it over — or the screen closes first, and the cleanup below releases it.
   const selfieWarmRef = useRef<Promise<MediaStream | null> | null>(null)
+  // The QR camera, started while the checks are still running (openCameraEarly). A promise, so the
+  // first checklist waits for exactly that start instead of making a second one. Resolves null when
+  // the camera was not started early.
+  const earlyCameraRef = useRef<Promise<CameraState | null> | null>(null)
+  // Cleared the moment the screen has something other than a camera to show: an early start that has
+  // not happened yet then never does.
+  const earlyCameraWantedRef = useRef(true)
+  // False until the checklist has passed the location step. The camera may be looking before that;
+  // a poster it reads then is not acted on — the next frame, a tenth of a second later, is.
+  const checksPassedRef = useRef(false)
   // True while a scan result is on screen — keeps the today-status reload (which flips today.kind)
   // from re-running the camera effect and wiping the result message. Cleared when scanning restarts.
   const scanDoneRef = useRef(false)
@@ -265,6 +287,10 @@ export function ScanPage() {
   // this; when the camera is brought back by itself (the app returned from the background) nothing
   // does, and an empty reader with no word under it is exactly what a broken camera looks like.
   const [cameraOpening, setCameraOpening] = useState(false)
+  // The reader is laid out beneath the checklist, so a camera opened early has somewhere to attach.
+  const [cameraEarly, setCameraEarly] = useState(false)
+  // «Ölçmə rejimi» (lib/scanTiming): read once, when the screen opens.
+  const [timingOn, setTimingOn] = useState(false)
   // Torch (flashlight) — only some phones/browsers expose it on the back camera. `torchAvailable`
   // gates the button so it never shows where it can't work (iOS Safari, most laptops); `torchOn`
   // tracks its state. For a gardener scanning a poster at 08:00 in winter dark this is the difference
@@ -366,6 +392,9 @@ export function ScanPage() {
   // Track mount so an in-flight camera start can bail if the employee already left the screen.
   useEffect(() => {
     mountedRef.current = true
+    readTimingSwitch(window.location.search)
+    setTimingOn(timingEnabled())
+    timingReset()
     // Send any scan failure that was captured while the phone was offline last time.
     void flushFailures()
     // Unlock the success chime on the first touch, so it can sound when the scan completes.
@@ -377,6 +406,7 @@ export function ScanPage() {
     // position only where the permission is already given: a phone that has never been asked gets
     // its question from the checklist, after the notification gate, as before.
     const device = askDevice()
+    void device.then(() => timingMark('device'))
     earlyRef.current = {
       at: Date.now(),
       device,
@@ -386,6 +416,7 @@ export function ScanPage() {
           : null))
         .catch(() => null),
     }
+    void earlyRef.current.position.then((got) => { if (got) timingMark('position') })
     // Made here rather than once per component: the effect's cleanup disposes it, so a remount gets
     // its own (and a camera that was mid-start when the screen closed is released when it answers).
     const camera = new ScanCamera({
@@ -396,8 +427,12 @@ export function ScanPage() {
       log: logCamera,
     })
     cameraRef.current = camera
+    // The camera too, where it is as good as certain a poster is about to be scanned.
+    earlyCameraWantedRef.current = true
+    earlyCameraRef.current = openCameraEarly()
     return () => {
       mountedRef.current = false
+      earlyCameraWantedRef.current = false
       camera.dispose()
       if (cameraRef.current === camera) cameraRef.current = null
       // A front camera opened for a selfie that will now never be taken.
@@ -437,7 +472,14 @@ export function ScanPage() {
   // day/age allowance permits. Everything else skips straight to the scanner.
   useEffect(() => {
     if (today.kind === 'loading' || pushGate !== 'undecided') return
-    setPushGate(today.kind === 'none' && shouldShowPushGate() ? 'show' : 'skip')
+    const show = today.kind === 'none' && shouldShowPushGate()
+    if (show) {
+      // Nothing films, and no checklist stands, behind the notification question.
+      leaveCameraEarly()
+      setVerifying(false)
+    }
+    setPushGate(show ? 'show' : 'skip')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [today.kind, pushGate])
 
   // Run the pre-scan verification once today's status is known (and re-run on an explicit retry).
@@ -446,7 +488,7 @@ export function ScanPage() {
     if (today.kind === 'loading') return
     if (today.kind === 'completed') {
       setVerifying(false)
-      void stopCamera()
+      leaveCameraEarly()
       return
     }
     // A scan just finished and its result is on screen — don't re-verify (that would wipe it). The
@@ -475,11 +517,60 @@ export function ScanPage() {
   // The three checks that really gate a scan — device binding, location, camera — run in order and
   // are shown one after another (ScanChecklist) so the process is visible, not a hidden pause.
   // Device is advisory (the server still enforces it on the scan); location is the real gate.
+  /**
+   * Open the QR camera now, while today's status, the device answer and the position are still on
+   * their way — instead of after them. On an old phone a camera takes one to three seconds to open,
+   * and that used to begin only when everything else had finished: «Kamera hazırlanır», alone on the
+   * checklist, was the wait people saw.
+   *
+   * Only where it is as good as certain that a poster is about to be scanned, and where opening it
+   * asks the person nothing:
+   *  - the phone remembers that this person's branch HAS a poster;
+   *  - it remembers today, and today is not finished;
+   *  - the notification question is not about to be shown (nothing films behind it);
+   *  - camera and location are both already allowed.
+   * Anywhere else the camera waits for the checklist, as it always did. A poster read before the
+   * checks have passed is not acted on (checksPassedRef), and every outcome that shows something
+   * other than the camera lets it go again (leaveCameraEarly).
+   */
+  async function openCameraEarly(): Promise<CameraState | null> {
+    const sub = decodeJwt(getToken() ?? '')?.sub ?? null
+    if (recallQrless(sub) !== false) return null
+    const known = knownToday(sub)
+    if (!known) return null
+    const day = recordToTodayInfo(known.record ?? undefined)
+    if (day.kind === 'completed' || (day.kind === 'none' && shouldShowPushGate())) return null
+    const [camera, place] = await Promise.all([cameraAllowed(), permissionState()])
+    if (!camera || place !== 'granted') return null
+    if (!mountedRef.current || !earlyCameraWantedRef.current) return null
+    // The checklist goes up now — its checks are in fact under way — with the reader beneath it.
+    setCameraEarly(true)
+    setVerifying(true)
+    setChecks({ device: 'run', location: 'run', camera: 'run' })
+    timingNote('earlyCamera', true)
+    return startCamera()
+  }
+
+  /** The screen is about to show something that is not the camera: an early one is let go. */
+  function leaveCameraEarly() {
+    earlyCameraWantedRef.current = false
+    earlyCameraRef.current = null
+    setCameraEarly(false)
+    void stopCamera()
+  }
+
   async function runChecks() {
     const run = ++checksRunRef.current
-    // The checks start from no camera: the reader is about to be hidden (GPS is being re-checked),
-    // and a camera left wanted would be brought back behind whatever this run ends up showing.
-    void stopCamera()
+    if (timingHas('checks')) timingReset()
+    timingMark('checks')
+    // The first checklist after the screen opens may find the camera already being opened
+    // (openCameraEarly). Every other one starts from no camera: the reader is about to be hidden
+    // (GPS is being re-checked), and a camera left wanted would be brought back behind whatever this
+    // run ends up showing.
+    const earlyCamera = earlyCameraRef.current
+    earlyCameraRef.current = null
+    if (!earlyCamera) leaveCameraEarly()
+    checksPassedRef.current = false
     setVerifying(true)
     setCameraError(null)
     setResult(null)
@@ -492,7 +583,11 @@ export function ScanPage() {
     scanDoneRef.current = false
     busyRef.current = false
     setGeo({ kind: 'checking' })
-    setChecks({ device: 'run', location: 'run', camera: 'idle' })
+    setChecks({ device: 'run', location: 'run', camera: earlyCamera ? 'run' : 'idle' })
+    // Three rows, three things really happening at once: the camera's tick comes when it has a picture.
+    void earlyCamera?.then((state) => {
+      if (state?.status === 'live' && run === checksRunRef.current) setChecks((c) => ({ ...c, camera: 'ok' }))
+    })
 
     // Device and GPS don't depend on each other — run them together so the employee waits for the
     // slower of the two, not the sum. Both are advisory-tolerant: a slow/failed device check passes.
@@ -510,6 +605,8 @@ export function ScanPage() {
         .then((ready) => ready
           ?? getPosition((left) => geoCountdownRef.current?.(left), { accept: acceptOwnBranch(device) })),
     ])
+    timingMark('device')
+    timingMark('position')
     // A newer run has taken over the countdown; it is not this one's to switch off.
     if (run === checksRunRef.current) {
       geoCountdownRef.current = null
@@ -537,6 +634,7 @@ export function ScanPage() {
     fencesRef.current = { own: assignedLocation, all: branches }
     setChecks((c) => ({ ...c, device: deviceStep }))
     if (deviceStep === 'fail') {
+      leaveCameraEarly()
       await delay(400)
       setVerifying(false)
       setResult({ tone: 'red', title: 'Cihaz ləğv edilib', detail: 'Administrator ilə əlaqə saxlayın.', final: true })
@@ -547,6 +645,7 @@ export function ScanPage() {
 
     // 2) Location — the real gate. A failure shows GpsHelp.
     if (!position.ok) {
+      leaveCameraEarly()
       setChecks((c) => ({ ...c, location: 'fail' }))
       setGeo({ kind: 'failed', fail: position.kind })
       reportFailure(FAILURE_REASON[position.kind])
@@ -555,6 +654,8 @@ export function ScanPage() {
       return
     }
     const accuracy = Math.round(position.coords.accuracy)
+    timingNote('accuracy', accuracy)
+    if (position.unrefined) timingNote('unrefined', true)
     setGeo({ kind: 'ready', accuracy })
     if (accuracy > POOR_ACCURACY_METERS) {
       // Coarse. Let the phone keep trying while the camera opens and the poster is aimed at —
@@ -614,6 +715,7 @@ export function ScanPage() {
         if (mayPassOutsideFence(fenced)) {
           setMeasuredAway({ distance: nearest.dist, name: nearest.name })
         } else {
+          leaveCameraEarly()
           setChecks((c) => ({ ...c, location: 'fail' }))
           await delay(900)
           setVerifying(false)
@@ -624,7 +726,7 @@ export function ScanPage() {
         setAtBranch(inside.name)
       }
     }
-    setChecks((c) => ({ ...c, location: 'ok', camera: 'run' }))
+    setChecks((c) => ({ ...c, location: 'ok', camera: c.camera === 'ok' ? 'ok' : 'run' }))
 
     // No poster at this branch: there is nothing to point the camera at. The branch itself says so
     // (profile.qrlessCheckIn), the fence has just passed, and from here the flow is the SAME one a
@@ -636,6 +738,7 @@ export function ScanPage() {
     // no signal still gets the selfie path). And the route is decided by PLACE, the way the server
     // decides it — see qrlessRoute — so a driver helping at a branch that HAS a poster gets the camera.
     if (qrlessRoute({ known, ownLocationId: me?.locationId, insideId: hit?.id }) === 'selfie') {
+      leaveCameraEarly()
       setChecks((c) => ({ ...c, camera: 'ok' }))
       setVerifying(false)
       setQrlessReady({ me, branch: hit?.name ?? null })
@@ -643,8 +746,14 @@ export function ScanPage() {
     }
 
     // 3) Camera. The reader becomes visible with this render (phase 'scanning' + geo ready); the
-    // camera waits for it to be on screen before attaching — see lib/scanCamera.
-    const camera = await startCamera()
+    // camera waits for it to be on screen before attaching — see lib/scanCamera. Opened early, it is
+    // usually up by now, and this only collects what became of it.
+    checksPassedRef.current = true
+    const opened = earlyCamera ? await earlyCamera : null
+    // It may have failed before this checklist cleared the screen for itself: say so again.
+    if (opened?.status === 'failed') setCameraError(opened.kind)
+    const camera = opened ?? await startCamera()
+    setCameraEarly(false)
     // Overtaken — a newer run, a stop, or the app went to the background. Whoever overtook it owns
     // the checklist now; when nobody does (the background), it must not be left up.
     if (camera.status === 'idle') {
@@ -669,6 +778,7 @@ export function ScanPage() {
   // Escape hatch from the geofence pre-check: the QR's own location is the final word (the employee
   // may legitimately be at a different location), so let them open the camera and let the server decide.
   function scanAnyway() {
+    checksPassedRef.current = true
     setRadiusFail(null)
     setChecks((c) => ({ ...c, location: 'ok', camera: 'ok' }))
     // The server is the final word on the fence either way; at a QR-less branch it is reached
@@ -722,6 +832,7 @@ export function ScanPage() {
     const me = decodeJwt(getToken() ?? '')?.sub ?? null
     const queued = await scansFor(me).catch(() => [] as QueuedScan[])
     const settle = (info: TodayInfo, asOf: number | null = null) => {
+      timingMark('today')
       setTodayAsOf(asOf)
       setToday(withQueued(info, queued))
     }
@@ -818,6 +929,7 @@ export function ScanPage() {
         setCameraSlow(true)
         break
       case 'live':
+        timingMark('camera')
         setCameraOpening(false)
         setCameraSlow(false)
         setCameraError(null)
@@ -1004,6 +1116,7 @@ export function ScanPage() {
       if (video.videoWidth === 0) return null
 
       setPhotoLive(true)
+      timingMark('preview')
       // Auto-capture after the hold, OR the moment the employee taps "Çək" — so a ready person doesn't
       // wait out the full window, while a hesitant one is still captured automatically.
       await new Promise<void>((resolve) => {
@@ -1018,7 +1131,9 @@ export function ScanPage() {
         const timer = setTimeout(finish, PHOTO_HOLD_MS)
         captureNowRef.current = finish
       })
-      return await frameToJpeg(video)
+      const photo = await frameToJpeg(video)
+      timingMark('photo')
+      return photo
     } catch {
       // No front camera / permission denied — skip the photo, check-in proceeds without it.
       return null
@@ -1111,7 +1226,8 @@ export function ScanPage() {
   }
 
   async function onDecoded(text: string) {
-    if (busyRef.current) return
+    // Busy with a scan already — or the camera is up but the checks are not through yet.
+    if (busyRef.current || !checksPassedRef.current) return
     // Kitabxana 2.0 sign-in, not a check-in. The kiosk at book.qrlog.az shows this QR so an employee
     // can start a quiz without typing their name and phone; we vouch for them and send them back to
     // the screen. Checked before the poster-shape test, which would otherwise write it off as a
@@ -1186,9 +1302,13 @@ export function ScanPage() {
    * rendered; the decoded-QR path reads the latest one.
    */
   async function proceed(token: string, known: MyProfile | null = null) {
+    // One scan at a time. «Giriş et» tapped twice before the screen has redrawn, or a second frame
+    // of the same poster, must not start a second selfie and a second request.
+    if (busyRef.current) return
+    busyRef.current = true
+    timingMark('decoded')
     const me = known ?? profileRef.current
     setQrlessReady(null)
-    busyRef.current = true
     foreignRef.current.reset()
     setForeignQr(false)
     // The position this scan will be sent with: taken from now on, behind the selfie, instead of
@@ -1199,7 +1319,10 @@ export function ScanPage() {
     await stopCamera()
     // An exempted employee never sees the camera: opening one and then throwing the frame away
     // would only teach everyone watching that the step is skippable.
-    const willPhotograph = today.kind === 'none' && me?.photoRequired !== false
+    // Through the ref, never the `today` of the render this function was made in: the camera's callback
+    // is made when the camera starts, and that can now be before today's status has arrived — a stale
+    // «loading» here would send a check-in with no photo at all.
+    const willPhotograph = todayRef.current.kind === 'none' && me?.photoRequired !== false
     const lastHadNoFace = me?.lastCheckInUnverified === true
     let warm: Promise<MediaStream | null> | null = null
     if (willPhotograph) {
@@ -1209,6 +1332,7 @@ export function ScanPage() {
       // everybody else the preview itself, with its countdown, is the whole explanation.
       const sub = decodeJwt(getToken() ?? '')?.sub
       if (needsSelfieIntro(sub, lastHadNoFace)) {
+        timingNote('intro', true)
         setPhase('intro')
         await waitForIntro()
         countSelfieIntro(sub)
@@ -1231,6 +1355,7 @@ export function ScanPage() {
     // everybody a paid detection and up to six seconds of «Yoxlanılır…» to catch a few. The audit
     // still looks at every photo after the check-in, so a first faceless one brings the question —
     // and the intro card — to that person's next check-in.
+    if (photoBase64 && lastHadNoFace) timingNote('faceCheck', true)
     if (photoBase64 && lastHadNoFace && (await checkForFace(photoBase64)) === 'noface') {
       if (await askForRetake(photoBase64, 'ask')) {
         setPhase('photo')
@@ -1247,6 +1372,8 @@ export function ScanPage() {
     setPhase('processing')
     await submitScan(token, photoBase64)
     setPhase('done')
+    timingMark('card')
+    timingSave()
     // Keep the result on screen: mark done so reloading today's status doesn't restart the camera.
     scanDoneRef.current = true
     void loadTodayStatus()
@@ -1368,6 +1495,7 @@ export function ScanPage() {
       // At most twice round: once as tapped, and once more if the server asks «are you leaving?» and
       // the answer is yes. Same id, same photo, same position — it is the same scan.
       for (;;) {
+        timingMark('send')
         const { status, data } = await apiRequest<ScanResponse>('/api/attendance/scan', {
           method: 'POST',
           // A wedged connection must become a queued scan, not an endless spinner: past this deadline
@@ -1387,6 +1515,8 @@ export function ScanPage() {
             ...(longSession ? { longSession } : {}),
           },
         })
+        timingMark('answer')
+        timingNote('result', data?.action ?? data?.error ?? `HTTP ${status}`)
 
         // The server did not JUDGE the scan — it was simply not there to answer (deploy window,
         // crashed backend behind the proxy). Same treatment as no network at all.
@@ -1678,7 +1808,7 @@ export function ScanPage() {
         )}
 
         {/* Camera container stays mounted so html5-qrcode can always find it. */}
-        <div className={showCamera ? 'w-full max-w-sm' : 'hidden'}>
+        <div className={showCamera || cameraEarly ? 'w-full max-w-sm' : 'hidden'}>
           {/* Empty until the camera attaches — held open meanwhile, so «opening» looks like a
               viewfinder warming up and not like a line across the screen. */}
           <div
@@ -1879,6 +2009,7 @@ export function ScanPage() {
           <ResultCard card={result} onRetry={() => void runChecks()} onClose={() => navigate('/home')} />
         )}
       </main>
+      {timingOn && <ScanTimingPanel />}
     </div>
   )
 }
