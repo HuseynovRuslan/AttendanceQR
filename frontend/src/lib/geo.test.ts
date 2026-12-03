@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { firstPosition, getPosition, insideFence, POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, REFINE_MS, type GeoResult } from './geo'
+import {
+  firstPosition, getPosition, insideFence, PERMISSION_ANSWER_MS, permissionState, POOR_ACCURACY_METERS,
+  POSITION_BUDGET_MS, POSITION_MAX_AGE_MS, REFINE_MS, type GeoResult,
+} from './geo'
 
 /**
  * What the phone hands back, and when. Real phones answer the watch asynchronously and often more
@@ -136,6 +139,20 @@ describe('getPosition', () => {
     expect(phone.getCurrentPosition).not.toHaveBeenCalled()
   })
 
+  it('always settles, even on a phone that never calls back at all', async () => {
+    // A permission question nobody answers: no fix, no error, no timeout from the browser either.
+    vi.stubGlobal('navigator', {
+      geolocation: { watchPosition: vi.fn(() => 7), clearWatch: vi.fn(), getCurrentPosition: vi.fn() },
+    })
+    const box = start()
+
+    await vi.advanceTimersByTimeAsync(POSITION_BUDGET_MS - 100)
+    expect(box.result).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(box.result).toEqual({ ok: false, kind: 'timeout' })
+  })
+
   it('lets the phone answer an ordinary request from memory, and a fresh one never', async () => {
     const phone = fakePhone([{ at: 100, accuracy: 10 }])
     void getPosition()
@@ -157,6 +174,23 @@ describe('getPosition', () => {
 
     expect(accuracyOf(box.result)).toBe(300)
     expect(box.result && box.result.ok && box.result.receivedAt).toBe(began + 2_000)
+  })
+})
+
+describe('permissionState', () => {
+  it('says «unknown» of a browser that never answers, instead of waiting on it', async () => {
+    vi.stubGlobal('navigator', { permissions: { query: () => new Promise(() => {}) } })
+    const box: { state?: string } = {}
+    void permissionState().then((s) => { box.state = s })
+
+    await vi.advanceTimersByTimeAsync(PERMISSION_ANSWER_MS + 50)
+
+    expect(box.state).toBe('unknown')
+  })
+
+  it('passes on what the browser says', async () => {
+    vi.stubGlobal('navigator', { permissions: { query: async () => ({ state: 'granted' }) } })
+    await expect(permissionState()).resolves.toBe('granted')
   })
 })
 

@@ -31,9 +31,11 @@ import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { PushGate } from '../components/PushGate'
 import { ScanChecklist, type ScanChecks } from '../components/ScanChecklist'
 import {
-  distanceMeters, FAILURE_REASON, firstPosition, getPosition, insideFence, looksApproximate, permissionState,
-  POOR_ACCURACY_METERS, POSITION_MAX_AGE_MS, type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
+  distanceMeters, FAILURE_REASON, firstPosition, getPosition, insideFence, looksApproximate, PERMISSION_ANSWER_MS,
+  permissionState, POOR_ACCURACY_METERS, POSITION_BUDGET_MS, POSITION_MAX_AGE_MS,
+  type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
 } from '../lib/geo'
+import { isNativeApp } from '../lib/host'
 import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
 import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave } from '../lib/scanTiming'
 import { ScanTimingPanel } from '../components/ScanTimingPanel'
@@ -168,12 +170,38 @@ type DeviceAnswer = Awaited<ReturnType<typeof askDevice>>
 /** May this page open a camera without the phone asking the person anything? */
 async function cameraAllowed(): Promise<boolean> {
   try {
-    return (await navigator.permissions.query({ name: 'camera' as PermissionName })).state === 'granted'
+    const status = await Promise.race([
+      navigator.permissions.query({ name: 'camera' as PermissionName }),
+      delay(PERMISSION_ANSWER_MS).then(() => null),
+    ])
+    return status?.state === 'granted'
   } catch {
     // The browser will not say (Firefox, older Safari): then the camera waits for the checklist.
     return false
   }
 }
+
+/**
+ * Does the phone remember a day on which a scan is still to be made, with no question standing in
+ * front of it? Then the checklist can go up the moment the screen opens — its checks really have
+ * begun — instead of an empty page until the server has said what today looks like.
+ */
+function scanExpected(sub: string | null): boolean {
+  const known = knownToday(sub)
+  if (!known) return false
+  const day = recordToTodayInfo(known.record ?? undefined)
+  return day.kind !== 'completed' && !(day.kind === 'none' && shouldShowPushGate())
+}
+
+/** Seconds left of the GPS wait at which the checklist starts saying what can be done about it. */
+const GEO_HELP_LEFT = 33
+
+/**
+ * When the checklist gives up on its own checks. After everything they may legitimately take — it was
+ * a number of its own once (25 s), the GPS wait outgrew it, and people were left with an empty screen
+ * for half a minute (see POSITION_BUDGET_MS). Derived now, so the two cannot drift apart again.
+ */
+const CHECKS_FAILSAFE_MS = POSITION_BUDGET_MS + 20_000
 
 /**
  * The checklist's «this coarse fix will do»: the point is already inside the person's OWN branch.
@@ -251,9 +279,9 @@ export function ScanPage() {
     device: ReturnType<typeof askDevice>
     /** Null when asking would have shown a permission prompt: that question belongs to the checklist. */
     position: Promise<GeoResult | null>
+    /** Where this request's countdown goes, once there is a checklist to show it on. */
+    onLeft: ((secondsLeft: number) => void) | null
   } | null>(null)
-  // Where the GPS countdown goes — the early request starts before there is a checklist to show it on.
-  const geoCountdownRef = useRef<((secondsLeft: number) => void) | null>(null)
   // A new position, asked for while the QR is being aimed at and the selfie taken, so that sending the
   // scan does not start with a second wait for the satellites. See positionForScan.
   const refreshRef = useRef<{ result: Promise<GeoResult>; value: GeoResult | null } | null>(null)
@@ -407,16 +435,22 @@ export function ScanPage() {
     // its question from the checklist, after the notification gate, as before.
     const device = askDevice()
     void device.then(() => timingMark('device'))
-    earlyRef.current = {
-      at: Date.now(),
-      device,
-      position: permissionState()
-        .then((state) => (state === 'granted'
-          ? getPosition((left) => geoCountdownRef.current?.(left), { accept: acceptOwnBranch(device) })
-          : null))
-        .catch(() => null),
+    const head: NonNullable<typeof earlyRef.current> = {
+      at: Date.now(), device, position: Promise.resolve(null), onLeft: null,
     }
-    void earlyRef.current.position.then((got) => { if (got) timingMark('position') })
+    head.position = permissionState()
+      .then((state) => (state === 'granted'
+        ? getPosition((left) => head.onLeft?.(left), { accept: acceptOwnBranch(device) })
+        : null))
+      .catch(() => null)
+    earlyRef.current = head
+    void head.position.then((got) => { if (got) timingMark('position') })
+    // Those checks are under way, so say so from the first moment — wherever the phone remembers that a
+    // scan is still to be made today. An empty page while the server is being asked reads as a frozen app.
+    if (scanExpected(decodeJwt(getToken() ?? '')?.sub ?? null)) {
+      setChecks({ device: 'run', location: 'run', camera: 'idle' })
+      setVerifying(true)
+    }
     // Made here rather than once per component: the effect's cleanup disposes it, so a remount gets
     // its own (and a camera that was mid-start when the screen closed is released when it answers).
     const camera = new ScanCamera({
@@ -507,11 +541,18 @@ export function ScanPage() {
   }, [today.kind, pushGate])
 
   // Failsafe: the checklist overlay must never stick. runChecks always clears `verifying` itself, but
-  // if some await hangs unexpectedly, drop the overlay after 25s so the employee is never trapped.
+  // if some await hangs unexpectedly, drop the overlay so the employee is never trapped — and never
+  // drop it to nothing: with no position there is no camera beneath it, so the GPS help (and its
+  // «Yenidən yoxla») takes its place. If the position comes after all, the checks carry on from there.
   useEffect(() => {
     if (!verifying) return
-    const t = setTimeout(() => setVerifying(false), 25_000)
+    const t = setTimeout(() => {
+      leaveCameraEarly()
+      setVerifying(false)
+      setGeo((g) => (g.kind === 'checking' ? { kind: 'failed', fail: 'timeout' } : g))
+    }, CHECKS_FAILSAFE_MS)
     return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [verifying])
 
   // The three checks that really gate a scan — device binding, location, camera — run in order and
@@ -526,20 +567,22 @@ export function ScanPage() {
    * Only where it is as good as certain that a poster is about to be scanned, and where opening it
    * asks the person nothing:
    *  - the phone remembers that this person's branch HAS a poster;
-   *  - it remembers today, and today is not finished;
-   *  - the notification question is not about to be shown (nothing films behind it);
+   *  - it remembers today, today is not finished, and the notification question is not about to be
+   *    shown (scanExpected — nothing films behind that question);
    *  - camera and location are both already allowed.
    * Anywhere else the camera waits for the checklist, as it always did. A poster read before the
    * checks have passed is not acted on (checksPassedRef), and every outcome that shows something
    * other than the camera lets it go again (leaveCameraEarly).
+   *
+   * Never in the Android app. There every camera request and (with «təxmini məkan») every location
+   * request goes through ONE answer slot — BridgeWebChromeClient.permissionListener: two at once and
+   * the first is never answered, while the second is answered twice, which crashes the app. So in the
+   * app the two are always asked for one after the other; see also refreshPosition.
    */
   async function openCameraEarly(): Promise<CameraState | null> {
+    if (isNativeApp()) return null
     const sub = decodeJwt(getToken() ?? '')?.sub ?? null
-    if (recallQrless(sub) !== false) return null
-    const known = knownToday(sub)
-    if (!known) return null
-    const day = recordToTodayInfo(known.record ?? undefined)
-    if (day.kind === 'completed' || (day.kind === 'none' && shouldShowPushGate())) return null
+    if (recallQrless(sub) !== false || !scanExpected(sub)) return null
     const [camera, place] = await Promise.all([cameraAllowed(), permissionState()])
     if (!camera || place !== 'granted') return null
     if (!mountedRef.current || !earlyCameraWantedRef.current) return null
@@ -597,23 +640,34 @@ export function ScanPage() {
     const early = earlyRef.current
     earlyRef.current = null
     const head = early && Date.now() - early.at < EARLY_CHECKS_MAX_AGE_MS ? early : null
-    geoCountdownRef.current = (left) => setGeoWait(left <= 38 ? left : null)
-    const device = head ? head.device : askDevice()
-    const [dev, position] = await Promise.all([
-      device,
-      (head ? head.position : Promise.resolve(null))
-        .then((ready) => ready
-          ?? getPosition((left) => geoCountdownRef.current?.(left), { accept: acceptOwnBranch(device) })),
-    ])
-    timingMark('device')
-    timingMark('position')
-    // A newer run has taken over the countdown; it is not this one's to switch off.
-    if (run === checksRunRef.current) {
-      geoCountdownRef.current = null
-      setGeoWait(null)
+    // «Yenidən yoxla» can be tapped while this run is still waiting, and the screen can be closed. What
+    // an overtaken run finds out is nobody's business any more: it must not put «GPS siqnal tapmadı»
+    // over the newer run's camera, nor start a second one.
+    const overtaken = () => run !== checksRunRef.current || !mountedRef.current
+    let cameraLetGo = false
+    const onLeft = (left: number) => {
+      if (overtaken()) return
+      setGeoWait(left <= 38 ? left : null)
+      // This is going to be a long wait. A camera opened early would spend it decoding the inside of a
+      // pocket ten times a second on a phone that has nothing to spare; it is opened again when there
+      // is a position to scan with.
+      if (left <= GEO_HELP_LEFT && earlyCamera && !cameraLetGo) {
+        cameraLetGo = true
+        leaveCameraEarly()
+        setChecks((c) => ({ ...c, camera: 'idle' }))
+      }
     }
+    if (head) head.onLeft = onLeft
+    const device = head ? head.device : askDevice()
+    const place = (head ? head.position : Promise.resolve(null))
+      .then((ready) => ready ?? getPosition(onLeft, { accept: acceptOwnBranch(device) }))
 
-    // 1) Device — advisory only; null (slow/failed) is treated as a pass.
+    // 1) Device — advisory only; null (slow/failed) is treated as a pass. Both requests are already
+    // running, so reading this one first costs nothing — and its row is ticked when ITS answer comes,
+    // instead of spinning for as long as the satellites take.
+    const dev = await device
+    if (overtaken()) return
+    timingMark('device')
     const deviceStep =
       dev && dev.status === 200 && dev.data && 'bound' in dev.data
         ? dev.data.revoked
@@ -644,13 +698,17 @@ export function ScanPage() {
     }
 
     // 2) Location — the real gate. A failure shows GpsHelp.
+    const position = await place
+    if (overtaken()) return
+    timingMark('position')
+    setGeoWait(null)
     if (!position.ok) {
       leaveCameraEarly()
       setChecks((c) => ({ ...c, location: 'fail' }))
       setGeo({ kind: 'failed', fail: position.kind })
       reportFailure(FAILURE_REASON[position.kind])
       await delay(900)
-      setVerifying(false)
+      if (!overtaken()) setVerifying(false)
       return
     }
     const accuracy = Math.round(position.coords.accuracy)
@@ -691,6 +749,7 @@ export function ScanPage() {
     // before the switch existed.
     const myId = decodeJwt(getToken() ?? '')?.sub ?? null
     const me = await Promise.race([profileReadyRef.current, delay(3000).then(() => null)])
+    if (overtaken()) return
     const known = me ? me.qrlessCheckIn === true : recallQrless(myId)
     const fenced = me ? me.requireGeofence !== false : recallFence(myId)
     if (known === null) setBranchUnknown(true)
@@ -718,6 +777,7 @@ export function ScanPage() {
           leaveCameraEarly()
           setChecks((c) => ({ ...c, location: 'fail' }))
           await delay(900)
+          if (overtaken()) return
           setVerifying(false)
           setRadiusFail({ distance: nearest.dist, name: nearest.name })
           return
@@ -750,9 +810,13 @@ export function ScanPage() {
     // usually up by now, and this only collects what became of it.
     checksPassedRef.current = true
     const opened = earlyCamera ? await earlyCamera : null
+    if (overtaken()) return
+    // What it is NOW, not what it was when it opened: it may have been let go during a long wait (above),
+    // or taken away by the phone and brought back since. Not running at all — then it is started here.
+    const held = opened ? cameraRef.current?.current : undefined
     // It may have failed before this checklist cleared the screen for itself: say so again.
-    if (opened?.status === 'failed') setCameraError(opened.kind)
-    const camera = opened ?? await startCamera()
+    if (held?.status === 'failed') setCameraError(held.kind)
+    const camera = held && held.status !== 'idle' ? held : await startCamera()
     setCameraEarly(false)
     // Overtaken — a newer run, a stop, or the app went to the background. Whoever overtook it owns
     // the checklist now; when nobody does (the background), it must not be left up.
@@ -764,8 +828,9 @@ export function ScanPage() {
       // The picture is up: nothing left to wait for, so the checklist goes at once.
       setChecks((c) => ({ ...c, camera: 'ok' }))
       setVerifying(false)
-    } else if (camera.status === 'slow') {
-      // Asked, not answered yet: step aside so the reader and the «still waiting» note can be seen.
+    } else if (camera.status === 'slow' || camera.status === 'starting') {
+      // Asked, not answered yet — or being brought back: step aside so the reader and its note («Kamera
+      // açılır…», «hələ açılmayıb») can be seen.
       setVerifying(false)
     } else {
       // onCameraState set cameraError — reveal CameraHelp.
@@ -1001,8 +1066,14 @@ export function ScanPage() {
    * Start taking a NEW position now, in the background. Called when the poster is read (so it is
    * taken while the selfie is) and after a coarse first fix (so the phone keeps refining while the
    * poster is aimed at). No scan waits on it; it answers with what it found, for whoever asks.
+   *
+   * Not in the Android app: this runs while a camera is being opened, and there the two may not be
+   * asked for together (see openCameraEarly). A phone on «təxmini məkan» is exactly the one that gets
+   * a coarse fix AND sends every location request through the shared answer slot. The app asks for the
+   * position after the selfie, as it always did.
    */
   function refreshPosition(): Promise<GeoResult> {
+    if (isNativeApp()) return Promise.resolve({ ok: false, kind: 'unavailable' })
     const current = refreshRef.current
     // Already under way, or only just in: one is enough.
     if (current && !current.value) return current.result
@@ -1660,11 +1731,19 @@ export function ScanPage() {
         {verifying && today.kind !== 'completed' && (
           <ScanChecklist
             checks={checks}
-            waitingHint={geoWait !== null ? `Peyk siqnalı gözlənilir — ${geoWait} san. Açıq yerdə dayanın.` : null}
+            waitingHint={geoWait === null ? null
+              : geoWait > 0 ? `Peyk siqnalı gözlənilir — ${geoWait} san. Açıq yerdə dayanın.`
+                : 'Son yoxlama gedir…'}
+            onRetry={geoWait !== null && geoWait <= GEO_HELP_LEFT ? () => void runChecks() : undefined}
           />
         )}
 
         <TodayBanner today={today} asOf={todayAsOf} />
+
+        {/* The server is still being asked what today looks like, and the phone remembers nothing. */}
+        {today.kind === 'loading' && !verifying && (
+          <p className="text-sm font-medium text-slate-400">Yüklənir…</p>
+        )}
 
         {today.kind === 'completed' && (
           <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-blue-500/30 bg-gradient-to-b from-blue-950/80 to-slate-900/90 p-6 text-center text-white shadow-2xl backdrop-blur-2xl">
