@@ -7,11 +7,16 @@ import { BrandingProvider } from './branding/BrandingContext'
 import { initDevice } from './lib/device'
 import { registerServiceWorker } from './lib/registerSW'
 import { initNativePush } from './lib/push'
+import { applyLiteMode } from './lib/lite'
 // Side-effect import: registers the beforeinstallprompt listener BEFORE React renders. The event
 // fires early and is never replayed, so a listener added later would miss it entirely.
 import './lib/installPrompt'
 import './index.css'
 import './theme.css'
+
+// An old phone gets the same screens without the blur and glow it cannot draw in time. Before the
+// first render, so nothing is painted the expensive way even once.
+applyLiteMode()
 
 // Request persistent storage + self-heal the device id from its IndexedDB mirror BEFORE the app
 // renders (so the first scan uses the recovered id, not a fresh one). Best-effort, never blocks.

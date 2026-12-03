@@ -94,7 +94,7 @@ export function PhotoIntro({
   return (
     <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/10 bg-[#0B111E]/95 p-6 text-center shadow-[0_25px_60px_-15px_rgba(0,0,0,0.8),0_0_35px_rgba(37,99,235,0.12)] backdrop-blur-2xl">
       {/* QRLog Signature Ambient Blue Glow */}
-      <div className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-44 w-44 rounded-full bg-blue-600/20 blur-3xl" />
+      <div className="lite-hide pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-44 w-44 rounded-full bg-blue-600/20 blur-3xl" />
 
       {/* Hero Biometric Emblem in QRLog Blue/White */}
       <div className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-blue-500/40 bg-gradient-to-b from-blue-600/30 to-blue-900/20 shadow-[0_0_25px_rgba(37,99,235,0.35)]">
