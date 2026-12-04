@@ -87,5 +87,6 @@ export const REJECT_CODE_TEXT: Record<string, string> = {
   // «Elastik qrafik»: an offline tap on a long-open session — nobody could answer «leaving, or arriving?».
   ConfirmLongSession: 'açıq sessiya uzun idi — rəhbər çıxış vaxtını yoxlamalıdır',
   ForgottenCheckOutToday: 'bu günün girişi açıq qalıb',
-  OutOfOrder: 'skan vaxtı açıq sessiyadan əvvəldir',
+  // A scan older than the arrival the server already has — a flexible session, or (since 04.12.2026) a fixed day.
+  OutOfOrder: 'skan vaxtı serverdəki girişdən əvvəldir',
 }

@@ -77,3 +77,14 @@ export function errorFeedback(): void {
   vibrate(200)
   tone(220, 0, 240)
 }
+
+/**
+ * Kept on the phone, not yet on the server: one short buzz and two level notes. It used to be the success «ta-da» —
+ * and a tap the server has not heard of must not feel like one that it has (audit 03.12.2026, P0-3). Not the low
+ * note of a refusal either: nothing went wrong, and nothing has to be done again.
+ */
+export function savedFeedback(): void {
+  vibrate(80)
+  tone(523, 0, 130)
+  tone(523, 170, 130)
+}

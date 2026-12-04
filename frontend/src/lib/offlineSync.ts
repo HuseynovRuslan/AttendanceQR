@@ -16,10 +16,20 @@ import { listProfiles } from './profiles'
 import { reportFailure } from './scanFailures'
 import { addReject } from './offlineRejects'
 import { isPermanentQueuedReject } from './scanReject'
-import { allScans, settleScan, scansFor, isTooOldToReplay, type QueuedScan } from './offlineQueue'
+import { allScans, settleScan, scansFor, isTooOldToReplay, QUEUE_CHANGED, type QueuedScan } from './offlineQueue'
 import { flushFailures } from './scanFailures'
 
-let syncing = false
+/**
+ * The drain under way, if one is. One at a time — and a promise rather than a flag, so a live scan can wait for the
+ * drain that is already sending its own earlier taps instead of overtaking it (sendOwnQueueFirst).
+ */
+let running: Promise<void> | null = null
+
+/**
+ * A queued scan's request may take this long. Without a deadline one hung connection held the drain — and every drain
+ * after it, which only join the one under way — until the browser itself gave up, minutes later.
+ */
+const DRAIN_REQUEST_MS = 20_000
 
 /** One account this device can speak for, and the token to speak with. */
 interface Identity {
@@ -83,36 +93,88 @@ function errorCode(data: unknown): string | undefined {
 
 /**
  * Replays every queued scan this device can still speak for — the signed-in employee's, and every
- * saved profile's. Safe to call repeatedly; re-entrant is a no-op.
+ * saved profile's. Safe to call repeatedly: a call while a drain is under way returns that drain.
  */
-export async function syncOfflineScans(): Promise<void> {
-  if (syncing) return
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+export function syncOfflineScans(): Promise<void> {
+  if (running) return running
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve()
   // A signed-in session is still the precondition: with nobody signed in there is no active account
   // to bound the pass, and replaying saved profiles from a logged-out phone would be a background
   // job nobody asked for.
   const token = getToken()
-  if (!token) return
+  if (!token) return Promise.resolve()
 
-  syncing = true
-  try {
-    const who = identities(token)
-    const known = new Set(who.map((i) => i.employeeId))
+  const drain = drainAll(token).finally(() => {
+    if (running === drain) running = null
+  })
+  running = drain
+  return drain
+}
 
-    // Every stale item belonging to somebody this device can NO LONGER speak for — a profile that was
-    // removed, or a scan left behind by a previous holder of the phone — leaves the queue for the
-    // archive, where it stays. Not reported: the report would be attributed to whoever is signed in
-    // now, which is the very misattribution this file exists to prevent.
-    const now = Date.now()
-    for (const item of await allScans()) {
-      if (isTooOldToReplay(item, now) && item.employeeId !== undefined && !known.has(item.employeeId))
-        await settleScan(item, { outcome: 'expired' })
-    }
+async function drainAll(token: string): Promise<void> {
+  const who = identities(token)
+  const known = new Set(who.map((i) => i.employeeId))
 
-    for (const identity of who) if (!(await drainFor(identity))) break
-  } finally {
-    syncing = false
+  // Every stale item belonging to somebody this device can NO LONGER speak for — a profile that was
+  // removed, or a scan left behind by a previous holder of the phone — leaves the queue for the
+  // archive, where it stays. Not reported: the report would be attributed to whoever is signed in
+  // now, which is the very misattribution this file exists to prevent.
+  const now = Date.now()
+  for (const item of await allScans()) {
+    if (isTooOldToReplay(item, now) && item.employeeId !== undefined && !known.has(item.employeeId))
+      await settleScan(item, { outcome: 'expired' })
   }
+
+  for (const identity of who) if (!(await drainFor(identity))) break
+}
+
+/**
+ * Before a live scan goes out: this person's own queued scans go first, so the server hears the taps in the order
+ * they were made.
+ *
+ * Audit 03.12.2026, P0-2. A tap at 07:55 with no signal waits in the queue; at 08:10 the signal is back and the
+ * person taps again. Sent at once, the 08:10 tap became the arrival — late — and when the queue drained, the 07:55
+ * one reached a day that had already begun after it. It was filed as «already recorded» and its selfie deleted. The
+ * server now refuses such a scan by name («OutOfOrder»), so it is no longer lost in silence; this makes it not happen.
+ *
+ * Never a wall in front of the scan: it waits at most `budgetMs`, starts at most one drain of its own, and stops
+ * waiting when that drain could not send them (no line, the server unwell). Waiting on a queue that cannot move would
+ * let one stuck scan hold up every scan after it — then the live scan goes as it always did, and the server's
+ * «OutOfOrder» keeps the late one in sight.
+ */
+export async function sendOwnQueueFirst(employeeId: string | null, budgetMs: number): Promise<void> {
+  const deadline = Date.now() + budgetMs
+  let started = false
+  for (;;) {
+    const left = deadline - Date.now()
+    if (left <= 0) return
+    const mine = await scansFor(employeeId).catch(() => [] as QueuedScan[])
+    if (mine.length === 0) return
+    let drain = running
+    if (!drain) {
+      // Our own drain has been and gone and they are still here: the line or the server. Another one now would only
+      // say so again.
+      if (started) return
+      started = true
+      drain = syncOfflineScans()
+      if (!running) return // it could not even start: no line, or nobody signed in
+    }
+    // A drain sends the signed-in person's scans first (identities), so the queue moving is the moment to look again.
+    await Promise.race([drain.catch(() => {}), queueMoved(left)])
+  }
+}
+
+/** Resolves when the queue next changes, or after `ms`. */
+function queueMoved(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      window.removeEventListener(QUEUE_CHANGED, done)
+      window.clearTimeout(timer)
+      resolve()
+    }
+    const timer = window.setTimeout(done, ms)
+    window.addEventListener(QUEUE_CHANGED, done)
+  })
 }
 
 /**
@@ -144,7 +206,9 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
     }
 
     try {
-      const { status, data } = await apiRequest('/api/attendance/scan', { method: 'POST', body: toBody(item), ...as })
+      const { status, data } = await apiRequest('/api/attendance/scan', {
+        method: 'POST', body: toBody(item), timeoutMs: DRAIN_REQUEST_MS, ...as,
+      })
 
       // The server is unwell — a deploy window, an overloaded gateway. Stop the whole pass; nothing
       // is dropped and the heartbeat tries again shortly.

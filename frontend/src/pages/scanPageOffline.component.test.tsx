@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { QueuedScan } from '../lib/offlineQueue'
+
+/**
+ * A scan the server has not heard of, as the scan screen shows it (audit 03.12.2026, P0-3).
+ *
+ * The brief: «Server tərəfindən təsdiqlənməmiş əməliyyatı uğurlu giriş kimi göstərmə». A tap kept on the phone got the
+ * green tick, the chime and the buzz of a recorded one; and a second tap after an arrival still waiting on the phone
+ * was told «Giriş artıq qeydə alınıb». Both are said as what they are now: kept on the phone, not yet sent.
+ *
+ * Driven through the QR-less branch, the same flow a decoded poster enters; the server is out of reach.
+ */
+
+const world = vi.hoisted(() => ({
+  queued: [] as unknown[],
+  enqueued: [] as unknown[],
+  sounds: [] as string[],
+}))
+
+const SUB = 'e1'
+const JWT = `x.${btoa(JSON.stringify({ sub: SUB, role: 'Employee', exp: 4102444800 }))}.x`
+const BRANCH = { id: '11111111-1111-1111-1111-111111111111', name: 'Filial A', latitude: 40.4, longitude: 49.8, radiusMeters: 150 }
+
+vi.mock('../api/client', async (original) => ({
+  ...(await original<typeof import('../api/client')>()),
+  getToken: () => JWT,
+  apiRequest: vi.fn(async (path: string) => {
+    if (path === '/api/attendance/scan') throw new TypeError('Failed to fetch')
+    return { status: 202, data: {} }
+  }),
+}))
+vi.mock('../api/attendance', async (original) => ({
+  ...(await original<typeof import('../api/attendance')>()),
+  getMyToday: async () => ({ status: 204, data: undefined }),
+  getMyDeviceStatus: async () => ({
+    status: 200,
+    data: { bound: true, revoked: false, deviceLabel: null, boundAtUtc: null, activeDeviceCount: 1, autoBindEnabled: true, location: BRANCH, locations: [BRANCH] },
+  }),
+  getMyProfile: async () => ({
+    status: 200,
+    data: {
+      fullName: 'Xədicə', email: null, role: 'Employee', position: null, locationName: 'Filial A', locationId: BRANCH.id,
+      qrlessCheckIn: true, requireGeofence: true, photoRequired: false, lastCheckInUnverified: false,
+    },
+  }),
+  reportScanFailure: async () => ({ status: 202, data: undefined }),
+}))
+vi.mock('../lib/offlineQueue', async (original) => ({
+  ...(await original<typeof import('../lib/offlineQueue')>()),
+  scansFor: async () => world.queued,
+  allScans: async () => world.queued,
+  enqueueScan: async (item: unknown) => { world.enqueued.push(item) },
+  settleScan: async () => {},
+}))
+vi.mock('../lib/feedback', () => ({
+  successFeedback: () => { world.sounds.push('success') },
+  errorFeedback: () => { world.sounds.push('error') },
+  savedFeedback: () => { world.sounds.push('saved') },
+  primeFeedbackOnGesture: () => {},
+}))
+vi.mock('html5-qrcode', () => ({
+  Html5QrcodeSupportedFormats: { QR_CODE: 0 },
+  Html5Qrcode: class {
+    start() { return new Promise(() => {}) }
+    async stop() {}
+    clear() {}
+  },
+}))
+
+import { ScanPage } from './ScanPage'
+
+const steps = async (ms: number) => {
+  for (let t = 0; t < ms; t += 50) await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+}
+const fix = { coords: { latitude: BRANCH.latitude, longitude: BRANCH.longitude, accuracy: 15 }, timestamp: 0 } as GeolocationPosition
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
+  Object.assign(world, { queued: [], enqueued: [], sounds: [] })
+  try { window.localStorage.clear() } catch { /* ignore */ }
+  localStorage.setItem('attendanceqr.device', 'd1')
+  localStorage.setItem('attendanceqr.pushGateDay', '2026-12-04')
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })))
+  Object.defineProperty(navigator, 'permissions', {
+    configurable: true,
+    value: { query: async ({ name }: { name: string }) => ({ state: name === 'geolocation' ? 'granted' : 'prompt' }) },
+  })
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      watchPosition: (ok: PositionCallback) => { setTimeout(() => ok(fix), 50); return 1 },
+      clearWatch: () => {},
+      getCurrentPosition: (ok: PositionCallback) => { setTimeout(() => ok(fix), 50) },
+    },
+  })
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('a scan the server could not be reached for', () => {
+  it('is kept on the phone and says so — not green, no tick, not the success chime', async () => {
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.enqueued).toHaveLength(1)
+    const card = screen.getByText('Giriş telefonda saxlanıldı').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('⏳')
+    expect(card.textContent).not.toContain('✓')
+    expect(card.className).not.toMatch(/emerald/)
+    expect(card.textContent).toContain('Təkrar skan etməyin')
+    expect(world.sounds).toEqual(['saved'])
+  })
+
+  it('a second tap right after an arrival still on the phone is not told that the arrival is recorded', async () => {
+    const queued: QueuedScan = {
+      clientScanId: 'q1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: new Date(Date.now() - 60_000).toISOString(), queuedAtMs: Date.now() - 60_000, employeeId: SUB,
+    }
+    world.queued = [queued]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(1000)
+
+    expect(screen.queryByText('Giriş artıq qeydə alınıb')).toBeNull()
+    expect(screen.getByText('Girişiniz hələ telefondadır')).toBeTruthy()
+    // The same arrival: nothing new is put in the queue for it.
+    expect(world.enqueued).toHaveLength(0)
+  })
+})

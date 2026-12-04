@@ -28,6 +28,9 @@ const REASON: Record<string, { label: string; cls: string; blocking?: boolean }>
   FlexibleLongSessionOffline: { label: 'Sərbəst qrafik: uzun sessiya (oflayn) — çıxışı yoxlayın', cls: 'bg-amber-100 text-amber-700', blocking: true },
   FlexibleForgottenToday: { label: 'Sərbəst qrafik: bu günün çıxışı unudulub — düzəldin', cls: 'bg-amber-100 text-amber-700', blocking: true },
   FlexibleOutOfOrder: { label: 'Sərbəst qrafik: köhnə oflayn skan', cls: 'bg-amber-100 text-amber-700', blocking: true },
+  // The same on a fixed day: a queued scan taken before the arrival that reached the server first. The detail names
+  // both times — the earlier one may be the real arrival, and only the admin can put it in.
+  OfflineOutOfOrder: { label: 'Köhnə oflayn skan — qeyddəki girişdən əvvəl', cls: 'bg-amber-100 text-amber-700', blocking: true },
   // An offline scan that never became a record. BLOCKING on purpose: the employee tapped, was shown
   // a green "saved" card, and has nothing for that day — so unless someone enters that day by hand
   // they are marked Qayıb for a day they worked. The reason carries the lost DAY after the '|', which
