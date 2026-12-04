@@ -21,6 +21,7 @@ import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
+import { deactivatedLine } from '../../lib/activation'
 import { initials } from '../../lib/att'
 import { fmtDate, fmtDuration, fmtPhone, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { manualRecordTimes } from '../../lib/manualRecord'
@@ -440,6 +441,10 @@ export function EmployeeProfilePage() {
               {!emp.activated && <span className="badge b-late">Aktivləşməyib</span>}
               <span className={`badge ${emp.hasDevice ? 'b-device' : 'b-nodevice'}`}>{emp.hasDevice ? 'Cihaz bağlı' : 'Cihaz yox'}</span>
             </div>
+            {/* Who switched the account off, and when — the question a locked-out person's manager asks first. */}
+            {deactivatedLine(emp.isActive, emp.activationChange) && (
+              <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{deactivatedLine(emp.isActive, emp.activationChange)}</div>
+            )}
           </div>
 
           {/* Actions. Every one of these is refused server-side for a card this caller may not act on —

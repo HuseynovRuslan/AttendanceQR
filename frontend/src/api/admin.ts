@@ -798,7 +798,21 @@ export interface AdminEmployee extends AdminEmployeeRow {
   workCycleAnchor?: string | null
   /** When the employee accepted the data-processing notice; null = not yet. */
   consentAcceptedAtUtc?: string | null
+  /** The last time the account was switched off or back on, and by whom; null when none was recorded. */
+  activationChange?: ActivationChange | null
   createdAtUtc: string
+}
+
+/**
+ * Who switched an account off — or back on — and when (the backend's ActivationAudit). Recorded since 04.12.2026;
+ * before that nothing was, so an older switch has no entry. `byName` is a name in the company, or null; `bySupport`
+ * says the platform's support did it.
+ */
+export interface ActivationChange {
+  deactivated: boolean
+  atUtc: string
+  byName: string | null
+  bySupport: boolean
 }
 
 export type EmployeeUpdatePayload = Omit<InvitePayload, never> & {

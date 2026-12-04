@@ -1,5 +1,5 @@
 import { apiRequest } from './client'
-import { BULK_ROUTE } from './admin'
+import { BULK_ROUTE, type ActivationChange } from './admin'
 import type { LeaveBatchResult } from './leaves'
 
 // A manager's own write surface. Every call is scoped server-side to the branches they oversee, so
@@ -26,6 +26,8 @@ export interface ManagerEmployee {
    *  `manageable` («employees.update») does not imply. Plain staff only. The roster and the single card both
    *  send it. */
   deactivatable?: boolean
+  /** The single card only: the last time the account was switched off or back on, and by whom. */
+  activationChange?: ActivationChange | null
   fullName: string
   firstName: string | null
   lastName: string | null

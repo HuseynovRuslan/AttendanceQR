@@ -96,7 +96,12 @@ public partial class SuperAdminController
             return denied!;
 
         var ct = HttpContext.RequestAborted;
+        var wasActive = emp.IsActive;
         emp.IsActive = true;
+        // Also into the COMPANY's own audit, against the person (ActivationAudit): the operator trail below is
+        // invisible from inside the company, and the account's card says who switched it back on.
+        ActivationAudit.AddIfChanged(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(), emp.TenantId, emp.Id,
+            wasActive, emp.IsActive, ActivationAudit.Via.OperatorReactivate);
         await _db.SaveChangesAsync(ct);
 
         await AuditForUserAsync("UserReactivated", emp.TenantId, $"{emp.FullName} ({emp.PhoneNumber})", ct);

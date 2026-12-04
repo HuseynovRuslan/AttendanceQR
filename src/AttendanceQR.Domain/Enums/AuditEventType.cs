@@ -129,5 +129,12 @@ public enum AuditEventType
     // save as the change. Reason is JSON: who did it (and the operator behind a support session), the role and
     // the access it gave before and after, and the route and screen it came through — never a PIN, token,
     // phone or e-mail. See RoleChangeAudit.
-    EmployeeRoleChanged = 44
+    EmployeeRoleChanged = 44,
+
+    // An account was switched off (deactivated) or back on: Employee.IsActive. Written against the person whose account
+    // it is, in the same save as the change. Reason is JSON: which way, who did it (and the operator behind a support
+    // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
+    // branch were switched off within two minutes, one of them a person still at work the next day, and nobody could
+    // say who had done it. See ActivationAudit.
+    EmployeeActivationChanged = 45
 }
