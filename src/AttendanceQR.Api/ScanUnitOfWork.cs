@@ -80,6 +80,41 @@ public sealed class ScanUnitOfWork : IAsyncDisposable
         await tx.DisposeAsync();
     }
 
+    /// <summary>
+    /// Runs a write that must never fail the scan on a savepoint of its own: when it throws, only the savepoint is
+    /// rolled back and the scan's transaction goes on. (EF Core does this by itself for SaveChanges; raw SQL needs it
+    /// spelled out.) Outside a transaction — committed already, or the in-memory store — it just runs, guarded.
+    /// Returns the exception it swallowed, or null; the caller logs it.
+    /// </summary>
+    public async Task<Exception?> TryOnSavepointAsync(string name, Func<Task> work)
+    {
+        if (_tx is not { } tx)
+        {
+            try
+            {
+                await work();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        }
+
+        await tx.CreateSavepointAsync(name);
+        try
+        {
+            await work();
+            await tx.ReleaseSavepointAsync(name);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackToSavepointAsync(name);
+            return ex;
+        }
+    }
+
     /// <summary>Ends a transaction that was never committed: everything the scan wrote is rolled back.</summary>
     public async ValueTask DisposeAsync()
     {

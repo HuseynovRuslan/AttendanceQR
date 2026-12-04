@@ -1467,8 +1467,6 @@ public class AttendanceController : ControllerBase
             return Conflict(new { error = "DuplicateCheckIn" });
         }
 
-        RebuildIfPast(today);
-
         // Photo audit — strictly best-effort and AFTER the check-in has been committed, so a storage
         // failure can never block or roll back attendance. The photo is persisted to the DURABLE
         // queue here (one insert); the R2 upload itself runs in PhotoUploadWorker with retries,
@@ -1486,6 +1484,10 @@ public class AttendanceController : ControllerBase
         // rolled back and the arrival is committed without it.
         var pendingPhoto = await TryQueueCheckInPhotoAsync(employee, record, photoBase64, holdForFaceCheck);
         var photoAccepted = pendingPhoto is not null;
+
+        // Last before the commit: the note's row is locked from its upsert to the commit, and every scan on the same past
+        // day — a crew's offline replays at 08:00 — queues on that lock, so it is held for the commit and nothing else.
+        await NoteStaleDayAsync(today);
 
         // Saved. From here on nothing can change the answer: what follows either succeeds or is left out of it.
         await CommitScanWorkAsync();
@@ -1826,11 +1828,12 @@ public class AttendanceController : ControllerBase
             await _db.SaveChangesAsync();
         }
 
+        await NoteStaleDayAsync(record.AttendanceDate);
+
         // Saved: nothing after this changes the answer.
         await CommitScanWorkAsync();
         if (notice is not null)
             _outbox!.Hint(_db.CurrentTenantId);
-        RebuildIfPast(record.AttendanceDate);
 
         return Ok(new
         {
@@ -1853,12 +1856,63 @@ public class AttendanceController : ControllerBase
     /// A scan landed on a day that is already summarised — an offline one sent late, or a night's
     /// check-out in the morning. Ask for that day's stored summary to be rebuilt, or the tabel and the
     /// payroll keep reading it as it was at 00:30. See <see cref="ISummaryRebuildQueue"/>.
+    ///
+    /// Durable since Faza 1 (04.12.2026, audit P2-h). The request lived only in memory, and a deploy or a restart in
+    /// the seconds before its rebuild lost it: the day stayed Qayıb with the record on the books. It is now ALSO a
+    /// <see cref="PendingSummaryRebuild"/> note, written in the scan's own transaction — the same note a plan change
+    /// leaves, which SummaryRebuildWorker sweeps until the day is rebuilt. On a savepoint of its own: a note that cannot
+    /// be written never costs the scan (the in-memory request still rebuilds the day). An existing note is touched, so a
+    /// rebuild that began before this scan does not clear it (PlanRebuilds.RunAsync).
     /// </summary>
-    private void RebuildIfPast(DateOnly date)
+    private async Task NoteStaleDayAsync(DateOnly date)
     {
-        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
-        if (date < localToday)
-            _summaryRebuild?.Request(_db.CurrentTenantId, date);
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
+        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone));
+        if (date >= localToday)
+            return;
+        var tenantId = _db.CurrentTenantId;
+
+        Exception? failed;
+        if (_db.Database.IsNpgsql())
+        {
+            Task Upsert() => _db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "PendingSummaryRebuilds" ("Id", "TenantId", "Date", "RequestedAtUtc", "Attempts")
+                VALUES ({Guid.NewGuid()}, {tenantId}, {date}, {nowUtc}, 0)
+                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc", "Attempts" = 0
+                """);
+            failed = _scanWork is { } work
+                ? await work.TryOnSavepointAsync("stale_day", Upsert)
+                : await GuardedAsync(Upsert);
+        }
+        else
+        {
+            failed = await GuardedAsync(async () =>
+            {
+                var note = await _db.PendingSummaryRebuilds.FirstOrDefaultAsync(r => r.Date == date);
+                if (note is null)
+                    _db.PendingSummaryRebuilds.Add(new PendingSummaryRebuild { Date = date, RequestedAtUtc = nowUtc });
+                else
+                    (note.RequestedAtUtc, note.Attempts) = (nowUtc, 0);
+                await _db.SaveChangesAsync();
+            });
+        }
+        if (failed is not null)
+            _logger.LogWarning(failed, "Stale day {Date}: the durable note could not be written; the in-memory request still rebuilds it", date);
+
+        _summaryRebuild?.Request(tenantId, date);
+    }
+
+    private static async Task<Exception?> GuardedAsync(Func<Task> work)
+    {
+        try
+        {
+            await work();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
     }
 
     /// <summary>

@@ -24,23 +24,101 @@ public sealed class FaceMatchWorker : BackgroundService
         _logger = logger;
     }
 
+    // The record being compared right now, so the recovery sweep never queues it a second time (a second paid call).
+    private Guid _inFlight;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var job in _queue.Reader.ReadAllAsync(stoppingToken))
+        var recovery = RecoverLoopAsync(stoppingToken);
+        try
         {
-            try
+            await foreach (var job in _queue.Reader.ReadAllAsync(stoppingToken))
             {
-                await ProcessAsync(job, stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "FaceMatchWorker: processing {RecordId} failed", job.RecordId);
+                _inFlight = job.RecordId;
+                try
+                {
+                    await ProcessAsync(job, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "FaceMatchWorker: processing {RecordId} failed", job.RecordId);
+                }
+                finally
+                {
+                    _inFlight = Guid.Empty;
+                }
             }
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        await recovery;
+    }
+
+    /// <summary>
+    /// The queue lives in memory, and a restart — every deploy, every watchdog restart — dropped whatever was waiting:
+    /// those check-ins kept NotChecked for good, and nothing looked at their faces (Faza 1, 04.12.2026, audit P2-h). The
+    /// database already says which ones they are — a check-in photo uploaded, no verdict — so it is the durable queue,
+    /// and this sweep reads it: a minute after start (when the drop happened) and every five minutes after. Only when the
+    /// in-memory queue is EMPTY: a job still waiting there is not lost, and queueing it twice would be a second paid call.
+    /// </summary>
+    private async Task RecoverLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1), ct);
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
+            do
+            {
+                try
+                {
+                    await RecoverOnceAsync(ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "FaceMatch recovery: sweep failed; the next one tries again");
+                }
+            }
+            while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RecoverOnceAsync(CancellationToken ct)
+    {
+        if (!_queue.Reader.CanCount || _queue.Reader.Count > 0)
+            return;
+        List<Guid> tenants;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            if (scope.ServiceProvider.GetRequiredService<IFaceMatchService>() is not { Enabled: true })
+                return;
+            tenants = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Tenants
+                .Where(t => t.IsActive).Select(t => t.Id).ToListAsync(ct);
+        }
+
+        var queued = 0;
+        foreach (var tenantId in tenants)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            scope.ServiceProvider.GetRequiredService<ITenantContext>().Resolve(tenantId);
+            var lost = await FaceMatchRecovery.LostAsync(
+                scope.ServiceProvider.GetRequiredService<AppDbContext>(), DateTime.UtcNow, FaceMatchRecovery.MaxPerSweep, ct);
+            foreach (var recordId in lost.Where(id => id != _inFlight))
+            {
+                _queue.Enqueue(tenantId, recordId);
+                queued++;
+            }
+        }
+        if (queued > 0)
+            _logger.LogWarning("FaceMatch recovery: {Count} check-in photos had no face verdict and no job waiting — queued again (an in-memory queue is lost on a restart)",
+                queued);
     }
 
     private async Task ProcessAsync(FaceMatchJob job, CancellationToken ct)
@@ -102,5 +180,31 @@ public sealed class FaceMatchWorker : BackgroundService
         record.FaceMatchStatus = outcome.Status;
         await db.SaveChangesAsync(ct);
         _logger.LogInformation("FaceMatch {RecordId}: {Status} ({Score}%)", recordId, outcome.Status, outcome.Score);
+    }
+}
+
+/// <summary>
+/// Which check-ins lost their face-match job (Faza 1): the photo is uploaded and still NotChecked, though the upload is
+/// more than <see cref="Quiet"/> old — the upload worker queues the match the moment it uploads, so by then a job
+/// that existed has run. Within <see cref="Horizon"/>; older ones are left for an admin's «re-check».
+/// </summary>
+public static class FaceMatchRecovery
+{
+    public static readonly TimeSpan Quiet = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan Horizon = TimeSpan.FromDays(7);
+    public const int MaxPerSweep = 500;
+
+    public static Task<List<Guid>> LostAsync(AppDbContext db, DateTime nowUtc, int max, CancellationToken ct)
+    {
+        var quietSince = nowUtc - Quiet;
+        var horizon = nowUtc - Horizon;
+        return db.AttendanceRecords
+            .Where(r => r.CheckInPhotoKey != null && r.FaceMatchStatus == FaceMatchStatus.NotChecked
+                        && r.CheckInPhotoTakenAtUtc != null
+                        && r.CheckInPhotoTakenAtUtc < quietSince && r.CheckInPhotoTakenAtUtc > horizon)
+            .OrderBy(r => r.CheckInPhotoTakenAtUtc)
+            .Select(r => r.Id)
+            .Take(max)
+            .ToListAsync(ct);
     }
 }
