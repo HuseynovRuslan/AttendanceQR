@@ -25,4 +25,23 @@ public class ProcessedScan : ITenantScoped
     public Guid EmployeeId { get; set; }
 
     public DateTime ProcessedAtUtc { get; set; }
+
+    // What the first send of this scan did, so a retry is answered with THAT result instead of a bare «already
+    // recorded» (Faza 1, 04.12.2026). Null on rows written before then: those are answered as they always were.
+
+    /// <summary>«CheckIn» or «CheckOut».</summary>
+    public string? RecordedAction { get; set; }
+
+    /// <summary>The record the scan wrote or closed.</summary>
+    public Guid? RecordId { get; set; }
+
+    /// <summary>The time the scan was recorded at — the check-in or check-out time on the record.</summary>
+    public DateTime? RecordedAtUtc { get; set; }
+
+    /// <summary>
+    /// A digest of what the scan asked for (the poster's code and the device), so the same id arriving with a DIFFERENT
+    /// scan — a client bug, or somebody replaying an id they saw — is refused by name instead of being answered as
+    /// recorded. Hex SHA-256.
+    /// </summary>
+    public string? RequestHash { get; set; }
 }
