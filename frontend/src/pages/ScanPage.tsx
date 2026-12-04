@@ -1722,6 +1722,8 @@ export function ScanPage() {
           // item and reopen the misattribution this stamp closes.
           employeeId: decodeJwt(getToken() ?? '')?.sub ?? 'unknown',
           ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+          // «Elastik qrafik»: the answer already given travels with the scan — an offline replay cannot be asked.
+          ...(longSession ? { longSession } : {}),
           ...place,
         })
         // Kept on the phone is not yet recorded, and it must not look or sound like it: it used to get the green

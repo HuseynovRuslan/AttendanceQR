@@ -68,6 +68,8 @@ function toBody(item: QueuedScan) {
     clientTimestampUtc: item.clientTimestampUtc,
     offline: true,
     ...(item.confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+    // The answer the employee gave online before the scan was queued — the replay cannot ask again.
+    ...(item.longSession ? { longSession: item.longSession } : {}),
     ...(item.accuracy !== undefined ? { accuracy: item.accuracy } : {}),
     ...(item.mockLocation !== undefined ? { mockLocation: item.mockLocation } : {}),
   }

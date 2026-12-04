@@ -45,6 +45,13 @@ export interface QueuedScan {
    */
   confirmEarlyCheckOut?: boolean
   /**
+   * «Elastik qrafik»: the employee's answer to «finishing the session you started at …?» — "close" or "new" — when the
+   * server asked it before this scan was queued. Without it the replay is asked again, an offline replay cannot be
+   * answered, and the server refuses it (ConfirmLongSession): the scan was archived as refused (audit P1-B). Absent on
+   * a scan that was never asked, and on everything queued before this field existed — those replay as they always did.
+   */
+  longSession?: 'close' | 'new'
+  /**
    * How many times the server failed on this scan (answered 500 — an exception of ours, not a refusal), and when it
    * first did. Absent until the first such answer. See isPoisoned.
    */

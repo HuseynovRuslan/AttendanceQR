@@ -16,8 +16,12 @@ import type { QueuedScan } from '../lib/offlineQueue'
 
 const world = vi.hoisted(() => ({
   queued: [] as unknown[],
-  enqueued: [] as unknown[],
+  enqueued: [] as Record<string, unknown>[],
   sounds: [] as string[],
+  /** What the server answers to each scan, in order. Once these run out the line is down: the request throws. */
+  answers: [] as { status: number; data: unknown }[],
+  /** The body of every scan sent. */
+  sent: [] as Record<string, unknown>[],
 }))
 
 const SUB = 'e1'
@@ -27,9 +31,12 @@ const BRANCH = { id: '11111111-1111-1111-1111-111111111111', name: 'Filial A', l
 vi.mock('../api/client', async (original) => ({
   ...(await original<typeof import('../api/client')>()),
   getToken: () => JWT,
-  apiRequest: vi.fn(async (path: string) => {
-    if (path === '/api/attendance/scan') throw new TypeError('Failed to fetch')
-    return { status: 202, data: {} }
+  apiRequest: vi.fn(async (path: string, options?: { body?: Record<string, unknown> }) => {
+    if (path !== '/api/attendance/scan') return { status: 202, data: {} }
+    world.sent.push(options?.body ?? {})
+    const answer = world.answers.shift()
+    if (!answer) throw new TypeError('Failed to fetch')
+    return answer
   }),
 }))
 vi.mock('../api/attendance', async (original) => ({
@@ -52,7 +59,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
   ...(await original<typeof import('../lib/offlineQueue')>()),
   scansFor: async () => world.queued,
   allScans: async () => world.queued,
-  enqueueScan: async (item: unknown) => { world.enqueued.push(item) },
+  enqueueScan: async (item: Record<string, unknown>) => { world.enqueued.push(item) },
   settleScan: async () => {},
 }))
 vi.mock('../lib/feedback', () => ({
@@ -80,7 +87,7 @@ const fix = { coords: { latitude: BRANCH.latitude, longitude: BRANCH.longitude, 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
-  Object.assign(world, { queued: [], enqueued: [], sounds: [] })
+  Object.assign(world, { queued: [], enqueued: [], sounds: [], answers: [], sent: [] })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
   localStorage.setItem('attendanceqr.pushGateDay', '2026-12-04')
@@ -136,5 +143,38 @@ describe('a scan the server could not be reached for', () => {
     expect(screen.getByText('Girişiniz hələ telefondadır')).toBeTruthy()
     // The same arrival: nothing new is put in the queue for it.
     expect(world.enqueued).toHaveLength(0)
+  })
+})
+
+describe('«Elastik qrafik»: the long-session question was answered, then the line dropped (audit P1-B)', () => {
+  const ASKED = { status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: '2026-12-03T18:00:00Z', hours: 14, sameDay: false } }
+
+  it.each([
+    ['close', 'Bəli, işi indi bitirirəm'],
+    ['new', 'Xeyr, çıxışı unutmuşam — indi gəlmişəm'],
+  ])('the answer «%s» is kept with the scan saved on the phone — the replay cannot be asked again', async (answer, button) => {
+    world.answers = [ASKED]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await steps(1000)
+
+    // Asked, answered, sent again with the answer — and that request found no line.
+    expect(world.sent).toHaveLength(2)
+    expect(world.sent[1]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
+    expect(world.enqueued).toHaveLength(1)
+    expect(world.enqueued[0]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
+  })
+
+  it('a scan nobody was asked about is saved without an answer', async () => {
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.enqueued).toHaveLength(1)
+    expect(world.enqueued[0]).not.toHaveProperty('longSession')
   })
 })
