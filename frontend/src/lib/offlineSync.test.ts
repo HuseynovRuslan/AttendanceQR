@@ -102,6 +102,31 @@ describe('draining the offline queue', () => {
     expect(reportFailure).not.toHaveBeenCalled()
   })
 
+  it('keeps a scan the server is still busy with (503 ScanBusy) and sends it again under the same id', async () => {
+    // Another scan of the same person was still being written. Not a verdict: the scan stays queued.
+    queue.push(item('busy'))
+    apiRequest.mockResolvedValueOnce({ status: 503, data: { error: 'ScanBusy' } })
+    await syncOfflineScans()
+    expect(removeScan).not.toHaveBeenCalled()
+    expect(addReject).not.toHaveBeenCalled()
+
+    apiRequest.mockResolvedValueOnce({ status: 200, data: { action: 'CheckIn' } })
+    await syncOfflineScans()
+    expect(apiRequest.mock.calls.map((c) => (c[1] as { body: { clientScanId: string } }).body.clientScanId))
+      .toEqual(['busy', 'busy'])
+    expect(removeScan).toHaveBeenCalledWith('busy', { outcome: 'sent', action: 'CheckIn' })
+  })
+
+  it('archives a scan whose id belongs to another scan (409 ClientScanIdConflict) as refused, and says so', async () => {
+    // Nothing was recorded for it, and no resend can change that — a definitive refusal like any other.
+    queue.push(item('conflict'))
+    apiRequest.mockResolvedValue({ status: 409, data: { error: 'ClientScanIdConflict' } })
+    await syncOfflineScans()
+    expect(removeScan).toHaveBeenCalledWith('conflict', { outcome: 'rejected', code: 'ClientScanIdConflict' })
+    expect(reportFailure).toHaveBeenCalled()
+    expect(addReject).toHaveBeenCalledWith(expect.objectContaining({ kind: 'OfflineRejected', code: 'ClientScanIdConflict' }))
+  })
+
   it('drops a definitive rejection LOUDLY — removed, but reported to the employee and the admin', async () => {
     queue.push(item('refused'))
     apiRequest.mockResolvedValue({ status: 409, data: { error: 'DeviceMismatch' } })

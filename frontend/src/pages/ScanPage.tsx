@@ -2815,6 +2815,10 @@ function errorResult(status: number, data: ScanResponse | null, accuracy?: numbe
     case 'TokenExpired':
     case 'TokenReused':
       return { tone: 'yellow', title: 'QR kod köhnəlib', detail: 'Yenidən skan edin.' }
+    case 'ClientScanIdConflict':
+      // The scan's id was already used — by another person, or for a different scan (another poster, another phone).
+      // Nothing was recorded for this tap; a new scan has a new id.
+      return { tone: 'red', title: 'Skan qəbul edilmədi', detail: 'Yenidən skan edin.' }
     case 'TooSoonAfterCheckOut':
       // «Elastik qrafik»: the «did it work?» tap right after leaving. Not «the day is over» — another session may
       // start in a few minutes.

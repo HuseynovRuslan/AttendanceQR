@@ -47,4 +47,13 @@ describe('the offline scan list', () => {
     expect(confirmedPlain.className).toMatch(/green/)
     expect(refused.className).toMatch(/red/)
   })
+
+  it('says why a scan whose id belonged to another scan was refused', async () => {
+    world.pending = []
+    world.settled = [{ ...scan('conflict', '2026-12-04T04:00:00Z'), outcome: 'rejected', code: 'ClientScanIdConflict', settledAtMs: 1 }]
+    render(<OfflineScanHistory />)
+
+    const refused = await screen.findByText('✕ Qəbul edilmədi — skanın identifikatoru başqa skana aiddir — yenidən skan edin')
+    expect(refused.className).toMatch(/red/)
+  })
 })

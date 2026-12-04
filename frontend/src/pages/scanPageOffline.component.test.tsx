@@ -198,6 +198,41 @@ describe('the server already had this very scan (AlreadyRecorded)', () => {
   })
 })
 
+describe("the server's answers about the scan's own id", () => {
+  it('ScanBusy (503 — another scan of this person is still being written): kept on the phone under the same id', async () => {
+    world.answers = [{ status: 503, data: { error: 'ScanBusy' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.sent).toHaveLength(1)
+    expect(world.enqueued).toEqual([expect.objectContaining({ clientScanId: world.sent[0].clientScanId })])
+    const card = screen.getByText('Giriş telefonda saxlanıldı').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('⏳')
+    expect(card.className).not.toMatch(/emerald/)
+    expect(world.sounds).toEqual(['saved'])
+  })
+
+  it('ClientScanIdConflict (409 — the id belongs to another scan): refused, scan again — not kept, never green', async () => {
+    world.answers = [{ status: 409, data: { error: 'ClientScanIdConflict' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Skan qəbul edilmədi').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('Yenidən skan edin.')
+    expect(card.textContent).toContain('✕')
+    expect(card.className).toMatch(/rose/)
+    expect(card.textContent).not.toContain('Şəbəkə xətası')
+    // Nothing was recorded, and nothing is kept to be sent again: the way on is a new scan.
+    expect(world.enqueued).toHaveLength(0)
+    expect(world.sounds).toEqual(['error'])
+    expect(screen.getByRole('button', { name: 'Yenidən cəhd et' })).toBeTruthy()
+  })
+})
+
 describe('«Elastik qrafik»: the long-session question was answered, then the line dropped (audit P1-B)', () => {
   const ASKED = { status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: '2026-12-03T18:00:00Z', hours: 14, sameDay: false } }
 
