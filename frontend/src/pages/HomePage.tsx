@@ -15,7 +15,7 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type TodayState } from '../lib/att'
+import { companyDate, firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownToday, rememberToday } from '../lib/todayCache'
@@ -179,18 +179,20 @@ export function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employeeId])
 
+  // A night worker's shift lives on YESTERDAY's row until noon. Without this the screen tells someone
+  // who has been at work since eight in the evening that they have not checked in — see nightShiftState.
+  // «Elastik qrafik» has no shift to read that from; its session rule says it instead (see flexibleSessionState).
+  // Asked as of a moment: now for the card, and the moment a queued tap was taken for that tap (withPendingScans).
+  const nightAt = (at: Date) => profile?.isFlexible
+    ? flexibleSessionState(records, at)
+    : nightShiftState(records, profile?.shiftStart, profile?.shiftEnd, at)
   // Offline with nothing remembered: unknown, and the queue is not read into it either — a queued tap
   // could be a check-in or a check-out, and this is exactly the moment not to guess.
   const today: TodayState = offline && latest === undefined
     ? { kind: 'none', unknown: offline }
-    : withPendingScans(todayState(records, latest), queued)
+    : withPendingScans(todayState(records, latest), queued, todayStr(), nightAt)
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
-  // A night worker's shift lives on YESTERDAY's row until noon. Without this the screen tells someone
-  // who has been at work since eight in the evening that they have not checked in — see nightShiftState.
-  // «Elastik qrafik» has no shift to read that from; its session rule says it instead (see flexibleSessionState).
-  const night = profile?.isFlexible
-    ? flexibleSessionState(records)
-    : nightShiftState(records, profile?.shiftStart, profile?.shiftEnd)
+  const night = nightAt(new Date())
   const recent = records.slice(0, 3)
   // A worker with an open/assigned field visit has no QR poster to scan — don't bounce them to /scan.
   const hasActionableField = fieldVisits.some((v) => v.status === 'Assigned' || v.status === 'CheckedIn')
@@ -506,7 +508,8 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
     <div className="rounded-3xl border border-blue-200 bg-blue-50 p-6">
       {/* A check-out still on the phone is not a finished day on the server yet: no tick for it (P0-3). */}
       <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-        Bu gün · {today.pending ? 'çıxış telefonda gözləyir' : 'tamamlandı ✓'}
+        {/* Last night's shift closed by a tap still on the phone (withPendingScans) began on an earlier day. */}
+        {companyDate(new Date(today.checkIn)) < todayStr() ? '🌙 Gecə növbəsi' : 'Bu gün'} · {today.pending ? 'çıxış telefonda gözləyir' : 'tamamlandı ✓'}
       </div>
       <div className="mt-1 text-2xl font-extrabold">
         {fmtTime(today.checkIn)} – {fmtTime(today.checkOut)}

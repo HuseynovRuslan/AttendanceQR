@@ -11,20 +11,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * said «Hələ giriş etməmisiniz», and on the first open of a session that state sends the person straight to the
  * poster. A second tap there is read by the server as a check-out.
  */
+const DAY_WORKER = { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: false, shiftStart: '09:00', shiftEnd: '18:00' }
+
 const world = vi.hoisted(() => ({
   queue: [] as unknown[],
   today: { status: 204, data: undefined } as { status: number; data: unknown },
   todayCalls: 0,
+  profile: undefined as unknown,
+  records: [] as unknown[],
 }))
 
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'e1' }) }))
 vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
-  getMyProfile: async () => ({
-    status: 200,
-    data: { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: false, shiftStart: '09:00', shiftEnd: '18:00' },
-  }),
-  getMyAttendance: async () => ({ status: 200, data: [] }),
+  getMyProfile: async () => ({ status: 200, data: world.profile }),
+  getMyAttendance: async () => ({ status: 200, data: world.records }),
   getMySummary: async () => ({ status: 200, data: { rows: [] } }),
   getMyToday: async () => { world.todayCalls++; return world.today },
 }))
@@ -54,7 +55,7 @@ beforeEach(() => {
   // Only the clock is faked: the screen's own timers and the test's waits stay real.
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-04T05:30:00Z'))
-  Object.assign(world, { queue: [], today: { status: 204, data: undefined }, todayCalls: 0 })
+  Object.assign(world, { queue: [], today: { status: 204, data: undefined }, todayCalls: 0, profile: DAY_WORKER, records: [] })
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -121,6 +122,35 @@ describe('the home screen after midnight (audit P1-C)', () => {
     expect(screen.getByText('Çıxış üçün skan et')).toBeTruthy()
     await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
     expect(screen.queryByText('Hələ giriş etməmisiniz')).toBeNull()
+    expect(screen.queryByText('SKAN EKRANI')).toBeNull()
+  })
+
+  it("a night worker's exit kept on the phone at 02:00 closes last night — no «Çıxış et» inviting a second tap (Faza 1)", async () => {
+    // In at 20:00 on the 3rd, shift 20:00–06:00, the exit at 02:00 on the 4th taken with no signal. The server will file
+    // it as the night's check-out; read as today's arrival, the card said «İşdəsiniz · Çıxış et», and the second tap it
+    // invited is a new arrival on the server.
+    vi.setSystemTime(new Date('2026-12-03T22:10:00Z')) // 02:10 on the 4th in Baku
+    world.profile = { ...DAY_WORKER, shiftStart: '20:00', shiftEnd: '06:00' }
+    world.records = [{ attendanceDate: '2026-12-03', checkInAtUtc: '2026-12-03T16:00:00.000Z', checkOutAtUtc: null }]
+    const exit = '2026-12-03T22:00:00.000Z'
+    world.queue = [{
+      clientScanId: 'n2', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+      clientTimestampUtc: exit, queuedAtMs: Date.parse(exit), employeeId: 'e1',
+    }]
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/scan" element={<div>SKAN EKRANI</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText(/Gecə növbəsi · çıxış telefonda gözləyir/)
+    expect(screen.getByText('📴 Göndərilməyi gözləyir')).toBeTruthy()
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(screen.queryByText('Çıxış üçün skan et')).toBeNull()
+    expect(screen.queryByText('İşdəsiniz')).toBeNull()
     expect(screen.queryByText('SKAN EKRANI')).toBeNull()
   })
 })

@@ -137,6 +137,9 @@ export function withPendingScans(
   state: TodayState,
   pending: PendingScan[],
   today: string = todayStr(),
+  /** Last night's stretch still open AS OF a given moment (nightShiftState / flexibleSessionState asked about that
+   *  moment), or null. Home passes it; without it a queued tap is only ever read against today. */
+  nightAt?: (at: Date) => { kind: 'night'; checkIn: string } | null,
 ): TodayState {
   const taps = pending
     // The tap's day as the COMPANY counts it — the day the server files an arrival under. Its UTC date is still the day
@@ -149,6 +152,21 @@ export function withPendingScans(
     })
     .sort((a, b) => (a.clientTimestampUtc < b.clientTimestampUtc ? -1 : 1))
   if (taps.length === 0) return state
+
+  // A night worker's way OUT. Before noon the server files a scan as the check-out of LAST night's stretch while that
+  // stretch is open and today has no row of its own (nightShiftState, flexibleSessionState), and it judges an offline
+  // scan at the moment it was taken — so that moment is the one asked about here. Read against today alone, a 02:00
+  // exit became «İşdəsiniz · Giriş 02:00» with «Çıxış et» under it, and the second tap that invited is one the server
+  // books as a new arrival (Faza 1, audit P1-C: night shifts 00:00–04:00).
+  if (state.kind === 'none' && nightAt) {
+    const night = nightAt(new Date(taps[0]!.clientTimestampUtc))
+    if (night) {
+      // Only a tap the server will take as leaving it — not a double tap, an early one only with its «bəli». One step,
+      // as below: a later tap is not guessed into a new arrival.
+      const out = taps.find((t) => t.clientTimestampUtc > night.checkIn && leaves(night.checkIn, t))
+      return out ? { kind: 'done', checkIn: night.checkIn, checkOut: out.clientTimestampUtc, pending: true } : state
+    }
+  }
 
   // The first queued tap of a day with nothing on it is the check-in.
   let day: TodayState = state

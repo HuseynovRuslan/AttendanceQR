@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { withPendingScans, type TodayState } from './att'
+import type { AttendanceRecord } from '../api/attendance'
+import { flexibleSessionState, nightShiftState, withPendingScans, type TodayState } from './att'
 
 /**
  * The home screen after a scan taken with no signal.
@@ -157,5 +158,71 @@ describe("a tap's day is the company's, not UTC's (audit P1-C)", () => {
 
   it('a time that cannot be read is no day\'s tap — and does not break the screen', () => {
     expect(withPendingScans({ kind: 'none' }, [tap('not a time')], DAY)).toEqual({ kind: 'none' })
+  })
+})
+
+describe("a night worker's offline exit closes last night, not today (Faza 1, P1-C)", () => {
+  // In at 20:00 on the 3rd (Baku), the shift ends at 06:00. Before noon the server files a scan as the check-out of that
+  // open night — judged at the moment the scan was taken. Read against today alone, the 02:00 exit became
+  // «İşdəsiniz · Giriş 02:00» with «Çıxış et» under it, and that second tap is one the server books as a new arrival.
+  const DAY = '2026-12-04'
+  const IN = '2026-12-03T16:00:00.000Z' // 20:00 on the 3rd in Baku
+  const tap = (iso: string) => ({ clientTimestampUtc: iso })
+  const rec = (p: Partial<AttendanceRecord>): AttendanceRecord =>
+    ({ attendanceDate: '2026-12-03', checkInAtUtc: null, checkOutAtUtc: null, ...p }) as AttendanceRecord
+  const openNight = [rec({ checkInAtUtc: IN })]
+  const nightWorker = (records: AttendanceRecord[]) => (at: Date) => nightShiftState(records, '20:00', '06:00', at)
+
+  it('a 02:00 exit on the phone reads as the night finished, waiting to be sent', () => {
+    const exit = '2026-12-03T22:00:00.000Z' // 02:00 on the 4th
+
+    expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, nightWorker(openNight)))
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+  })
+
+  it('still the night\'s exit when the phone is read after noon — the server judges the tap by when it was taken', () => {
+    // Offline from 05:50 until the afternoon: at 13:00 nightShiftState(now) is null, but the tap was taken at 05:50.
+    const exit = '2026-12-04T01:50:00.000Z' // 05:50 on the 4th
+
+    expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, nightWorker(openNight)))
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+  })
+
+  it('a tap after noon is today\'s arrival — the server has stopped closing last night by then', () => {
+    const afternoon = '2026-12-04T09:00:00.000Z' // 13:00 on the 4th
+
+    expect(withPendingScans({ kind: 'none' }, [tap(afternoon)], DAY, nightWorker(openNight)))
+      .toEqual({ kind: 'in', checkIn: afternoon, pending: true })
+  })
+
+  it('a day worker with the same open record gets no night: the tap is today\'s arrival, as before', () => {
+    const exit = '2026-12-03T22:00:00.000Z'
+    const dayWorker = (at: Date) => nightShiftState(openNight, '09:00', '18:00', at)
+
+    expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, dayWorker))
+      .toEqual({ kind: 'in', checkIn: exit, pending: true })
+  })
+
+  it('«Elastik qrafik»: last night\'s session closed by the queued tap, within its 16 hours', () => {
+    const exit = '2026-12-03T22:00:00.000Z'
+    const flexible = (at: Date) => flexibleSessionState(openNight, at)
+
+    expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, flexible))
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+  })
+
+  it('a night already closed on the server leaves the tap to today', () => {
+    const closed = [rec({ checkInAtUtc: IN, checkOutAtUtc: '2026-12-03T22:00:00.000Z' })]
+    const again = '2026-12-04T02:30:00.000Z' // 06:30
+
+    expect(withPendingScans({ kind: 'none' }, [tap(again)], DAY, nightWorker(closed)))
+      .toEqual({ kind: 'in', checkIn: again, pending: true })
+  })
+
+  it('a day that already has its own row is not touched by the night', () => {
+    const server: TodayState = { kind: 'in', checkIn: '2026-12-04T04:00:00.000Z' }
+
+    expect(withPendingScans(server, [tap('2026-12-04T13:00:00.000Z')], DAY, nightWorker(openNight)))
+      .toEqual({ kind: 'done', checkIn: '2026-12-04T04:00:00.000Z', checkOut: '2026-12-04T13:00:00.000Z', pending: true })
   })
 })
