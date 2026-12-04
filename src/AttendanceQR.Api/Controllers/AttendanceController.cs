@@ -923,6 +923,9 @@ public class AttendanceController : ControllerBase
                     && r.CheckInAtUtc != null && r.CheckOutAtUtc == null);
                 if (openNight is not null)
                 {
+                    // Taken before the night it would close had even begun — see OutOfOrderAsync.
+                    if (request.Offline && openNight.CheckInAtUtc is DateTime nightOpened && nowUtc < nightOpened)
+                        return await OutOfOrderAsync(employee.Id, nowUtc, nightOpened, ip);
                     if (openNight.CheckInAtUtc is DateTime nightIn
                         && nowUtc - nightIn < TimeSpan.FromMinutes(MinCheckoutMinutes))
                     {
@@ -1070,6 +1073,13 @@ public class AttendanceController : ControllerBase
                     request.Latitude, request.Longitude, request.ClientScanId, request.Offline, serverNow, qrless: qrless);
             }
 
+            // An offline scan taken BEFORE the arrival that is already on the books. Without this the
+            // minus sign fell into the double-tap test below, and «TooSoonToCheckOut» is what the phone
+            // files as «already recorded»: the earlier arrival and its selfie were dropped in silence,
+            // and the person stayed late on the tabel. See OutOfOrderAsync.
+            if (request.Offline && record.CheckInAtUtc is DateTime openedAt && nowUtc < openedAt)
+                return await OutOfOrderAsync(employee.Id, nowUtc, openedAt, ip);
+
             // Reject an accidental rapid second scan instead of checking the employee straight back
             // out. A genuine check-out is many minutes/hours later; a scan seconds after check-in is
             // a double-tap ("did it work?"), so keep them checked IN and tell them.
@@ -1155,9 +1165,33 @@ public class AttendanceController : ControllerBase
                 request.Latitude, request.Longitude, request.ClientScanId, request.Offline, serverNow, qrless: qrless);
         }
 
+        // A finished day, and an offline scan from before it began: not a repeat of anything on the books,
+        // and «AlreadyCompleted» would have the phone drop it as one. Asked only here, after every rule that
+        // may legitimately open another stretch has had its turn.
+        if (request.Offline && blocks.Min(b => b.CheckInAtUtc) is DateTime dayBegan && nowUtc < dayBegan)
+            return await OutOfOrderAsync(employee.Id, nowUtc, dayBegan, ip);
+
         // Already checked in and out today.
         await WriteAuditAsync(employee.Id, AuditEventType.CheckOutRejected, "AlreadyCompleted", ip);
         return Conflict(new { error = "AlreadyCompleted" });
+    }
+
+    /// <summary>
+    /// An offline scan that reached the server AFTER a later one: taken at the poster with no signal, and by the time
+    /// the phone sent it the day already began later — a second tap once the signal came back, another phone, a queue
+    /// that could not drain. It cannot close a day that had not begun, and nothing is guessed: «OutOfOrder», the
+    /// answer a flexible schedule already gives, is one the phone does NOT file as «already recorded» — it goes to the
+    /// Problems screen and the person is told. The row carries both times, so the admin can put the earlier arrival in
+    /// by hand; it can decide whether somebody was late.
+    /// </summary>
+    private async Task<IActionResult> OutOfOrderAsync(Guid employeeId, DateTime scanUtc, DateTime recordedUtc, string? ip)
+    {
+        var scan = TimeZoneInfo.ConvertTimeFromUtc(scanUtc, _timeZone);
+        var recorded = TimeZoneInfo.ConvertTimeFromUtc(recordedUtc, _timeZone);
+        var detail = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"skan {scan:dd.MM HH:mm}, qeyddəki giriş {recorded:HH:mm}");
+        await WriteAuditAsync(employeeId, AuditEventType.CheckInRejected, $"OfflineOutOfOrder|{detail}", ip);
+        return Conflict(new { error = "OutOfOrder" });
     }
 
     /// <summary>
