@@ -16,8 +16,12 @@ import type { QueuedScan } from '../lib/offlineQueue'
 
 const world = vi.hoisted(() => ({
   queued: [] as unknown[],
-  enqueued: [] as unknown[],
+  enqueued: [] as Record<string, unknown>[],
   sounds: [] as string[],
+  /** What the server answers to each scan, in order. Once these run out the line is down: the request throws. */
+  answers: [] as { status: number; data: unknown }[],
+  /** The body of every scan sent. */
+  sent: [] as Record<string, unknown>[],
 }))
 
 const SUB = 'e1'
@@ -27,9 +31,12 @@ const BRANCH = { id: '11111111-1111-1111-1111-111111111111', name: 'Filial A', l
 vi.mock('../api/client', async (original) => ({
   ...(await original<typeof import('../api/client')>()),
   getToken: () => JWT,
-  apiRequest: vi.fn(async (path: string) => {
-    if (path === '/api/attendance/scan') throw new TypeError('Failed to fetch')
-    return { status: 202, data: {} }
+  apiRequest: vi.fn(async (path: string, options?: { body?: Record<string, unknown> }) => {
+    if (path !== '/api/attendance/scan') return { status: 202, data: {} }
+    world.sent.push(options?.body ?? {})
+    const answer = world.answers.shift()
+    if (!answer) throw new TypeError('Failed to fetch')
+    return answer
   }),
 }))
 vi.mock('../api/attendance', async (original) => ({
@@ -52,7 +59,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
   ...(await original<typeof import('../lib/offlineQueue')>()),
   scansFor: async () => world.queued,
   allScans: async () => world.queued,
-  enqueueScan: async (item: unknown) => { world.enqueued.push(item) },
+  enqueueScan: async (item: Record<string, unknown>) => { world.enqueued.push(item) },
   settleScan: async () => {},
 }))
 vi.mock('../lib/feedback', () => ({
@@ -80,7 +87,7 @@ const fix = { coords: { latitude: BRANCH.latitude, longitude: BRANCH.longitude, 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
-  Object.assign(world, { queued: [], enqueued: [], sounds: [] })
+  Object.assign(world, { queued: [], enqueued: [], sounds: [], answers: [], sent: [] })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
   localStorage.setItem('attendanceqr.pushGateDay', '2026-12-04')
@@ -136,5 +143,125 @@ describe('a scan the server could not be reached for', () => {
     expect(screen.getByText('Girişiniz hələ telefondadır')).toBeTruthy()
     // The same arrival: nothing new is put in the queue for it.
     expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('is kept under the id it was sent with — if the server did record it, the replay is the same scan', async () => {
+    // Whether the request never left or its answer was lost on the way back, the phone cannot tell. It keeps the scan
+    // under the clientScanId the server may already hold, so the replay is answered AlreadyRecorded, never recorded twice.
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.sent).toHaveLength(1)
+    expect(world.sent[0].clientScanId).toEqual(expect.any(String))
+    expect(world.enqueued).toEqual([expect.objectContaining({ clientScanId: world.sent[0].clientScanId })])
+  })
+})
+
+describe('the server already had this very scan (AlreadyRecorded)', () => {
+  // Its clientScanId is in the server's ledger: recorded on a send whose answer never came back. Such a scan was
+  // recorded, and is said as recorded — green, the success chime — never as an error: it used to read
+  // «QR kod qəbul edilmədi · HTTP 200».
+  it('says what was recorded and when, where the server says so', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckIn', recordedAtUtc: '2026-12-04T07:59:30Z' },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Giriş qeydə alınıb').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('✓')
+    expect(card.textContent).toContain('Saat 11:59')
+    expect(card.className).toMatch(/emerald/)
+    expect(screen.queryByText('QR kod qəbul edilmədi')).toBeNull()
+    expect(world.sounds).toEqual(['success'])
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('is still a recorded scan from a server that says nothing more', async () => {
+    world.answers = [{ status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Skanınız qeydə alınıb').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('✓')
+    expect(card.textContent).not.toContain('Saat')
+    expect(card.className).toMatch(/emerald/)
+    expect(screen.queryByText('QR kod qəbul edilmədi')).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
+})
+
+describe("the server's answers about the scan's own id", () => {
+  it('ScanBusy (503 — another scan of this person is still being written): kept on the phone under the same id', async () => {
+    world.answers = [{ status: 503, data: { error: 'ScanBusy' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.sent).toHaveLength(1)
+    expect(world.enqueued).toEqual([expect.objectContaining({ clientScanId: world.sent[0].clientScanId })])
+    const card = screen.getByText('Giriş telefonda saxlanıldı').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('⏳')
+    expect(card.className).not.toMatch(/emerald/)
+    expect(world.sounds).toEqual(['saved'])
+  })
+
+  it('ClientScanIdConflict (409 — the id belongs to another scan): refused, scan again — not kept, never green', async () => {
+    world.answers = [{ status: 409, data: { error: 'ClientScanIdConflict' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Skan qəbul edilmədi').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('Yenidən skan edin.')
+    expect(card.textContent).toContain('✕')
+    expect(card.className).toMatch(/rose/)
+    expect(card.textContent).not.toContain('Şəbəkə xətası')
+    // Nothing was recorded, and nothing is kept to be sent again: the way on is a new scan.
+    expect(world.enqueued).toHaveLength(0)
+    expect(world.sounds).toEqual(['error'])
+    expect(screen.getByRole('button', { name: 'Yenidən cəhd et' })).toBeTruthy()
+  })
+})
+
+describe('«Elastik qrafik»: the long-session question was answered, then the line dropped (audit P1-B)', () => {
+  const ASKED = { status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: '2026-12-03T18:00:00Z', hours: 14, sameDay: false } }
+
+  it.each([
+    ['close', 'Bəli, işi indi bitirirəm'],
+    ['new', 'Xeyr, çıxışı unutmuşam — indi gəlmişəm'],
+  ])('the answer «%s» is kept with the scan saved on the phone — the replay cannot be asked again', async (answer, button) => {
+    world.answers = [ASKED]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await steps(1000)
+
+    // Asked, answered, sent again with the answer — and that request found no line.
+    expect(world.sent).toHaveLength(2)
+    expect(world.sent[1]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
+    expect(world.enqueued).toHaveLength(1)
+    expect(world.enqueued[0]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
+  })
+
+  it('a scan nobody was asked about is saved without an answer', async () => {
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.enqueued).toHaveLength(1)
+    expect(world.enqueued[0]).not.toHaveProperty('longSession')
   })
 })

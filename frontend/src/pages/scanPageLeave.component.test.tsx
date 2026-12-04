@@ -31,6 +31,8 @@ const world = vi.hoisted(() => ({
   hold: null as Promise<void> | null,
   /** This many front-camera asks fail «busy» (NotReadableError) before one opens. */
   busy: 0,
+  /** Whether an opened front camera shows a picture at all. */
+  frames: true,
 }))
 
 const SUB = 'e1'
@@ -105,7 +107,7 @@ function close(view: ReturnType<typeof render>) {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
-  Object.assign(world, { frontDelay: 0, closed: false, asks: [], tracks: [], scans: [], hold: null, busy: 0 })
+  Object.assign(world, { frontDelay: 0, closed: false, asks: [], tracks: [], scans: [], hold: null, busy: 0, frames: true })
   dismissLeftScan()
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
@@ -142,7 +144,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => {})
   Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
     configurable: true,
-    get() { return (this as { srcObject?: unknown }).srcObject ? 640 : 0 },
+    get() { return world.frames && (this as { srcObject?: unknown }).srcObject ? 640 : 0 },
   })
   Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 480 })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({ drawImage: () => {} }) as unknown as CanvasRenderingContext2D)
@@ -204,6 +206,34 @@ describe('a front camera that never answers (audit 03.12.2026, P2-3)', () => {
     expect(timingReport()).toContain('şəkil yoxdur: timeout')
     // Not asked a second time: a camera that hangs on the first ask hangs on the next.
     expect(world.asks).toHaveLength(1)
+  })
+})
+
+describe('a front camera whose preview never starts playing (audit P2-g)', () => {
+  // video.play() answers once the stream shows a picture; a camera that opens and never sends a frame left it pending,
+  // and the check-in stood on the photo screen for good — nothing sent.
+  const playNeverAnswers = () =>
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => new Promise<void>(() => {}))
+
+  it('with a picture, a play() that never answers does not hold up the photo', async () => {
+    playNeverAnswers()
+    await tapCheckIn()
+    await steps(8000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(String(world.scans[0].photoBase64)).toMatch(/^data:image\/jpeg/)
+  })
+
+  it('with no picture, the check-in waits seconds, not for ever — it goes without a photo, and says why', async () => {
+    world.frames = false
+    playNeverAnswers()
+    await tapCheckIn()
+    await steps(15_000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.scans[0].photoBase64).toBeUndefined()
+    expect(timingReport()).toContain('şəkil yoxdur: noframe')
+    expect(world.tracks.every((t) => t.stopped)).toBe(true)
   })
 })
 

@@ -3,6 +3,7 @@ import { getMyAttendance, getMySummary, type AttendanceRecord } from '../api/att
 import { STATUS_MAP } from '../components/StatusBadge'
 import { EmployeeNav } from '../components/EmployeeNav'
 import { fmtDate, fmtDuration, fmtTime } from '../lib/format'
+import { companyDate, todayStr } from '../lib/att'
 
 const STATUS_TONE: Record<string, string> = {
   OnTime: 'bg-green-500/20 text-green-400',
@@ -24,8 +25,10 @@ export function HistoryPage() {
   async function load() {
     setLoading(true)
     setError(null)
-    const to = new Date().toISOString().slice(0, 10)
-    const from = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    // The company's days, which attendanceDate is in. UTC's «today» is still yesterday from 00:00 to 04:00 in Baku, and
+    // the summary then left out the day being worked (audit P1-C).
+    const to = todayStr()
+    const from = companyDate(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
 
     const [attRes, sumRes] = await Promise.all([getMyAttendance(), getMySummary(from, to)])
 

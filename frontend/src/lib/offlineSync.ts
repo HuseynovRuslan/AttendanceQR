@@ -68,6 +68,8 @@ function toBody(item: QueuedScan) {
     clientTimestampUtc: item.clientTimestampUtc,
     offline: true,
     ...(item.confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+    // The answer the employee gave online before the scan was queued — the replay cannot ask again.
+    ...(item.longSession ? { longSession: item.longSession } : {}),
     ...(item.accuracy !== undefined ? { accuracy: item.accuracy } : {}),
     ...(item.mockLocation !== undefined ? { mockLocation: item.mockLocation } : {}),
   }
@@ -100,6 +102,19 @@ async function serverAnswers(): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/**
+ * As what the server recorded a scan it took: its own action — or, for «AlreadyRecorded», the recordedAction a server
+ * may add. AlreadyRecorded is the scan whose answer was lost: the live send reached the server, the phone saw only a
+ * dropped line or a timeout and queued it under the same clientScanId, and the replay finds it in the ledger. It was
+ * recorded — archived as sent, never refused and never queued again; with no recordedAction it is simply «sent».
+ */
+function recordedAs(data: unknown): 'CheckIn' | 'CheckOut' | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const { action, recordedAction } = data as { action?: unknown; recordedAction?: unknown }
+  const as = action === 'AlreadyRecorded' ? recordedAction : action
+  return as === 'CheckIn' || as === 'CheckOut' ? as : undefined
 }
 
 /** The server's error code, when the body carries one. */
@@ -278,9 +293,7 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
       // leaves the queue for the archive, with the verdict. A refusal is NOT silent: the employee was
       // shown a card when they tapped; without this they are simply absent that day and nobody knows.
       if (status < 400) {
-        const action = data && typeof data === 'object' && 'action' in data
-          && (data.action === 'CheckIn' || data.action === 'CheckOut') ? data.action : undefined
-        await settleScan(item, { outcome: 'sent', action })
+        await settleScan(item, { outcome: 'sent', action: recordedAs(data) })
       } else if (ALREADY_RECORDED.has(code ?? '')) {
         await settleScan(item, { outcome: 'ignored', code })
       } else {

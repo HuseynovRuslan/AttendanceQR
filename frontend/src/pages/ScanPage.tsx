@@ -289,6 +289,19 @@ function timeoutFor(ms: number): Promise<typeof TIMED_OUT> {
   return delay(ms).then(() => TIMED_OUT)
 }
 
+/**
+ * How long the selfie preview's `play()` may take to answer. It answers once the stream shows a picture, so a front
+ * camera that opens and never sends a frame left it pending for good: the check-in stood on the photo screen and was
+ * never sent (audit P2-g). The frame wait right after says whether there is a picture; without one the check-in goes
+ * without a photo, as it does for any camera that fails.
+ */
+const PLAY_ANSWER_MS = 2_500
+
+/** The preview started, or given up on after PLAY_ANSWER_MS. Never rejects. */
+function playPreview(video: HTMLVideoElement): Promise<unknown> {
+  return Promise.race([video.play().catch(() => {}), delay(PLAY_ANSWER_MS)])
+}
+
 /** Why a check-in that wanted a photo went without one — for the scan's telemetry (P1-5, P1-9, P2-3). */
 type NoPhotoReason = 'left' | 'unsupported' | 'busy' | 'denied' | 'notfound' | 'noframe' | 'timeout' | 'error'
 
@@ -1356,7 +1369,7 @@ export function ScanPage() {
       if (!stream) stream = await openFront()
       if (!stream) return without('left')
       video.srcObject = stream
-      await orLeft(video.play().catch(() => {}))
+      await orLeft(playPreview(video))
       // Wait for a real frame (+ a short settle for exposure/focus) so it isn't black, with a timeout.
       if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       if (video.videoWidth === 0 && wasEarly) {
@@ -1367,7 +1380,7 @@ export function ScanPage() {
         stream = await openFront()
         if (!stream) return without('left')
         video.srcObject = stream
-        await orLeft(video.play().catch(() => {}))
+        await orLeft(playPreview(video))
         if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       }
       if (video.videoWidth === 0) return without('noframe')
@@ -1722,6 +1735,8 @@ export function ScanPage() {
           // item and reopen the misattribution this stamp closes.
           employeeId: decodeJwt(getToken() ?? '')?.sub ?? 'unknown',
           ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+          // «Elastik qrafik»: the answer already given travels with the scan — an offline replay cannot be asked.
+          ...(longSession ? { longSession } : {}),
           ...place,
         })
         // Kept on the phone is not yet recorded, and it must not look or sound like it: it used to get the green
@@ -1872,6 +1887,14 @@ export function ScanPage() {
             // Offered here too — more chances to get it switched on; it self-hides once it is.
             offerPush: true,
           })
+          return
+        }
+        // The server already holds this very scan — its clientScanId is in the ledger — so it was recorded and only an
+        // answer was lost on the way. A recorded scan, never an error: it fell through to «QR kod qəbul edilmədi · HTTP
+        // 200», and a person told that scans again.
+        if (status === 200 && data?.action === 'AlreadyRecorded') {
+          successFeedback()
+          show(alreadyRecordedCard(data))
           return
         }
         const card = errorResult(status, data, coords.accuracy)
@@ -2551,7 +2574,12 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
 // --- helpers ---------------------------------------------------------------
 
 interface ScanResponse {
-  action?: 'CheckIn' | 'CheckOut'
+  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. */
+  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded'
+  alreadyProcessed?: boolean
+  /** With AlreadyRecorded, from a server that says so: what the earlier send was recorded as, and when. Optional. */
+  recordedAction?: 'CheckIn' | 'CheckOut'
+  recordedAtUtc?: string
   recordId?: string
   status?: string
   // Backend flags: the check-in was late / the check-out early (vs the employee's own hours, else the
@@ -2732,6 +2760,22 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
   }
 }
 
+/**
+ * The server answered AlreadyRecorded: the scan was recorded on an earlier send whose answer never reached the phone.
+ * Green, as any recorded scan — never the amber of one kept on the phone, never an error. Said as what and when it was
+ * recorded where the server says so (recordedAction, recordedAtUtc); a server that does not yet says only that it was.
+ */
+function alreadyRecordedCard(data: ScanResponse): Card {
+  const what = data.recordedAction === 'CheckIn' ? 'Giriş' : data.recordedAction === 'CheckOut' ? 'Çıxış' : 'Skanınız'
+  return {
+    tone: 'green',
+    title: `${what} qeydə alınıb`,
+    detail: data.recordedAtUtc ? `Saat ${fmtTime(data.recordedAtUtc, '')}` : undefined,
+    note: 'Bu skan serverə artıq çatmışdı — təkrar skan etməyin.',
+    final: true,
+  }
+}
+
 // `final` marks the outcomes where scanning again cannot change anything — the day is already
 // recorded, or only an admin can unblock the employee. Everything else genuinely is worth retrying
 // (walk closer, re-aim at the poster), so those keep the retry button.
@@ -2771,6 +2815,10 @@ function errorResult(status: number, data: ScanResponse | null, accuracy?: numbe
     case 'TokenExpired':
     case 'TokenReused':
       return { tone: 'yellow', title: 'QR kod köhnəlib', detail: 'Yenidən skan edin.' }
+    case 'ClientScanIdConflict':
+      // The scan's id was already used — by another person, or for a different scan (another poster, another phone).
+      // Nothing was recorded for this tap; a new scan has a new id.
+      return { tone: 'red', title: 'Skan qəbul edilmədi', detail: 'Yenidən skan edin.' }
     case 'TooSoonAfterCheckOut':
       // «Elastik qrafik»: the «did it work?» tap right after leaving. Not «the day is over» — another session may
       // start in a few minutes.

@@ -98,3 +98,29 @@ describe('the home screen, when a queued arrival is sent', () => {
     expect(screen.queryByText('SKAN EKRANI')).toBeNull()
   })
 })
+
+describe('the home screen after midnight (audit P1-C)', () => {
+  it('counts an arrival kept on the phone at 00:20 as today\'s — and does not send the person back to the poster', async () => {
+    // 00:40 in Baku on the 4th; the arrival at 00:20 is still the 3rd in UTC, and the card compared UTC's date.
+    vi.setSystemTime(new Date('2026-12-03T20:40:00Z'))
+    const arrival = '2026-12-03T20:20:00.000Z'
+    world.queue = [{
+      clientScanId: 'n1', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+      clientTimestampUtc: arrival, queuedAtMs: Date.parse(arrival), employeeId: 'e1',
+    }]
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/scan" element={<div>SKAN EKRANI</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('📴 Göndərilməyi gözləyir')
+    expect(screen.getByText('Çıxış üçün skan et')).toBeTruthy()
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(screen.queryByText('Hələ giriş etməmisiniz')).toBeNull()
+    expect(screen.queryByText('SKAN EKRANI')).toBeNull()
+  })
+})

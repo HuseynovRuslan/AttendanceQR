@@ -110,12 +110,52 @@ describe('what it refuses to conclude', () => {
   it('ignores yesterday\'s leftovers', () => {
     // The queue holds scans for up to 18 hours, so an overnight shift's tap is still in there in the
     // morning. It is not today's check-in.
-    const stale = { clientTimestampUtc: '2026-08-30T22:10:00.000Z' }
+    // 22:10 yesterday evening in Baku. (This read 22:10Z, which is 02:10 TODAY in Baku — it passed only because the
+    // view compared UTC dates, the very bug of audit P1-C.)
+    const stale = { clientTimestampUtc: '2026-08-30T18:10:00.000Z' }
 
     expect(withPendingScans({ kind: 'none' }, [stale], TODAY)).toEqual({ kind: 'none' })
   })
 
   it('changes nothing when the queue is empty', () => {
     expect(withPendingScans({ kind: 'none' }, [], TODAY)).toEqual({ kind: 'none' })
+  })
+})
+
+describe("a tap's day is the company's, not UTC's (audit P1-C)", () => {
+  // Baku is UTC+4. From 00:00 to 04:00 a tap's UTC date is still the day before, and the view compared that date with
+  // the company's: a night worker's offline arrival dropped out of it, the card said «Hələ giriş etməmisiniz», and the
+  // second scan it invited is the one the server later reads as a check-out.
+  const DAY = '2026-12-04'
+  const tap = (iso: string) => ({ clientTimestampUtc: iso })
+
+  it.each([
+    ['00:30', '2026-12-03T20:30:00.000Z'],
+    ['03:59', '2026-12-03T23:59:00.000Z'],
+    ['04:00', '2026-12-04T00:00:00.000Z'],
+  ])("a tap at %s in Baku is that day's arrival", (_baku, iso) => {
+    expect(withPendingScans({ kind: 'none' }, [tap(iso)], DAY)).toEqual({ kind: 'in', checkIn: iso, pending: true })
+  })
+
+  it("a night shift begun at 23:30 belongs to that evening — after midnight the new day has no arrival of its own", () => {
+    const evening = '2026-12-03T19:30:00.000Z' // 23:30 on the 3rd in Baku
+
+    expect(withPendingScans({ kind: 'none' }, [tap(evening)], '2026-12-03'))
+      .toEqual({ kind: 'in', checkIn: evening, pending: true })
+    expect(withPendingScans({ kind: 'none' }, [tap(evening)], DAY)).toEqual({ kind: 'none' })
+  })
+
+  it('a night shift begun after midnight: in at 00:20, out at 08:30 — one day, finished on the phone', () => {
+    // UTC puts the arrival on the 3rd and the exit on the 4th: the view used to drop the arrival and read the exit as
+    // a fresh check-in at 08:30 — «Çıxış et» to somebody who had just left.
+    const arrival = '2026-12-03T20:20:00.000Z'
+    const exit = '2026-12-04T04:30:00.000Z'
+
+    expect(withPendingScans({ kind: 'none' }, [tap(arrival), tap(exit)], DAY))
+      .toEqual({ kind: 'done', checkIn: arrival, checkOut: exit, pending: true })
+  })
+
+  it('a time that cannot be read is no day\'s tap — and does not break the screen', () => {
+    expect(withPendingScans({ kind: 'none' }, [tap('not a time')], DAY)).toEqual({ kind: 'none' })
   })
 })

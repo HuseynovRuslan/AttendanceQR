@@ -6,6 +6,7 @@ import { IconBell, IconCheck, IconClock, IconLogout } from '../components/icons'
 import { getAnnouncements } from '../api/announcements'
 import { getInbox } from '../lib/push'
 import { fmtDate, fmtTime } from '../lib/format'
+import { companyDate } from '../lib/att'
 
 // No 'late': a check-in is a check-in. Every employee keeps their own hours, so a location-wide
 // shift cannot say who was late — telling someone they were is simply wrong.
@@ -66,7 +67,9 @@ export function NotificationsPage() {
           items.push({
             id: `a:${x.id}`,
             at: x.createdAtUtc,
-            date: x.createdAtUtc.slice(0, 10),
+            // The company's day, as a scan's attendanceDate is: the UTC date filed anything sent between 00:00 and
+            // 04:00 in Baku under the day before (audit P1-C).
+            date: companyDate(new Date(x.createdAtUtc)),
             type: 'announcement',
             title: x.title ?? 'Elan',
             body: x.message,
@@ -78,7 +81,7 @@ export function NotificationsPage() {
           items.push({
             id: `r:${x.id}`,
             at: x.createdAtUtc,
-            date: x.createdAtUtc.slice(0, 10),
+            date: companyDate(new Date(x.createdAtUtc)),
             // The inbox carries reminders AND the photo warning an admin sent by hand; they are not
             // the same kind of message and must not read the same.
             type: x.type === 'PhotoWarning' ? 'warning' : 'reminder',

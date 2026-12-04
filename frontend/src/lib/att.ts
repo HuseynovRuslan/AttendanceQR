@@ -139,7 +139,14 @@ export function withPendingScans(
   today: string = todayStr(),
 ): TodayState {
   const taps = pending
-    .filter((p) => p.clientTimestampUtc.slice(0, 10) === today)
+    // The tap's day as the COMPANY counts it — the day the server files an arrival under. Its UTC date is still the day
+    // before for every tap between 00:00 and 04:00 in Baku, so a night worker's offline arrival dropped out of this
+    // view and the card said «Hələ giriş etməmisiniz» to somebody who had just scanned (audit P1-C). A time that
+    // cannot be read belongs to no day.
+    .filter((p) => {
+      const at = Date.parse(p.clientTimestampUtc)
+      return Number.isFinite(at) && companyDate(new Date(at)) === today
+    })
     .sort((a, b) => (a.clientTimestampUtc < b.clientTimestampUtc ? -1 : 1))
   if (taps.length === 0) return state
 

@@ -21,7 +21,7 @@ import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
-import { initials } from '../../lib/att'
+import { companyDate, initials } from '../../lib/att'
 import { fmtDate, fmtDuration, fmtPhone, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { manualRecordTimes } from '../../lib/manualRecord'
 import { IconCamera, IconCheck, IconLaptop, IconPhone, IconX } from '../../components/icons'
@@ -147,7 +147,8 @@ export function EmployeeProfilePage() {
     setErr(null)
     const now = new Date()
     const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
-    const today = now.toISOString().slice(0, 10)
+    // The company's date: UTC's is still yesterday from 00:00 to 04:00 in Baku, which on the 1st put «to» before «from».
+    const today = companyDate(now)
 
     // A manager loads ONE person from their own endpoint. The admin roster is not merely bigger — it
     // is unscoped and carries monthlySalary, so it must never be the thing a manager's screen fetches
