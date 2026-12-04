@@ -18,7 +18,7 @@ function respond(status: number, body: unknown) {
   vi.stubGlobal('fetch', vi.fn(async () => ({ status, text: async () => JSON.stringify(body) })))
 }
 
-const SUPPORT = { tenantName: 'Bakı Abadlıq Xidməti', adminName: 'Vüqar Bəbirov' }
+const SUPPORT = { tenantName: 'Bakı Abadlıq Xidməti', adminName: 'Rauf Sadıqov' }
 
 function impersonating(info: object = SUPPORT, from: string | null = '/tenants') {
   localStorage.setItem('attendanceqr.jwt', 'impersonation-token')

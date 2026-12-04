@@ -21,9 +21,9 @@ namespace AttendanceQR.Application.Tests;
 /// row in the middle — the ordinary way to add a new hire — renumbers every line below it, and the
 /// import then walked down the file writing each person's name and kit onto the line above theirs,
 /// all the way to the bottom. Worse, `EmployeeId` was kept wherever the new name matched nobody, so a
-/// row could end up reading "Yeni İşçi", carrying Yeni İşçi's laptops, and still linked to
-/// Məmmədov's staff account — one person's equipment showing on another person's profile, with
-/// nothing anywhere saying so.
+/// row could end up reading "Yeni İşçi", carrying Yeni İşçi's laptops, and still linked to the
+/// staff account of whoever had been on that line before — one person's equipment showing on
+/// another person's profile, with nothing anywhere saying so.
 ///
 /// The other was quieter and total: the staff link was an exact string comparison between two
 /// conventions that never agree — «Məmmədov Elçin Rəşid oğlu» in the register, «Elçin Məmmədov» in
@@ -113,19 +113,19 @@ public class EquipmentImportIdentityTests
     public async Task Inserting_a_line_mid_file_does_not_overwrite_the_person_who_was_there()
     {
         // A partial upload — one office's sheet, or the top of the file — with a new hire added at
-        // line 2. Under the old rule the row holding Bəşirov WAS row 2, so it was overwritten with
-        // Yeni's name and Yeni's kit, and Bəşirov disappeared from the register entirely. Nothing
+        // line 2. Under the old rule the row holding Səfərov WAS row 2, so it was overwritten with
+        // Yeni's name and Yeni's kit, and Səfərov disappeared from the register entirely. Nothing
         // reported it: the import counted an "update".
         using var h = new Harness();
-        h.AddRow(1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor");
-        h.AddRow(2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk");
-        h.AddRow(3, "Cəfərov Ceyhun Nadir oğlu", "1 ədəd printer");
+        h.AddRow(1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor");
+        h.AddRow(2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk");
+        h.AddRow(3, "Mehdiyev Toğrul Samir oğlu", "1 ədəd printer");
 
         await h.Import(
-            (1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor"),
+            (1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor"),
             (2, "Yeni İşçi Yeni oğlu", "1 ədəd skaner"));
 
-        Assert.Equal("1 ədəd noutbuk", h.Row("Bəşirov Bəhruz Elmar oğlu").Equipment);
+        Assert.Equal("1 ədəd noutbuk", h.Row("Səfərov Kənan Fikrət oğlu").Equipment);
         Assert.Equal("1 ədəd skaner", h.Row("Yeni İşçi Yeni oğlu").Equipment);
         Assert.Equal(4, h.Db.EquipmentRecords.Count());
     }
@@ -139,20 +139,20 @@ public class EquipmentImportIdentityTests
         // onto the row that used to belong to the person above them. Nothing in the data shows it.
         // What shows it is the row id, and what it costs is the staff link the next test is about.
         using var h = new Harness();
-        h.AddRow(1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor");
-        h.AddRow(2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk");
-        h.AddRow(3, "Cəfərov Ceyhun Nadir oğlu", "1 ədəd printer");
-        var wasBashirov = h.Row("Bəşirov Bəhruz Elmar oğlu").Id;
-        var wasJafarov = h.Row("Cəfərov Ceyhun Nadir oğlu").Id;
+        h.AddRow(1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor");
+        h.AddRow(2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk");
+        h.AddRow(3, "Mehdiyev Toğrul Samir oğlu", "1 ədəd printer");
+        var wasRow2 = h.Row("Səfərov Kənan Fikrət oğlu").Id;
+        var wasRow3 = h.Row("Mehdiyev Toğrul Samir oğlu").Id;
 
         await h.Import(
-            (1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor"),
+            (1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor"),
             (2, "Yeni İşçi Yeni oğlu", "1 ədəd skaner"),
-            (3, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk"),
-            (4, "Cəfərov Ceyhun Nadir oğlu", "1 ədəd printer"));
+            (3, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk"),
+            (4, "Mehdiyev Toğrul Samir oğlu", "1 ədəd printer"));
 
-        Assert.Equal(wasBashirov, h.Row("Bəşirov Bəhruz Elmar oğlu").Id);
-        Assert.Equal(wasJafarov, h.Row("Cəfərov Ceyhun Nadir oğlu").Id);
+        Assert.Equal(wasRow2, h.Row("Səfərov Kənan Fikrət oğlu").Id);
+        Assert.Equal(wasRow3, h.Row("Mehdiyev Toğrul Samir oğlu").Id);
         Assert.Equal(4, h.Db.EquipmentRecords.Count());
     }
 
@@ -160,19 +160,19 @@ public class EquipmentImportIdentityTests
     public async Task A_renumbered_line_keeps_its_staff_link_and_does_not_lend_it_out()
     {
         // The part that reached a person's profile. The new name matches nobody in the staff list, so
-        // the old code's `employeeId ?? record.EmployeeId` left Bəşirov's account attached to a row
+        // the old code's `employeeId ?? record.EmployeeId` left Səfərov's account attached to a row
         // that now described somebody else entirely.
         using var h = new Harness();
-        var bashirov = h.AddEmployee("Bəhruz Bəşirov");
-        h.AddRow(1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor");
-        h.AddRow(2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk", bashirov);
+        var account = h.AddEmployee("Kənan Səfərov");
+        h.AddRow(1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor");
+        h.AddRow(2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk", account);
 
         await h.Import(
-            (1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor"),
+            (1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor"),
             (2, "Yeni İşçi Yeni oğlu", "1 ədəd skaner"),
-            (3, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk"));
+            (3, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk"));
 
-        Assert.Equal(bashirov, h.Row("Bəşirov Bəhruz Elmar oğlu").EmployeeId);
+        Assert.Equal(account, h.Row("Səfərov Kənan Fikrət oğlu").EmployeeId);
         Assert.Null(h.Row("Yeni İşçi Yeni oğlu").EmployeeId);
     }
 
@@ -182,8 +182,8 @@ public class EquipmentImportIdentityTests
         // The promise the whole import rests on. Matching by name has to keep it, or the register
         // doubles every time somebody uploads.
         using var h = new Harness();
-        await h.Import((1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor"), (2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk"));
-        await h.Import((1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor"), (2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk"));
+        await h.Import((1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor"), (2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk"));
+        await h.Import((1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor"), (2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk"));
 
         Assert.Equal(2, h.Db.EquipmentRecords.Count());
     }
@@ -194,11 +194,11 @@ public class EquipmentImportIdentityTests
         // It stops being the identity but stays the order things are shown in, so it has to track
         // the file rather than being frozen at whatever it was first imported as.
         using var h = new Harness();
-        h.AddRow(2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk");
+        h.AddRow(2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk");
 
-        await h.Import((7, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk"));
+        await h.Import((7, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk"));
 
-        Assert.Equal(7, h.Row("Bəşirov Bəhruz Elmar oğlu").RowNo);
+        Assert.Equal(7, h.Row("Səfərov Kənan Fikrət oğlu").RowNo);
     }
 
     [Fact]
@@ -223,13 +223,13 @@ public class EquipmentImportIdentityTests
         // Deliberate, and unchanged: a partial file — one office's sheet — must not be able to wipe
         // the rest of the register.
         using var h = new Harness();
-        h.AddRow(1, "Əliyev Anar Vaqif oğlu", "1 ədəd monitor");
-        h.AddRow(2, "Bəşirov Bəhruz Elmar oğlu", "1 ədəd noutbuk");
+        h.AddRow(1, "Nəbiyev Orxan Kamil oğlu", "1 ədəd monitor");
+        h.AddRow(2, "Səfərov Kənan Fikrət oğlu", "1 ədəd noutbuk");
 
-        await h.Import((1, "Əliyev Anar Vaqif oğlu", "2 ədəd monitor"));
+        await h.Import((1, "Nəbiyev Orxan Kamil oğlu", "2 ədəd monitor"));
 
         Assert.Equal(2, h.Db.EquipmentRecords.Count());
-        Assert.Equal("1 ədəd noutbuk", h.Row("Bəşirov Bəhruz Elmar oğlu").Equipment);
+        Assert.Equal("1 ədəd noutbuk", h.Row("Səfərov Kənan Fikrət oğlu").Equipment);
     }
 
     // --- the staff link ----------------------------------------------------------------------

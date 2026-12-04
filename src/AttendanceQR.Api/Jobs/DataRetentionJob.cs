@@ -17,9 +17,14 @@ namespace AttendanceQR.Api.Jobs;
 /// </summary>
 public sealed class DataRetentionJob : BackgroundService
 {
-    // ProcessedScans exist only to deduplicate replayed offline scans, and the offline trust window
-    // is 18 hours — a week is 9x that; nothing older can ever be replayed.
-    private const int ProcessedScanDays = 7;
+    // ProcessedScans exist only to deduplicate replayed offline scans. Kept one day past the offline trust window
+    // (AttendanceController.OfflineTrustWindowHours, thirty days since 18.09.2026 — it was eighteen hours when this was a
+    // week). With seven days a phone that replayed a scan on day ten, lost the answer and sent it again, met no ledger
+    // row and could write the same tap twice (audit 03.12.2026, P2-8).
+    private const int ProcessedScanDays = 31;
+
+    // How scans went on real phones (ScanTelemetry, audit P1-5): the owner's 90 days (04.12.2026), then gone.
+    private const int ScanTelemetryDays = 90;
 
     // Reminders/nudges an employee has long since seen (the bell shows a handful of recent ones).
     private const int EmployeeNotificationDays = 90;
@@ -106,6 +111,9 @@ public sealed class DataRetentionJob : BackgroundService
                     .Where(e => (e.Status == Domain.Notifications.NotificationEventStatus.Done && e.CreatedAtUtc < now.AddDays(-NotificationEventDoneDays))
                                 || (e.Status == Domain.Notifications.NotificationEventStatus.Failed && e.CreatedAtUtc < now.AddDays(-NotificationEventFailedDays)))
                     .ExecuteDeleteAsync(ct);
+                var telemetry = await db.ScanTelemetry
+                    .Where(t => t.ReceivedAtUtc < now.AddDays(-ScanTelemetryDays))
+                    .ExecuteDeleteAsync(ct);
 
                 // Backstop for the durable photo queue: the worker's retry budget (~5h) removes rows
                 // itself, so anything a day old is unreachable garbage (e.g. rows orphaned by a bug).
@@ -118,11 +126,11 @@ public sealed class DataRetentionJob : BackgroundService
                         "DataRetentionJob: tenant {Tenant} dropped {Count} pending photo uploads older than 24h — these selfies are LOST",
                         tenantId, stalePhotos);
 
-                if (scans + notifications + audits + deliveries + lines + events > 0)
+                if (scans + notifications + audits + deliveries + lines + events + telemetry > 0)
                     _logger.LogInformation(
                         "DataRetentionJob: tenant {Tenant} pruned {Scans} processed scans, {Notifications} notifications, {Audits} audit rows, "
-                        + "{Lines} center lines, {Deliveries} push deliveries, {Events} outbox events",
-                        tenantId, scans, notifications, audits, lines, deliveries, events);
+                        + "{Lines} center lines, {Deliveries} push deliveries, {Events} outbox events, {Telemetry} telemetry rows",
+                        tenantId, scans, notifications, audits, lines, deliveries, events, telemetry);
             }
             catch (Exception ex)
             {

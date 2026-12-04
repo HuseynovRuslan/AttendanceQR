@@ -11,7 +11,7 @@ namespace AttendanceQR.Application.Tests;
 /// Reported from the field, and it cost whole days of pay: with no signal, people who were not sure
 /// their morning tap had worked tapped again. Replayed later, the second tap became a CHECK-OUT — the
 /// day that began at 07:38 closed at 07:44 — and the real exit that evening was refused as «artıq
-/// tamamlamısınız». Fərəcov Elşən's 07:31 retry sat on his phone all day, was sent at 17:54 when he
+/// tamamlamısınız». One worker's 07:31 retry sat on his phone all day, was sent at 17:54 when he
 /// opened the app to leave, closed his day at 07:31, and then refused the very scan that sent it.
 ///
 /// The rule: within two hours of arriving, a check-out needs the employee's «bəli, çıxıram».
@@ -19,7 +19,7 @@ namespace AttendanceQR.Application.Tests;
 public class EarlyCheckOutScanTests
 {
     /// <summary>
-    /// The incident's own minute: 16.09, 17:54 in Baku — when Fərəcov Elşən opened the app to leave.
+    /// The incident's own minute: 16.09, 17:54 in Baku — when that worker opened the app to leave.
     ///
     /// Pinned, because these tests read the wall clock through the endpoint and two of them only held
     /// after 09:00 UTC. The offline branch of <see cref="AttendanceController.Scan"/> opens the day on
@@ -81,7 +81,7 @@ public class EarlyCheckOutScanTests
     [Fact]
     public async Task A_morning_retry_replayed_in_the_evening_leaves_the_day_open_for_the_real_exit()
     {
-        // Fərəcov Elşən, 16.09: in 07:08, a nervous retry at 07:31 with no signal, sent at 17:54.
+        // The real case, 16.09: in 07:08, a nervous retry at 07:31 with no signal, sent at 17:54.
         using var h = await ArrivedAsync(9 * 60);
         var checkIn = (await h.Db.AttendanceRecords.SingleAsync()).CheckInAtUtc!.Value;
 

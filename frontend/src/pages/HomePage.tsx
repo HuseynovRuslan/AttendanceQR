@@ -149,7 +149,24 @@ export function HomePage() {
   const [queued, setQueued] = useState<QueuedScan[]>([])
   useEffect(() => {
     let alive = true
-    const refresh = () => { void scansFor(employeeId).then((q) => { if (alive) setQueued(q) }) }
+    // What the screen was last built from, to tell when a scan has LEFT the queue.
+    let shown: QueuedScan[] | null = null
+    let latestRead = 0
+    const refresh = () => {
+      const read = ++latestRead
+      void scansFor(employeeId).then(async (q) => {
+        if (!alive || read !== latestRead) return
+        // A scan left the queue — the drain sent it, or the server settled it otherwise. The day is read again, and
+        // only then is the queue shown without it (audit 03.12.2026, P1-2). The day used to stay as it was: the
+        // pending arrival dropped out of the card and the card said «Hələ giriş etməmisiniz», on the first open of a
+        // session the very state that sends a person straight back to the poster.
+        const left = shown !== null && shown.some((s) => !q.some((x) => x.clientScanId === s.clientScanId))
+        if (left) await reloadFieldVisits()
+        if (!alive || read !== latestRead) return
+        shown = q
+        setQueued(q)
+      })
+    }
     refresh()
     window.addEventListener(QUEUE_CHANGED, refresh)
     // The drain runs on reconnect, and the queue emptying has to reach this screen too.
@@ -159,6 +176,7 @@ export function HomePage() {
       window.removeEventListener(QUEUE_CHANGED, refresh)
       window.removeEventListener('online', refresh)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employeeId])
 
   // Offline with nothing remembered: unknown, and the queue is not read into it either — a queued tap

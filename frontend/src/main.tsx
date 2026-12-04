@@ -8,6 +8,8 @@ import { initDevice } from './lib/device'
 import { registerServiceWorker } from './lib/registerSW'
 import { initNativePush } from './lib/push'
 import { applyLiteMode } from './lib/lite'
+import { startClientErrorReports } from './lib/clientErrors'
+import { ErrorBoundary } from './components/ErrorBoundary'
 // Side-effect import: registers the beforeinstallprompt listener BEFORE React renders. The event
 // fires early and is never replayed, so a listener added later would miss it entirely.
 import './lib/installPrompt'
@@ -29,14 +31,20 @@ registerServiceWorker()
 // Native app only: wire FCM push listeners and refresh the device token on open. No-op in a browser.
 initNativePush()
 
+// What nobody caught, sent to the server — anonymous, a few per load (lib/clientErrors, audit P1-5).
+startClientErrorReports()
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <BrowserRouter>
-      <BrandingProvider>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </BrandingProvider>
-    </BrowserRouter>
+    {/* A screen that throws while it draws gets a way out instead of a white page (components/ErrorBoundary). */}
+    <ErrorBoundary>
+      <BrowserRouter>
+        <BrandingProvider>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </BrandingProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   </React.StrictMode>,
 )

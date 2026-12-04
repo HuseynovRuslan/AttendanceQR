@@ -115,7 +115,7 @@ public class AttendanceCalculatorTests
         Assert.Equal(0, c.OvertimeMinutes);
     }
 
-    // --- timezone (the bug that asked Ənvər why he left early at 19:00) --------------------------
+    // --- timezone (the bug that asked a worker why he left early at 19:00) ---------------------
 
     [Fact]
     public void CheckIn_before_shift_start_is_OnTime_in_local_time()

@@ -68,6 +68,7 @@ public class AppDbContext : DbContext
     public DbSet<AbsenceMark> AbsenceMarks => Set<AbsenceMark>();
     public DbSet<AttendanceSelfCorrection> AttendanceSelfCorrections => Set<AttendanceSelfCorrection>();
     public DbSet<ProcessedScan> ProcessedScans => Set<ProcessedScan>();
+    public DbSet<ScanTelemetry> ScanTelemetry => Set<ScanTelemetry>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementRecipient> AnnouncementRecipients => Set<AnnouncementRecipient>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
@@ -324,6 +325,25 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<NotificationDelivery>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<NotificationPreference>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<NotificationBranchPreference>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+
+        // How scans go on real phones, sent by the phones (audit 03.12.2026, P1-5). Anonymous: no employee column at
+        // all. Read across companies only by the operator console; deleted after 90 days by date.
+        modelBuilder.Entity<ScanTelemetry>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        modelBuilder.Entity<ScanTelemetry>().HasIndex(t => t.ReceivedAtUtc);
+        modelBuilder.Entity<ScanTelemetry>().HasIndex(t => new { t.TenantId, t.ReceivedAtUtc });
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Kind).HasMaxLength(16);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Build).HasMaxLength(32);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Platform).HasMaxLength(16);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Model).HasMaxLength(64);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.OsVersion).HasMaxLength(16);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Network).HasMaxLength(64);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Outcome).HasMaxLength(48);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Steps).HasMaxLength(1000);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Flags).HasMaxLength(200);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.NoPhotoReason).HasMaxLength(16);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Message).HasMaxLength(300);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Stack).HasMaxLength(2000);
+        modelBuilder.Entity<ScanTelemetry>().Property(t => t.Path).HasMaxLength(100);
     }
 
     // FieldLimits.Enforce: a value longer (or larger) than its column is refused here, as a FieldLimitException,

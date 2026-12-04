@@ -15,7 +15,7 @@ import { IconCalendar, IconCheck, IconX } from '../../components/icons'
  * «Növbə əvəzləmələri» — the days this person worked somebody else's shift.
  *
  * A shift belongs to a PERSON, which is right on the ninety-nine days they work their own hours and
- * wrong on the hundredth. Nəcəfov Vüqar is on «FM 2-ci növbə 13:00–23:00»; on Saturday 5 September he
+ * wrong on the hundredth. One worker is on «FM 2-ci növbə 13:00–23:00»; on Saturday 5 September he
  * covered the night guard, arrived 21:33 and left 06:51. The system judged that night against his own
  * DAY shift, so the rule that closes a night with a morning scan never ran: his Saturday stayed open
  * at zero hours and the 06:51 exit opened a fresh check-in on his rest day. One night, nine hours and

@@ -1694,7 +1694,10 @@ public sealed class ReportQueryService : IReportQueryService
                     d.Shift.HasSecondWindow ? d.Shift.SecondEnd!.Value.ToString("HH:mm") : null,
                     selfCorrected.Contains(d.Employee.Id),
                     d.Shift.IsFlexible,
-                    d.Computed.WorkedMinutes);
+                    d.Computed.WorkedMinutes,
+                    // How sure the phone was of its place, and whether the app caught a mock-location app (P1-3, P1-6).
+                    d.Record?.CheckInAccuracyMeters, d.Record?.CheckOutAccuracyMeters,
+                    d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation);
             })
             .OrderBy(r => r.EmployeeName)
             .ToList();

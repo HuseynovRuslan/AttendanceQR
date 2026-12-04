@@ -143,9 +143,9 @@ public class FieldVisitSummaryTests
     [Fact]
     public async Task A_mixed_day_counts_the_field_hours_the_office_scan_used_to_hide()
     {
-        // Pərviz's day: a site in the morning with no poster, a drive, then the base. The office scan
-        // used to win outright and the field hours vanished from the tabel — the day read as 3 hours
-        // for a worker who had been out since nine.
+        // A field worker's day: a site in the morning with no poster, a drive, then the base. The
+        // office scan used to win outright and the field hours vanished from the tabel — the day read
+        // as 3 hours for a worker who had been out since nine.
         using var h = new Harness();
         h.AddVisit(h.At(9), h.At(11), FieldVisitStatus.Completed);
         h.AddOfficeRecord(h.At(12), h.At(17));

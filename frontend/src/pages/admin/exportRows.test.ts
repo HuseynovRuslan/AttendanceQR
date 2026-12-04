@@ -7,7 +7,7 @@ import { boardExitOf, cellTime, exitOf, exportRow, hasOpenSession, sessionsText,
 // context has to be written into the cell or the leadership never sees it.
 
 const row = (over: Partial<ExportableRow>): ExportableRow => ({
-  employeeName: 'Xaliqov İsa',
+  employeeName: 'Nəzərov Tahir',
   locationName: 'Qala Anbar',
   status: 'OnTime',
   ...over,

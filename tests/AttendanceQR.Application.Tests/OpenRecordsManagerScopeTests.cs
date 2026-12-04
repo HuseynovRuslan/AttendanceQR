@@ -293,7 +293,7 @@ public class OpenRecordsManagerScopeTests
     [Fact]
     public async Task Each_listed_day_says_whether_this_manager_may_close_it()
     {
-        // Alıyev Nihat, 2026-09-14: «çıxışı redaktə edə bilmirəm». His list showed his own forgotten day and
+        // One manager, 2026-09-14: «çıxışı redaktə edə bilmirəm». His list showed his own forgotten day and
         // a fellow manager's three; each took a time and answered «Bağlanmadı» with no reason. The server
         // was refusing them correctly all along — the list just never said which rows those were.
         using var f = new Fixture();
@@ -302,7 +302,7 @@ public class OpenRecordsManagerScopeTests
 
         Assert.True(closable[f.OpenMineId]);
         Assert.False(closable[f.OpenAdminId]);
-        // A fellow manager's day IS closable since 2026-09-18 — exactly what Nihat was asking for.
+        // A fellow manager's day IS closable since 2026-09-18 — exactly what that manager was asking for.
         Assert.True(closable[f.OpenPeerId]);
         Assert.False(closable[f.OpenSelfId]);
 

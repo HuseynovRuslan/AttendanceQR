@@ -44,6 +44,31 @@ export interface QueuedScan {
    * EarlyCheckOutRules on the server. Absent on everything queued before the question existed.
    */
   confirmEarlyCheckOut?: boolean
+  /**
+   * How many times the server failed on this scan (answered 500 — an exception of ours, not a refusal), and when it
+   * first did. Absent until the first such answer. See isPoisoned.
+   */
+  serverErrors?: number
+  firstServerErrorAtMs?: number
+  /** The phone's ± metres for the position, and whether the Android app saw a mock-location app (P1-3, P1-6). */
+  accuracy?: number
+  mockLocation?: boolean
+}
+
+/** A queued scan the server keeps failing on is set aside only after this many failures… */
+export const SERVER_ERROR_TRIES = 3
+/** …spread over at least this long — a bug fixed by the next deploy should still let it through. */
+export const SERVER_ERROR_PATIENCE_MS = 60 * 60 * 1000
+
+/**
+ * Has the server failed on this scan often enough, for long enough, that it should stop holding the person's later
+ * scans? Audit 03.12.2026, P1-1: one scan the server could not take held the whole queue — every profile's on a crew
+ * phone — until it expired thirty days later. A pure rule on purpose, so it can be tested without a browser.
+ */
+export function isPoisoned(item: QueuedScan, nowMs: number): boolean {
+  return (item.serverErrors ?? 0) >= SERVER_ERROR_TRIES
+    && item.firstServerErrorAtMs !== undefined
+    && nowMs - item.firstServerErrorAtMs >= SERVER_ERROR_PATIENCE_MS
 }
 
 /**
@@ -154,6 +179,35 @@ export async function removeScan(clientScanId: string): Promise<void> {
   })
   db.close()
   notifyChanged()
+}
+
+/**
+ * Count one server failure against a queued scan and return the scan as it now stands — null when it is no longer
+ * queued. Written back in place: it stays queued and first in line. Read and written in one transaction, so a scan
+ * another pass has just settled is not put back. No QUEUE_CHANGED: nothing anybody shows has changed.
+ */
+export async function noteServerError(item: QueuedScan, nowMs: number): Promise<QueuedScan | null> {
+  const db = await openDb()
+  const noted = await new Promise<QueuedScan | null>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite')
+    const store = tx.objectStore(STORE)
+    let result: QueuedScan | null = null
+    const req = store.get(item.clientScanId)
+    req.onsuccess = () => {
+      const current = req.result as QueuedScan | undefined
+      if (!current) return
+      result = {
+        ...current,
+        serverErrors: (current.serverErrors ?? 0) + 1,
+        firstServerErrorAtMs: current.firstServerErrorAtMs ?? nowMs,
+      }
+      store.put(result)
+    }
+    tx.oncomplete = () => resolve(result)
+    tx.onerror = () => reject(tx.error)
+  })
+  db.close()
+  return noted
 }
 
 /** How a scan left the queue. */

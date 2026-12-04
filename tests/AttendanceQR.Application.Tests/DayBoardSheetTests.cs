@@ -248,7 +248,7 @@ public class DayBoardSheetTests
         var bytes = DayBoardSheet.Build(
             "Davamiyyət",
             [
-                new DayBoardSheet.Row("Çingiz Hümbətov", "Ofis Meneceri", "Green Garden", "Tamamlayıb",
+                new DayBoardSheet.Row("Kamal Orucov", "Ofis Meneceri", "Green Garden", "Tamamlayıb",
                     "08:02", "18:01", "", "present", "Bakı Abadlıq Xidməti / Nərimanov Ofis"),
                 new DayBoardSheet.Row("Öz adamı", "Bağban", "Green Garden", "Tamamlayıb",
                     "08:00", "18:00", "", "present"),
@@ -262,7 +262,7 @@ public class DayBoardSheetTests
         var paper = Enumerable.Range(1, 10).First(c => header.Cell(c).GetString() == "Sənəd üzrə");
         var status = Enumerable.Range(1, 10).First(c => header.Cell(c).GetString() == "Status");
 
-        var borrowed = ws.RowsUsed().First(r => r.Cell(1).GetString() == "Çingiz Hümbətov");
+        var borrowed = ws.RowsUsed().First(r => r.Cell(1).GetString() == "Kamal Orucov");
         var own = ws.RowsUsed().First(r => r.Cell(1).GetString() == "Öz adamı");
 
         Assert.Equal("Bakı Abadlıq Xidməti / Nərimanov Ofis", borrowed.Cell(paper).GetString());

@@ -7,7 +7,7 @@ namespace AttendanceQR.Api;
 /// The daily attendance board as a workbook management can actually read.
 ///
 /// This file is sent to the leadership every morning, and it used to be one flat list of every
-/// employee in the company from A to Z — Aygün from the laundry between two gardeners from a park
+/// employee in the company from A to Z — a laundry worker between two gardeners from a park
 /// eleven kilometres away. Nobody can answer "how is Qala Anbar doing today" from that without
 /// sorting it by hand first, so the reader's first act on receiving the report was to rebuild it.
 ///

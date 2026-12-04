@@ -76,6 +76,25 @@ export async function androidFacts(): Promise<AndroidFacts> {
   }
 }
 
+/**
+ * The phone's model and OS version for the anonymous scan and error reports, as far as anything will say: Chrome's
+ * client hints, else the user agent — which in the app's WebView still names the model, and in Chrome says «K» for
+ * every phone (dropped, as no answer).
+ */
+export async function phoneFacts(): Promise<{ model?: string; osVersion?: string }> {
+  const told = await androidFacts()
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const android = /Android (\d+)(?:[.\d]*)?(?:; ([^;)]+))?/.exec(ua)
+  const ios = /(?:iPhone|iPad)[^)]*OS (\d+)/.exec(ua)
+  const uaModel = android?.[2]?.replace(/\s*Build\/.*$/, '').trim()
+  const model = told.model ?? (uaModel && uaModel !== 'K' ? uaModel : undefined)
+  const version = told.version ?? (android ? Number(android[1]) : ios ? Number(ios[1]) : null)
+  return {
+    ...(model ? { model: model.slice(0, 64) } : {}),
+    ...(version ? { osVersion: `${ios ? 'iOS' : 'Android'} ${version}` } : {}),
+  }
+}
+
 /** Mark the document once, before the first paint, so nothing is ever drawn the expensive way first. */
 export function applyLiteMode(): void {
   try {

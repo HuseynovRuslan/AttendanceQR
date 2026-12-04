@@ -7,7 +7,7 @@ namespace AttendanceQR.Api.Controllers;
 /// <summary>
 /// The roster BY PAPER — everyone one employer's documents claim, wherever they actually work.
 ///
-/// A tenant panel can never answer this. Çingiz Hümbətov works at Green Garden and is on Bakı Abadlıq
+/// A tenant panel can never answer this. One worker at Green Garden is on Bakı Abadlıq
 /// Xidməti's books; his row lives in Green Garden's data, so Bakı Abadlıq's own panel cannot see him
 /// and never will — one company's panel reading another's rows is the wall this product is built on.
 /// Inside a panel a «sənəd üzrə» switch could therefore only ever SUBTRACT rows, never add them,

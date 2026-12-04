@@ -4,7 +4,7 @@ import { formatWorked, initials, shiftHours, shiftTitle, workedMinutes } from '.
 describe('initials', () => {
   it('takes the first letter of the first two words', () => {
     expect(initials('Nərgiz Məmmədova')).toBe('NM')
-    expect(initials('Haciyev Zahid Rahim')).toBe('HZ')
+    expect(initials('Hasanov Zaur Ramiz')).toBe('HZ')
   })
 
   it('uppercases the AZERBAIJANI way', () => {

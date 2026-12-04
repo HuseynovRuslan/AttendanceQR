@@ -14,9 +14,11 @@
  * The marks themselves are always taken (a dozen clock readings a scan cost nothing); only the button,
  * the report and the kept history depend on the switch.
  */
-import { API_BASE_URL } from '../api/client'
+import { API_BASE_URL, apiRequest } from '../api/client'
 import { readCameraLog } from './cameraLog'
-import { androidFacts, type AndroidFacts } from './lite'
+import { platform } from './geo'
+import { isNativeApp } from './host'
+import { androidFacts, phoneFacts, type AndroidFacts } from './lite'
 
 const FLAG = 'attendanceqr.timing'
 const RING = 'attendanceqr.scanTimings'
@@ -178,7 +180,7 @@ export function timingReport(): string {
     `Kamera hazır: ${ms(toCamera)}${notes.earlyCamera ? ' (yoxlamalarla birlikdə açıldı)' : ''}`,
     `Poster tutulana qədər (insan): ${ms(between('camera', 'decoded'))}`,
     `Oxundu → selfi görüntüsü: ${ms(between('decoded', 'preview'))}${notes.intro ? ' (izah ekranı ilə)' : ''}`,
-    `Selfi çəkildi: ${ms(between('preview', 'photo'))}`,
+    `Selfi çəkildi: ${ms(between('preview', 'photo'))}${notes.noPhoto ? ` (şəkil yoxdur: ${notes.noPhoto})` : ''}`,
     `Şəkil → göndərmə: ${ms(between('photo', 'send'))}${notes.faceCheck ? ' (üz yoxlaması ilə)' : ''}`,
     `Server cavabı: ${ms(between('send', 'answer'))}`,
     `Oxundu → nəticə: ${ms(afterRead)}`,
@@ -186,6 +188,73 @@ export function timingReport(): string {
     `Kamera jurnalı: ${cameraStory()}`,
   ]
   return lines.join('\n')
+}
+
+/** One scan as numbers — what the server keeps of it (TelemetryController). Nothing in it says who. */
+export interface ScanTelemetryBody {
+  build: string
+  platform: string
+  model?: string
+  osVersion?: string
+  memoryGb?: number
+  network?: string
+  outcome?: string
+  totalMs?: number
+  serverMs?: number
+  steps: Record<string, number>
+  flags?: string
+  noPhotoReason?: string
+}
+
+/** Notes that are simply «this happened» — sent as one comma list. */
+const FLAG_NOTES = ['earlyCamera', 'intro', 'faceCheck', 'unrefined', 'todayFallback', 'deviceLate', 'queued']
+
+/** This scan as numbers, read NOW: the next scan screen resets the marks, and the send below is not instant. */
+export function timingSummary(): ScanTelemetryBody {
+  const steps: Record<string, number> = {}
+  const put = (name: string, value: number | null) => { if (value !== null && value >= 0) steps[name] = value }
+  put('today', between('open', 'today'))
+  put('device', between('open', 'device'))
+  put('position', between('open', 'position'))
+  put('camera', between('open', 'camera'))
+  put('poster', between('camera', 'decoded'))
+  put('preview', between('decoded', 'preview'))
+  put('photo', between('preview', 'photo'))
+  put('send', between(marks.photo !== undefined ? 'photo' : 'decoded', 'send'))
+  put('answer', between('send', 'answer'))
+  put('card', between('decoded', 'card'))
+  const flags = FLAG_NOTES.filter((f) => notes[f] === true)
+  try {
+    if (document.documentElement.classList.contains('lite')) flags.push('lite')
+  } catch { /* no document: no flag */ }
+  const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory
+  return {
+    build: typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev',
+    platform: isNativeApp() ? 'android-app' : platform(),
+    ...(typeof memory === 'number' ? { memoryGb: memory } : {}),
+    ...(line() ? { network: line()! } : {}),
+    ...(notes.result !== undefined ? { outcome: String(notes.result) } : {}),
+    ...(steps.card !== undefined ? { totalMs: steps.card } : {}),
+    ...(typeof notes.serverMs === 'number' ? { serverMs: notes.serverMs } : {}),
+    steps,
+    ...(flags.length > 0 ? { flags: flags.join(',') } : {}),
+    ...(typeof notes.noPhoto === 'string' ? { noPhotoReason: notes.noPhoto } : {}),
+  }
+}
+
+/**
+ * Send this scan's numbers to the server — audit 03.12.2026, P1-5 («Production-da ölçmə yoxdur»); the owner's answer
+ * (04.12.2026): «Bəli, adsız». The build, the kind of phone, the line, each step's milliseconds and how it ended; not
+ * who — no name, no id, no position, no photo. Once per scan, after its card is up; never retried and never in the
+ * way: whatever goes wrong here, the scan was recorded long before.
+ */
+export async function timingSend(): Promise<void> {
+  const body = timingSummary()
+  try {
+    await apiRequest('/api/telemetry/scan', { method: 'POST', body: { ...body, ...(await phoneFacts()) }, timeoutMs: 10_000 })
+  } catch {
+    /* no line: this scan simply goes unmeasured */
+  }
 }
 
 /** Keep this scan's report, for a phone that is only looked at later. */

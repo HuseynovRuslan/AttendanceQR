@@ -36,7 +36,7 @@ public sealed class ReminderJob : BackgroundService
     // It used to fire 45 minutes past the shift end, which accused precisely the people who work
     // longest: over 14 days, half of all check-outs land within a minute of the nominal end but a
     // tenth are still more than an hour and a half later. On 22 July it went to 27 people and 21 of
-    // them had simply not finished yet — Tərlan's shift ended at 18:00, the message went at 18:45,
+    // them had simply not finished yet — one worker's shift ended at 18:00, the message went at 18:45,
     // he scanned out at 19:46. By the next morning anyone merely working late has long since scanned
     // out, so what remains is a genuine open day, and saying so is both true and actionable.
     //

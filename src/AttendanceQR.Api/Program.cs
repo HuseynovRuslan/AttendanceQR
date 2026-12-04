@@ -438,6 +438,9 @@ bool IsAllowedOrigin(string origin)
 builder.Services.AddCors(options =>
     options.AddPolicy(SpaCorsPolicy, policy =>
         policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()
+            // A cross-origin page reads only the response headers it is told it may. The phone reads this one to tell
+            // the server's time from the line's (see ServerTiming).
+            .WithExposedHeaders(ServerTiming.Header)
             // Before every signed-in call the browser asks whether it may (OPTIONS) — one more round trip. Told
             // nothing, it forgets the answer after five seconds and asks again, which a weak line feels on every
             // call. Chrome keeps it for two hours at most, Safari for ten minutes.
@@ -697,6 +700,13 @@ if (!string.IsNullOrWhiteSpace(minioStartup.Endpoint))
 
 // No UseHttpsRedirection: TLS is terminated by the reverse proxy (Coolify) in production and the
 // container listens on plain HTTP :8080; locally the API is served over HTTP too.
+
+// How long each request took here, for the phone to tell the server's time from the line's — see ServerTiming.
+app.UseServerTiming();
+
+// An unhandled exception answers 500 { error: "ServerError" } that the browser is allowed to read — see ServerErrors.
+// Without it the phone saw a 500 as «no network» and queued a scan the server would never take.
+app.UseJsonServerErrors();
 
 app.UseCors(SpaCorsPolicy);
 

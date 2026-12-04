@@ -16,7 +16,10 @@ import { listProfiles } from './profiles'
 import { reportFailure } from './scanFailures'
 import { addReject } from './offlineRejects'
 import { isPermanentQueuedReject } from './scanReject'
-import { allScans, settleScan, scansFor, isTooOldToReplay, QUEUE_CHANGED, type QueuedScan } from './offlineQueue'
+import {
+  allScans, settleScan, scansFor, isTooOldToReplay, isServerUnavailable, noteServerError, isPoisoned, QUEUE_CHANGED,
+  type QueuedScan,
+} from './offlineQueue'
 import { flushFailures } from './scanFailures'
 
 /**
@@ -65,6 +68,8 @@ function toBody(item: QueuedScan) {
     clientTimestampUtc: item.clientTimestampUtc,
     offline: true,
     ...(item.confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+    ...(item.accuracy !== undefined ? { accuracy: item.accuracy } : {}),
+    ...(item.mockLocation !== undefined ? { mockLocation: item.mockLocation } : {}),
   }
 }
 
@@ -83,6 +88,19 @@ const ALREADY_RECORDED = new Set([
   // «Elastik qrafik»: a retry right after a check-out. The check-out stands; nothing was lost.
   'TooSoonAfterCheckOut',
 ])
+
+/**
+ * Is the server well as a whole? Asked only after it failed on one queued scan, to tell «this scan» from «everything»:
+ * /health runs a query, so a database that is down answers 503 here and the scan is not counted against itself.
+ */
+async function serverAnswers(): Promise<boolean> {
+  try {
+    const { status } = await apiRequest('/health', { auth: false, timeoutMs: 5_000 })
+    return status === 200
+  } catch {
+    return false
+  }
+}
 
 /** The server's error code, when the body carries one. */
 function errorCode(data: unknown): string | undefined {
@@ -212,7 +230,28 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
 
       // The server is unwell — a deploy window, an overloaded gateway. Stop the whole pass; nothing
       // is dropped and the heartbeat tries again shortly.
-      if (status >= 500) return false
+      if (isServerUnavailable(status)) return false
+
+      // The server FAILED on this scan: an exception of ours, which it now answers readably (ServerErrors) instead of
+      // looking like no network. This used to stop the whole pass like an outage, and a scan the server can never take
+      // then held the queue — every profile's on a crew phone — for the thirty days until it expired (audit
+      // 03.12.2026, P1-1). Now:
+      //   • the whole pass stops only if the server is unwell as a whole — its /health touches the database, and a
+      //     scan is never counted against itself for an outage;
+      //   • otherwise only THIS person's queue waits behind it — their taps still reach the server in the order they
+      //     were made — and the others on the phone go on;
+      //   • it is retried as usual, and set aside once it has failed SERVER_ERROR_TRIES times over at least an hour:
+      //     archived with its selfie, reported, the employee told — so the day can be entered by hand.
+      if (status >= 500) {
+        if (!(await serverAnswers())) return false
+        const noted = await noteServerError(item, Date.now())
+        if (!noted) continue
+        if (!isPoisoned(noted, Date.now())) return true
+        await settleScan(noted, { outcome: 'rejected', code: 'ServerError' })
+        reportFailure('OfflineServerError', undefined, item.clientTimestampUtc, reportAs)
+        addReject({ kind: 'OfflineRejected', code: 'ServerError', scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
+        continue
+      }
 
       const code = errorCode(data)
 

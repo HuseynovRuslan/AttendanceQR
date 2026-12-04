@@ -3,7 +3,7 @@
  *
  * An installed PWA keeps whatever it launched with, and an employee who works with no signal can stay
  * on that copy for days. The build's own files are named by content hash, so once a deploy lands, the
- * chunks the old page asks for are gone: the QR scanner would not load for Sərdar Hüseynov on 23.09 —
+ * chunks the old page asks for are gone: the QR scanner would not load for one worker on 23.09 —
  * three failures in ten minutes and a check-out typed in by hand.
  */
 

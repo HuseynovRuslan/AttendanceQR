@@ -6,8 +6,8 @@ namespace AttendanceQR.Application.Tests;
 /// <summary>
 /// The rule that decides whether somebody's shift looks wrong.
 ///
-/// The real case is the first test: Yaiçnikov charges machines at Heydər Əliyev Mərkəzi from eight in
-/// the evening, and was carried on a nine-to-six day shift. Eleven hours apart, every single night,
+/// The real case is the first test: a night worker charges machines at Heydər Əliyev Mərkəzi from eight
+/// in the evening, and was carried on a nine-to-six day shift. Eleven hours apart, every single night,
 /// and nothing anywhere said so until a day of his work had already been scored as zero.
 /// </summary>
 public class ShiftFitTests
@@ -79,7 +79,7 @@ public class ShiftFitTests
     }
 
     // ── The second fingerprint ────────────────────────────────────────────────────────────────
-    // Xaliqov İsa, Qala Anbar, September 2026. A 20:00–08:00 guard on the branch's 09:00–18:00,
+    // Qala Anbar, September 2026. A 20:00–08:00 guard on the branch's 09:00–18:00,
     // because no shift was ever assigned to him. His morning exit opens a new day and his evening
     // arrival closes it, so every day is stored as one impossible shift — and his ARRIVALS
     // (04:46, 05:21, 06:32) sit within four hours of 09:00, so the arrival rule never saw him.

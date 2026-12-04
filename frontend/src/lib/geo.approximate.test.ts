@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { looksApproximate, POOR_ACCURACY_METERS } from './geo'
 
 /**
- * Əhməyeva Tünzalə, Dədə Qorqud Parkı, 25.09: eight refusals, every one «±2000 m». That is not a weak
+ * A worker at Dədə Qorqud Parkı, 25.09: eight refusals, every one «±2000 m». That is not a weak
  * signal — it is Android's approximate-location permission, which answers 2000 m from anywhere. The
  * app used to tell her to go outside and wait.
  */

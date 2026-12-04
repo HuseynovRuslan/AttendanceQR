@@ -5,7 +5,7 @@ import type { AttendanceRecord } from '../api/attendance'
 /**
  * The real case, from a customer on 2026-09-01.
  *
- * Yaiçnikov charges the machines at Heydər Əliyev Mərkəzi from 20:00 to 06:00. He scanned in at
+ * A night worker charges the machines at Heydər Əliyev Mərkəzi from 20:00 to 06:00. He scanned in at
  * 19:37 on 31 August and at 05:53 the next morning the app told him he had not checked in yet — so
  * he did not scan, and the night he had just worked stayed open, which is scored as zero hours.
  *

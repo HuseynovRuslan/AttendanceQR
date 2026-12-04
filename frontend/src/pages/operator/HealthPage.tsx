@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getHealth, type HealthResponse, type HealthRow, type HealthStatus } from '../../api/admin'
 import { fmtDate } from '../../lib/format'
 import { ConsoleToolbar, EmptyState, TableSkeleton, TenantAvatar, matches, useTableSort } from './console'
+import { ScanSpeedPanel } from './ScanSpeedPanel'
 
 const STATUS: Record<HealthStatus, { label: string; bg: string; fg: string }> = {
   healthy: { label: 'Sağlam', bg: 'var(--leaf-bg)', fg: 'var(--leaf-d)' },
@@ -162,6 +163,9 @@ export function HealthPage() {
         Status son skana görə: son 2 gündə → Sağlam, 3–14 gün → Susqun, daha çox / heç vaxt → Ölü/Yeni.
         Diqqət tələb edənlər yuxarıda.
       </div>
+
+      {/* How scans go on the phones themselves — the numbers nobody had (audit 03.12.2026, P1-5). */}
+      <ScanSpeedPanel />
     </div>
   )
 }

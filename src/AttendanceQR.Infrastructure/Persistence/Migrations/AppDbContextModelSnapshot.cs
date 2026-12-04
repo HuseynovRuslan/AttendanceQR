@@ -283,6 +283,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly>("AttendanceDate")
                         .HasColumnType("date");
 
+                    b.Property<int?>("CheckInAccuracyMeters")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("CheckInAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -292,6 +295,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<double?>("CheckInLongitude")
                         .HasColumnType("double precision");
 
+                    b.Property<bool?>("CheckInMockLocation")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("CheckInPhotoKey")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -299,8 +305,14 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("CheckInPhotoTakenAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("CheckOutAccuracyMeters")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("CheckOutAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("CheckOutMockLocation")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("CheckoutReminderSentAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -2368,6 +2380,89 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_RoleAssignments_Scope", "(\"Scope\" = 0 AND \"StructureId\" IS NULL AND \"LocationId\" IS NULL) OR (\"Scope\" = 1 AND \"StructureId\" IS NOT NULL AND \"LocationId\" IS NULL) OR (\"Scope\" = 2 AND \"LocationId\" IS NOT NULL AND \"StructureId\" IS NULL)");
                         });
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.ScanTelemetry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Build")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Flags")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<double?>("MemoryGb")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Network")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("NoPhotoReason")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("OsVersion")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)");
+
+                    b.Property<string>("Path")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Platform")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ServerMs")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Stack")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Steps")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("TotalMs")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReceivedAtUtc");
+
+                    b.HasIndex("TenantId", "ReceivedAtUtc");
+
+                    b.ToTable("ScanTelemetry");
                 });
 
             modelBuilder.Entity("AttendanceQR.Domain.Entities.Schedule", b =>

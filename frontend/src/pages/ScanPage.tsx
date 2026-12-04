@@ -16,6 +16,7 @@ import { reportFailure, flushFailures } from '../lib/scanFailures'
 import { successFeedback, errorFeedback, savedFeedback, primeFeedbackOnGesture } from '../lib/feedback'
 import { sendOwnQueueFirst } from '../lib/offlineSync'
 import { handOverLeftScan, noteLeftScanSending } from '../lib/leftScan'
+import { mockLocationNow } from '../lib/mockLocation'
 import { getDeviceFingerprint } from '../lib/device'
 import { deviceRefusalCopy } from '../lib/deviceRefusal'
 import { shouldShowPushGate } from '../lib/push'
@@ -39,7 +40,7 @@ import {
 } from '../lib/geo'
 import { isNativeApp } from '../lib/host'
 import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
-import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave } from '../lib/scanTiming'
+import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave, timingSend } from '../lib/scanTiming'
 import { ScanTimingPanel } from '../components/ScanTimingPanel'
 import { PreciseLocationHelp } from '../components/PreciseLocationHelp'
 import { GpsHelp } from '../components/GpsHelp'
@@ -117,7 +118,7 @@ const READER_ID = 'reader'
 // error, exactly like a getUserMedia failure would.
 //
 // A FAILED load is not cached. It used to be: the rejected promise stayed in this variable, so every
-// retry re-read the same rejection without touching the network — Sərdar Hüseynov, 23.09, three
+// retry re-read the same rejection without touching the network — one worker, 23.09, three
 // «Skan proqramı yüklənmədi» in ten minutes and a check-out his admin had to type in by hand.
 const loadScanner = memoizeModule(() => import('html5-qrcode'))
 
@@ -228,19 +229,55 @@ function acceptOwnBranch(device: Promise<DeviceAnswer>): Promise<AcceptFix | nul
 }
 
 /**
- * The front camera, asked for once more when the phone says it is busy. With the intro card skipped
- * there is no pause between letting the QR camera go and opening this one, and an old phone may still
- * be closing the first; without this the check-in would go through with no photo at all.
+ * Resolves once the browser has painted what is on screen now: a frame, then a task after it. Bounded, because a page
+ * in the background is given no frames at all.
  */
-async function openFrontCamera(): Promise<MediaStream> {
-  try {
-    return await navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
-  } catch (err) {
-    const name = (err as { name?: string } | null)?.name
-    if (name !== 'NotReadableError' && name !== 'AbortError' && name !== 'TrackStartError') throw err
-    await delay(600)
-    return navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+function afterPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 100)
+    requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); resolve() }, 0))
+  })
+}
+
+/** «The camera is busy» — still held by the QR reader, or by the phone closing it. Worth asking again. */
+function cameraBusy(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name
+  return name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError'
+}
+
+/**
+ * The pauses before each new ask while the front camera is busy: 2.4 s more in all, and only on a phone that said
+ * «busy» — everywhere else the first ask answers and this costs nothing.
+ */
+const FRONT_CAMERA_RETRY_MS = [400, 800, 1200]
+
+/**
+ * The front camera, asked for again while the phone says it is busy. With the intro card skipped there is no pause
+ * between letting the QR camera go and opening this one, and an old phone may still be closing the first. One retry
+ * after 600 ms was all it had (audit 03.12.2026, P1-9): a phone slower than that sent its check-in with no photo, and
+ * nobody was told. Stops asking the moment it is no longer wanted — the screen was closed.
+ */
+async function openFrontCamera(stillWanted: () => boolean): Promise<MediaStream> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(FRONT_CAMERA)
+    } catch (err) {
+      if (!cameraBusy(err) || attempt >= FRONT_CAMERA_RETRY_MS.length) throw err
+      await delay(FRONT_CAMERA_RETRY_MS[attempt]!)
+      if (!stillWanted()) throw err
+    }
   }
+}
+
+/** Why a check-in that wanted a photo went without one — for the scan's telemetry (P1-5, P1-9). */
+type NoPhotoReason = 'left' | 'unsupported' | 'busy' | 'denied' | 'notfound' | 'noframe' | 'error'
+
+function noPhotoReasonOf(err: unknown): NoPhotoReason {
+  if (cameraBusy(err)) return 'busy'
+  const name = (err as { name?: string } | null)?.name
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied'
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'notfound'
+  return 'error'
 }
 
 /**
@@ -288,6 +325,8 @@ export function ScanPage() {
   // The check-in photo of the scan under way: wanted and not yet taken, taken, or failed while the screen was open.
   // Only 'wanted' at the end means it was the closing of the screen that cost the photo.
   const photoRef = useRef<'wanted' | 'taken' | 'failed' | null>(null)
+  // Why the last selfie attempt came back empty (null when it did not) — see captureSelfie.
+  const noPhotoRef = useRef<NoPhotoReason | null>(null)
   // Which runChecks is the current one. An older run that was overtaken must not take the checklist
   // down from under the newer one.
   const checksRunRef = useRef(0)
@@ -487,9 +526,13 @@ export function ScanPage() {
       log: logCamera,
     })
     cameraRef.current = camera
-    // The camera too, where it is as good as certain a poster is about to be scanned.
+    // The camera too, where it is as good as certain a poster is about to be scanned — once this screen has been
+    // painted. Started in the same moment as the mount, its first look at the reader (clientWidth) made the browser
+    // lay out the whole new screen before it could show it: on a slow phone the tap on Home's button took 184 ms to
+    // be answered instead of 112 (audit 03.12.2026, P1-8). The camera now starts a frame later, behind a screen that
+    // is already up.
     earlyCameraWantedRef.current = true
-    earlyCameraRef.current = openCameraEarly()
+    earlyCameraRef.current = afterPaint().then(() => openCameraEarly())
     return () => {
       mountedRef.current = false
       // Every wait of a scan under way ends now (orLeft); the scan itself goes on, and the home screen says so.
@@ -1212,10 +1255,16 @@ export function ScanPage() {
   async function captureSelfie(warm: Promise<MediaStream | null> | null = null): Promise<string | null> {
     const video = selfieVideoRef.current
     let stream: MediaStream | null = null
+    noPhotoRef.current = 'left'
+    /** No photo, and why — the scan's telemetry says how often old phones lose their selfie, and to what. */
+    const without = (why: NoPhotoReason): null => {
+      noPhotoRef.current = mountedRef.current ? why : 'left'
+      return null
+    }
     /** The front camera — never for a closed screen, and let go if the screen closes while it opens. */
     const openFront = async (): Promise<MediaStream | null> => {
       if (!mountedRef.current) return null
-      const opening = openFrontCamera()
+      const opening = openFrontCamera(() => mountedRef.current)
       const got = await orLeft(opening)
       if (got !== LEFT) return got
       void opening.then(releaseStream, () => {})
@@ -1225,10 +1274,10 @@ export function ScanPage() {
       // From here this function owns the early camera: every way out below releases it. Closed while it is still
       // opening, it is let go when it arrives (openSelfieCamera, and the cleanup that owns selfieWarmRef).
       const early = warm ? await orLeft(warm) : null
-      if (early === LEFT) return null
+      if (early === LEFT) return without('left')
       stream = early
       if (warm && selfieWarmRef.current === warm) selfieWarmRef.current = null
-      if (!video || !navigator.mediaDevices?.getUserMedia) return null
+      if (!video || !navigator.mediaDevices?.getUserMedia) return without('unsupported')
 
       // The phone may have taken it back meanwhile (the app went to the background on the intro).
       if (stream && !stream.getVideoTracks().some((t) => t.readyState === 'live')) {
@@ -1240,23 +1289,23 @@ export function ScanPage() {
       // Bounded — a page in the background gets no animation frames at all.
       if (wasEarly) await Promise.race([new Promise((r) => requestAnimationFrame(() => r(null))), delay(120)])
       if (!stream) stream = await openFront()
-      if (!stream) return null
+      if (!stream) return without('left')
       video.srcObject = stream
       await orLeft(video.play().catch(() => {}))
       // Wait for a real frame (+ a short settle for exposure/focus) so it isn't black, with a timeout.
-      if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return null
+      if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       if (video.videoWidth === 0 && wasEarly) {
         // The early camera gave no picture. Ask once more, the ordinary way, before giving up on it.
         releaseStream(stream)
         stream = null
         video.srcObject = null
         stream = await openFront()
-        if (!stream) return null
+        if (!stream) return without('left')
         video.srcObject = stream
         await orLeft(video.play().catch(() => {}))
-        if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return null
+        if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       }
-      if (video.videoWidth === 0) return null
+      if (video.videoWidth === 0) return without('noframe')
 
       setPhotoLive(true)
       timingMark('preview')
@@ -1275,13 +1324,16 @@ export function ScanPage() {
         captureNowRef.current = finish
       }))
       // Closed while the preview was up: nothing is taken. The only frame ever kept is one the person was looking at.
-      if (held === LEFT || !mountedRef.current) return null
+      if (held === LEFT || !mountedRef.current) return without('left')
       const photo = await frameToJpeg(video)
       timingMark('photo')
+      if (!photo) return without('noframe')
+      noPhotoRef.current = null
       return photo
-    } catch {
-      // No front camera / permission denied — skip the photo, check-in proceeds without it.
-      return null
+    } catch (err) {
+      // No front camera / permission denied / still busy after every retry — skip the photo, check-in proceeds
+      // without it.
+      return without(noPhotoReasonOf(err))
     } finally {
       releaseStream(stream)
       if (video) video.srcObject = null
@@ -1503,6 +1555,9 @@ export function ScanPage() {
     }
     let photoBase64 = willPhotograph ? await captureSelfie(warm) : null
     if (willPhotograph) photoRef.current = photoBase64 ? 'taken' : mountedRef.current ? 'failed' : 'wanted'
+    // A check-in that went without its photo says why, in the scan's telemetry: whether old phones lose their selfie
+    // to a busy camera was a guess (audit 03.12.2026, P1-9).
+    if (willPhotograph && !photoBase64) timingNote('noPhoto', noPhotoRef.current ?? 'error')
 
     // Ask on the spot, while they are still standing there with the phone in their hand. Finding out
     // a week later in an audit changes nobody's habit — they don't remember the day, and by then the
@@ -1534,11 +1589,17 @@ export function ScanPage() {
     setPhase('processing')
     await submitScan(token, photoBase64)
     flowRef.current = false
-    // Closed meanwhile: the card went to the home screen (show), and there is no screen left to keep up to date.
-    if (!mountedRef.current) return
+    // Closed meanwhile: the card went to the home screen (show), and there is no screen left to keep up to date. The
+    // scan is still measured — with no «card» step, since none was shown here.
+    if (!mountedRef.current) {
+      void timingSend()
+      return
+    }
     setPhase('done')
     timingMark('card')
     timingSave()
+    // How this scan went, for the numbers nobody had (audit 03.12.2026, P1-5) — anonymous, after the card is up.
+    void timingSend()
     // Keep the result on screen: mark done so reloading today's status doesn't restart the camera.
     scanDoneRef.current = true
     void loadTodayStatus()
@@ -1562,6 +1623,13 @@ export function ScanPage() {
       return
     }
     const coords = position.coords
+    // How sure the phone is of that position, and — in the Android app — whether a mock-location app supplied it.
+    // Both go with the scan, online or queued, and are written on the record for the admin to see (audit 03.12.2026,
+    // P1-3 and P1-6). Neither decides anything here, and the mock check is one local read, bounded.
+    const place = {
+      accuracy: Number.isFinite(coords.accuracy) ? Math.round(coords.accuracy) : undefined,
+      mockLocation: (await mockLocationNow()) ?? undefined,
+    }
 
     // One id per tap, sent even on the first (online) try: if the response is lost and the scan is
     // later re-sent from the offline queue, the server de-duplicates on this id instead of recording
@@ -1592,6 +1660,9 @@ export function ScanPage() {
     // down, request timed out, or the server itself answering 502/503/504 (a deploy window used to
     // reject these taps outright — the one way a real clock-in could still be lost).
     async function saveLocally(reason: 'network' | 'server') {
+      // For the scan's telemetry: kept on the phone, and why. A server that answered left its HTTP status as the result.
+      timingNote('queued', true)
+      if (reason === 'network') timingNote('result', 'no-network')
       // Soon after a check-in the phone knows about, this tap is a CHECK-OUT. Online the server asks;
       // offline nobody would have — and «did it work?» retries queued here were replayed later as
       // check-outs at 07:44 that closed the day. Ask now, before anything is saved.
@@ -1639,6 +1710,7 @@ export function ScanPage() {
           // item and reopen the misattribution this stamp closes.
           employeeId: decodeJwt(getToken() ?? '')?.sub ?? 'unknown',
           ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
+          ...place,
         })
         // Kept on the phone is not yet recorded, and it must not look or sound like it: it used to get the green
         // tick, the chime and the buzz of a scan the server had accepted (audit 03.12.2026, P0-3 — «server tərəfindən
@@ -1682,7 +1754,7 @@ export function ScanPage() {
       // the answer is yes. Same id, same photo, same position — it is the same scan.
       for (;;) {
         timingMark('send')
-        const { status, data } = await apiRequest<ScanResponse>('/api/attendance/scan', {
+        const { status, data, serverMs } = await apiRequest<ScanResponse>('/api/attendance/scan', {
           method: 'POST',
           // A wedged connection must become a queued scan, not an endless spinner: past this deadline
           // the fetch throws and the catch below saves the tap. The server records in ~40ms — anything
@@ -1699,10 +1771,13 @@ export function ScanPage() {
             clientScanId,
             ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
             ...(longSession ? { longSession } : {}),
+            ...place,
           },
         })
         timingMark('answer')
         timingNote('result', data?.action ?? data?.error ?? `HTTP ${status}`)
+        // The server's own part of that wait (its Server-Timing) — the rest was the line.
+        if (serverMs !== undefined) timingNote('serverMs', Math.round(serverMs))
 
         // The server did not JUDGE the scan — it was simply not there to answer (deploy window,
         // crashed backend behind the proxy). Same treatment as no network at all.
@@ -1788,6 +1863,9 @@ export function ScanPage() {
           return
         }
         const card = errorResult(status, data, coords.accuracy)
+        // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
+        // the phone is the only one that can put this on the admin's Problems screen.
+        if (status >= 500) reportFailure('ServerError')
         // A hard rejection (wrong device, inactive account) buzzes so it's felt; soft/yellow states
         // (QR expired, "too soon") stay silent — they aren't failures worth a jolt.
         if (card.tone === 'red') errorFeedback()
@@ -2729,6 +2807,18 @@ function errorResult(status: number, data: ScanResponse | null, accuracy?: numbe
     case 'LocationInactive':
       return { tone: 'red', title: 'Məkan tapılmadı', detail: 'Admin ilə əlaqə saxlayın.', final: true }
     default:
+      // The server failed on it — a bug of ours, not the poster. It used to fall through to «QR kod qəbul edilmədi»,
+      // which sent people to look for a newer poster. Not kept on the phone either: the same request would fail the
+      // same way (see isServerUnavailable). Reported, so the admin sees who could not get in.
+      if (err === 'ServerError' || status >= 500) {
+        return {
+          tone: 'red',
+          title: 'Serverdə xəta — skan qeydə alınmadı',
+          detail: 'Bu, sizin və ya posterin xətası deyil.',
+          note: 'Bir az sonra yenidən skan edin. Yenə alınmasa, rəhbərinizə deyin.',
+          retryLabel: 'Yenidən cəhd et',
+        }
+      }
       // QR signature/format failures and anything else — show the reason the backend returned.
       return { tone: 'yellow', title: 'QR kod qəbul edilmədi', detail: err ?? `HTTP ${status}` }
   }
