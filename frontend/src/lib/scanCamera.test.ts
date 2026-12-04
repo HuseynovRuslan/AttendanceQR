@@ -49,6 +49,8 @@ class FakeScanner implements QrScanner {
   decode: (text: string) => void = () => {}
   /** The scan box this scanner was started with — as html5-qrcode left it. */
   qrbox: { width: number; height: number } | null = null
+  /** Whether it was told not to decode each frame a second time, mirrored (P2-4). */
+  disableFlip: boolean | undefined = undefined
   /** For a 'later' step: the browser answers now. */
   answerNow: () => void = () => {}
   refuseNow: (err: Error) => void = () => {}
@@ -63,11 +65,12 @@ class FakeScanner implements QrScanner {
 
   start(
     _camera: MediaTrackConstraints,
-    config: { qrbox: { width: number; height: number } },
+    config: { qrbox: { width: number; height: number }; disableFlip?: boolean },
     onDecoded: (text: string) => void,
   ): Promise<unknown> {
     this.decode = onDecoded
     this.qrbox = config.qrbox
+    this.disableFlip = config.disableFlip
     const step = (world.plan.length > 1 ? world.plan.shift() : world.plan[0]) ?? {}
     const attach = () => {
       const video = document.createElement('video')
@@ -387,6 +390,14 @@ describe('a camera that is running but not on screen', () => {
     void next.start()
     await tick()
     expect(world.scanners[2].qrbox).toEqual({ width: 250, height: 250 })
+  })
+
+  it('reads each frame once — not a second time mirrored (audit 03.12.2026, P2-4)', async () => {
+    const t = make()
+    void t.start()
+    await tick(50)
+
+    expect(world.scanners[0].disableFlip).toBe(true)
   })
 
   it('waits for the page itself when it is asked to start behind a locked screen', async () => {

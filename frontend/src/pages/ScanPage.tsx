@@ -143,6 +143,12 @@ async function loadQrScanner(): Promise<{ Html5Qrcode: QrScannerCtor }> {
 const EARLY_CHECKS_MAX_AGE_MS = 20_000
 /** Home asked the server about today this recently: its answer is used instead of asking again. */
 const FRESH_TODAY_MS = 10_000
+/**
+ * Older than that, the server is asked — but with today's answer on the phone, the opening screen waits for it no
+ * longer than this (P2-5). On a good line the server answers well inside it; on a weak one it used to cost up to 8 s
+ * of an unready screen, to be told what the phone already knew.
+ */
+const TODAY_PATIENCE_MS = 1_500
 /** A refreshed position this new is not asked for a second time. */
 const REFRESH_REUSE_MS = 10_000
 const FRONT_CAMERA: MediaStreamConstraints = { video: { facingMode: 'user' }, audio: false }
@@ -269,12 +275,27 @@ async function openFrontCamera(stillWanted: () => boolean): Promise<MediaStream>
   }
 }
 
-/** Why a check-in that wanted a photo went without one — for the scan's telemetry (P1-5, P1-9). */
-type NoPhotoReason = 'left' | 'unsupported' | 'busy' | 'denied' | 'notfound' | 'noframe' | 'error'
+/**
+ * How long the front camera may take to answer at all. Some phones never do: getUserMedia neither opens nor fails,
+ * and the check-in sat on «Kamera hazırlanır…» for good — nothing sent, nothing reported (audit 03.12.2026, P2-3).
+ * Past this the check-in goes without its photo, as it does for any camera that fails, and says why.
+ */
+const FRONT_CAMERA_TIMEOUT_MS = 8_000
+/** What a wait answers with when the camera ran out of FRONT_CAMERA_TIMEOUT_MS. */
+const TIMED_OUT: unique symbol = Symbol('timed-out')
+
+/** Resolves with TIMED_OUT after `ms` — the other half of a race against a camera that may never answer. */
+function timeoutFor(ms: number): Promise<typeof TIMED_OUT> {
+  return delay(ms).then(() => TIMED_OUT)
+}
+
+/** Why a check-in that wanted a photo went without one — for the scan's telemetry (P1-5, P1-9, P2-3). */
+type NoPhotoReason = 'left' | 'unsupported' | 'busy' | 'denied' | 'notfound' | 'noframe' | 'timeout' | 'error'
 
 function noPhotoReasonOf(err: unknown): NoPhotoReason {
   if (cameraBusy(err)) return 'busy'
   const name = (err as { name?: string } | null)?.name
+  if (name === 'CameraTimeout') return 'timeout'
   if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied'
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'notfound'
   return 'error'
@@ -327,6 +348,10 @@ export function ScanPage() {
   const photoRef = useRef<'wanted' | 'taken' | 'failed' | null>(null)
   // Why the last selfie attempt came back empty (null when it did not) — see captureSelfie.
   const noPhotoRef = useRef<NoPhotoReason | null>(null)
+  // Stops the checklist's GPS watches when the screen closes (P2-16). The background request for a scan's own
+  // position has its own: it is stopped only when no scan is under way — a closed screen still sends its scan.
+  const geoStopRef = useRef<AbortController | null>(null)
+  const refreshStopRef = useRef<AbortController | null>(null)
   // Which runChecks is the current one. An older run that was overtaken must not take the checklist
   // down from under the newer one.
   const checksRunRef = useRef(0)
@@ -500,12 +525,17 @@ export function ScanPage() {
       timingMark('device')
       if (!got) timingNote('deviceLate', true)
     })
+    // The checklist's position requests end with this screen; the scan's own do not (see refreshStopRef).
+    const geoStop = new AbortController()
+    geoStopRef.current = geoStop
+    const refreshStop = new AbortController()
+    refreshStopRef.current = refreshStop
     const head: NonNullable<typeof earlyRef.current> = {
       at: Date.now(), device, position: Promise.resolve(null), onLeft: null,
     }
     head.position = permissionState()
       .then((state) => (state === 'granted'
-        ? getPosition((left) => head.onLeft?.(left), { accept: acceptOwnBranch(device) })
+        ? getPosition((left) => head.onLeft?.(left), { accept: acceptOwnBranch(device), signal: geoStop.signal })
         : null))
       .catch(() => null)
     earlyRef.current = head
@@ -545,6 +575,11 @@ export function ScanPage() {
       const warm = selfieWarmRef.current
       selfieWarmRef.current = null
       void warm?.then(releaseStream)
+      // The GPS watches this screen started (audit 03.12.2026, P2-16): they ran on for up to 55 s after it closed.
+      // Not the scan's own request when a scan is under way — closing sends that scan (owner's decision, 04.12.2026),
+      // and it needs its position.
+      geoStop.abort()
+      if (!flowRef.current) refreshStop.abort()
     }
   }, [])
 
@@ -732,7 +767,7 @@ export function ScanPage() {
     if (head) head.onLeft = onLeft
     const device = head ? head.device : askDevice()
     const place = (head ? head.position : Promise.resolve(null))
-      .then((ready) => ready ?? getPosition(onLeft, { accept: acceptOwnBranch(device) }))
+      .then((ready) => ready ?? getPosition(onLeft, { accept: acceptOwnBranch(device), signal: geoStopRef.current?.signal }))
 
     // 1) Device — advisory only; null (slow/failed) is treated as a pass. Both requests are already
     // running, so reading this one first costs nothing — and its row is ticked when ITS answer comes,
@@ -1002,12 +1037,30 @@ export function ScanPage() {
       // whole scan flow waits on that — the screen simply never moved. Falling back to 'none' lets the
       // checks (and the camera) start; the server is the authority on check-in vs check-out anyway.
       // Only today's row — a single indexed lookup, so history size no longer delays camera-start.
+      //
+      // On opening, with today's answer already on the phone (same company date), a weak line holds the screen for
+      // TODAY_PATIENCE_MS at most, not eight seconds (audit 03.12.2026, P2-5): it goes on with what the phone knows,
+      // labelled with when it knew it, and the server's answer takes its place when it comes — unless a scan has
+      // begun by then, which the server judges anyway.
+      const request = getMyToday()
+      const known = opening ? knownToday(me) : null
       const res = await Promise.race([
-        getMyToday(),
-        delay(8000).then(() => null),
+        request,
+        delay(known ? TODAY_PATIENCE_MS : 8000).then(() => null),
       ])
       if (!res) {
         fallback()
+        if (known) {
+          void Promise.race([request, delay(8000 - TODAY_PATIENCE_MS).then(() => null)])
+            .then((late) => {
+              if (!late || !todayAnswered(late.status)) return
+              rememberToday(me, late.data ?? null)
+              if (!mountedRef.current || flowRef.current || scanDoneRef.current) return
+              setTodayAsOf(null)
+              setToday(withQueued(recordToTodayInfo(late.data ?? undefined), queued))
+            })
+            .catch(() => { /* the phone's answer stands */ })
+        }
         return
       }
       const { status, data } = res
@@ -1154,7 +1207,7 @@ export function ScanPage() {
     if (current && !current.value) return current.result
     if (current?.value?.ok && Date.now() - current.value.receivedAt <= REFRESH_REUSE_MS) return current.result
     const entry: { result: Promise<GeoResult>; value: GeoResult | null } = {
-      result: getPosition(undefined, { fresh: true }),
+      result: getPosition(undefined, { fresh: true, signal: refreshStopRef.current?.signal }),
       value: null,
     }
     void entry.result.then((got) => { entry.value = got })
@@ -1261,22 +1314,34 @@ export function ScanPage() {
       noPhotoRef.current = mountedRef.current ? why : 'left'
       return null
     }
-    /** The front camera — never for a closed screen, and let go if the screen closes while it opens. */
+    /**
+     * The front camera — never for a closed screen, never for longer than FRONT_CAMERA_TIMEOUT_MS, and let go if it
+     * arrives after either: nobody is waiting for it then.
+     */
     const openFront = async (): Promise<MediaStream | null> => {
       if (!mountedRef.current) return null
-      const opening = openFrontCamera(() => mountedRef.current)
-      const got = await orLeft(opening)
-      if (got !== LEFT) return got
+      let gaveUp = false
+      const opening = openFrontCamera(() => mountedRef.current && !gaveUp)
+      const got = await orLeft(Promise.race([opening, timeoutFor(FRONT_CAMERA_TIMEOUT_MS)]))
+      if (got !== LEFT && got !== TIMED_OUT) return got
+      gaveUp = true
       void opening.then(releaseStream, () => {})
+      if (got === TIMED_OUT) throw Object.assign(new Error('the front camera did not answer'), { name: 'CameraTimeout' })
       return null
     }
     try {
       // From here this function owns the early camera: every way out below releases it. Closed while it is still
-      // opening, it is let go when it arrives (openSelfieCamera, and the cleanup that owns selfieWarmRef).
-      const early = warm ? await orLeft(warm) : null
+      // opening, it is let go when it arrives (openSelfieCamera, and the cleanup that owns selfieWarmRef). A camera
+      // that has not answered within FRONT_CAMERA_TIMEOUT_MS is not asked again: a phone that hangs on the first ask
+      // hangs on the second.
+      const early = warm ? await orLeft(Promise.race([warm, timeoutFor(FRONT_CAMERA_TIMEOUT_MS)])) : null
       if (early === LEFT) return without('left')
-      stream = early
       if (warm && selfieWarmRef.current === warm) selfieWarmRef.current = null
+      if (early === TIMED_OUT) {
+        void warm?.then(releaseStream, () => {})
+        return without('timeout')
+      }
+      stream = early
       if (!video || !navigator.mediaDevices?.getUserMedia) return without('unsupported')
 
       // The phone may have taken it back meanwhile (the app went to the background on the intro).
