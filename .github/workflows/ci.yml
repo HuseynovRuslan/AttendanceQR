@@ -29,6 +29,24 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    # A real PostgreSQL, the version production runs, for what the in-memory store cannot answer
+    # (tests/AttendanceQR.Application.Tests/Postgres): one scan of a person at a time, the record and its
+    # idempotency row in one commit, what a lock makes wait. Without QRLOG_TEST_PG those tests are skipped,
+    # never faked. A throwaway database that lives as long as the job; the password is not a secret.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      QRLOG_TEST_PG: Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
