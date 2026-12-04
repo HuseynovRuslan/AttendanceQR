@@ -92,11 +92,38 @@ AttendanceRecords and Tenants actually came back with rows, then drops it. Never
 
 An untested backup is a belief. This is the difference between having backups and finding out.
 
-## watchdog.sh — every 5 minutes
+## watchdog.sh — every 1–5 minutes
 
 Checks `/health` (which touches the database, so a running process with unreachable Postgres counts
 as down), restarts a container that has stopped, warns at 85% disk, and warns if no backup has
 appeared in 48 hours — the nightly job failing silently is the likeliest way to lose the safety net.
+
+**It restarts the backend only when waiting is worse.** A restart wipes what the backend holds in
+memory (login lockouts, the face-match and summary-rebuild queues) and takes the API away for its
+~20 s startup — longer than Caddy's 8 s retry — so in a scan peak a restart is itself an outage. It
+used to follow one failed probe. Now a verdict takes **3 probes in a row, 5 s apart** (10 s timeout
+each); one answer in time clears it, so a GC pause or one slow query never decides anything.
+
+| The 3 probes see | Outside the peaks | Scan peaks: 07:00–09:30, 17:00–19:00 Asia/Baku |
+|---|---|---|
+| **down** — a 5xx (Caddy's 502, `/health`'s 503), a refused or cut connection | restart | restart — it answers nobody, nothing more to lose |
+| **slow** — no answer within 10 s, container running | restart | alert; restart only once it has lasted **10 min** |
+| **other** — DNS, TLS, a 4xx | alert, no restart | alert, no restart |
+| the backend container not running | started at once | started at once |
+
+Ten minutes, because a busy spell or a held lock clears within minutes, while ten minutes of no answer
+at 08:00 means nobody is clocking in anyway and the restart's ~20 s is the smaller cost. Never a
+restart: within **15 min** of its own last one (it alerts "needs a human" instead — failing again that
+soon is not something a restart fixes, and another would only empty the queues again); for a backend
+that started less than **3 min** ago (starting, not stuck — the same wait `deploy-prod.sh` gives it; if
+the API stays down while it keeps starting over, that is reported as a crash loop); during a deploy. A
+server that cannot tell Baku time treats every hour as a peak. After a restart it waits up to ~2 min for
+`/health` before reporting "STILL DOWN".
+
+The thresholds are minutes, not runs, so they hold whether cron runs it every minute
+(`new-server/cron.attendanceqr.template`) or every 5; `flock` keeps one run at a time (where `flock` is
+missing the run goes ahead and says so in the log). State: `backups/watchdog-state/api.*`. Tests:
+`bash ops/tests/watchdog.test.sh`, also run by CI.
 
 Everything it finds is **sent to a human** via `alert.sh`. It used to write to
 `backups/watchdog.log` and stop there, which made it a detector with nobody on the other end — the
