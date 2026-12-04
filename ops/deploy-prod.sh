@@ -64,8 +64,17 @@ record_deployed() {
 }
 note_deployed() { record_deployed "$1" || echo "  (could not write the deploy record in $RECORD_DIR)"; }
 
-build_images() { docker compose -f docker-compose.prod.yml build backend frontend; }
-start_containers() { docker compose -f docker-compose.prod.yml up -d --no-build backend frontend; }
+# The app containers' ceilings ride along (docker-compose.limits.app.prod.yml, audit P2-12). That file names only
+# backend and frontend, so the services this does not recreate — db, caddy — keep exactly the config they run with.
+# Read from the checkout as it stands at each call, and only when it is there: roll_back resets to the previous
+# commit first, and a commit from before the file existed must still start.
+app_compose() {
+  local files=(-f docker-compose.prod.yml)
+  if [ -f docker-compose.limits.app.prod.yml ]; then files+=(-f docker-compose.limits.app.prod.yml); fi
+  docker compose "${files[@]}" "$@"
+}
+build_images() { app_compose build backend frontend; }
+start_containers() { app_compose up -d --no-build backend frontend; }
 
 # Waits for the API to answer through the edge. Healthy deploys pass in seconds. A DEAD backend now
 # takes up to ~3 minutes to declare, not ~60s: the probe goes through Caddy, whose patient_proxy

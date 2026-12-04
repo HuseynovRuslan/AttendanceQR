@@ -23,6 +23,12 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The largest body any endpoint takes. Kestrel's own default is 30 MB, and every JSON body is read whole into memory
+// before the action ever sees it — a photo endpoint checks «2 MB at most» only after the 30 MB string exists (audit
+// 03.12.2026, P2-6). The two file uploads keep their own, smaller, limits (ParseXlsx, the equipment import); the scan
+// has its own too. Nothing the app sends comes near this: a selfie is 40–100 KB.
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = 10 * 1024 * 1024);
+
 // EF Core / PostgreSQL. Connection string comes from appsettings.json. The pool is capped BELOW
 // Postgres max_connections (100 on the default image): Npgsql's own default is also 100, so one
 // saturated backend would consume every server slot and leave nothing for psql, backups or a second
@@ -156,14 +162,6 @@ builder.Services.AddSingleton<IExcelReportExporter, ExcelReportExporter>();
 var assistantOptions = builder.Configuration.GetSection(AssistantOptions.SectionName).Get<AssistantOptions>() ?? new AssistantOptions();
 builder.Services.AddSingleton(assistantOptions);
 builder.Services.AddHttpClient("assistant-llm", c => c.Timeout = TimeSpan.FromSeconds(90));
-
-// "QRLog ilə davam et" in Kitabxana 2.0: this is the call that vouches for an employee to it. Short
-// timeout on purpose - the employee is standing at a kiosk waiting for the screen to move on, and a
-// failure here is recoverable by asking the kiosk for a new QR.
-builder.Services.AddHttpClient("kitabxana", c => c.Timeout = TimeSpan.FromSeconds(10));
-// "QRLog ilə daxil ol" for other applications of ours (PRIZMA): the same vouching, generalised per app
-// (ExternalSignInController). Same short timeout, for the same reason.
-builder.Services.AddHttpClient("external-signin", c => c.Timeout = TimeSpan.FromSeconds(10));
 builder.Services.AddSingleton<IAssistantLlm>(sp => new OpenAiAssistantLlm(
     sp.GetRequiredService<IHttpClientFactory>().CreateClient("assistant-llm"), assistantOptions));
 builder.Services.AddScoped(sp => new AssistantDataService(

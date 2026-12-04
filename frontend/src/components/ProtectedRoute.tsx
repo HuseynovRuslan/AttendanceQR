@@ -11,7 +11,7 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated, mustChangePin } = useAuth()
   const location = useLocation()
   if (!isAuthenticated) {
-    // With the query string: a link that carries something (the Kitabxana sign-in code) must survive
+    // With the query string: a link that carries something in it must survive
     // the detour through login, or the employee returns to a page that no longer knows why it opened.
     return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />
   }

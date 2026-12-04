@@ -1,5 +1,7 @@
 # Resource ceilings for the production stack on the NEW host:
 #   docker compose -f docker-compose.prod.yml -f docker-compose.limits.prod.yml up -d
+# On today's host every deploy applies the backend and frontend ceilings from docker-compose.limits.app.prod.yml
+# (ops/deploy-prod.sh); the db and caddy ones below are not applied there — recreating those is a decision of its own.
 #
 # Why ceilings at all: on the old box nothing had a limit, so at the morning peak the kernel's OOM
 # killer — not the operator — decided who lived. These numbers come from measurement: the

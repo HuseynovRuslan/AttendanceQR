@@ -190,9 +190,11 @@ export type AcceptFix = (coords: GeolocationCoordinates) => boolean
  */
 export async function getPosition(
   onCountdown?: (secondsLeft: number) => void,
-  options: { fresh?: boolean; accept?: Promise<AcceptFix | null> } = {},
+  options: { fresh?: boolean; accept?: Promise<AcceptFix | null>; signal?: AbortSignal } = {},
 ): Promise<GeoResult> {
   if (!navigator.geolocation) return { ok: false, kind: 'unsupported' }
+  // Nobody is waiting any more (the screen was closed): no watch is started. See `signal` below.
+  if (options.signal?.aborted) return { ok: false, kind: 'unavailable' }
 
   let receivedAt = 0
   let unrefined = false
@@ -215,8 +217,14 @@ export async function getPosition(
       clearInterval(tick)
       clearTimeout(deadline)
       clearTimeout(refine)
+      options.signal?.removeEventListener('abort', stop)
       resolve(v)
     }
+    // `signal`: the screen that asked has gone. The watch is let go at once with whatever it has — it used to run
+    // on for up to 55 s after the scan screen closed, satellites on, and to overlap the next screen's own request
+    // (audit 03.12.2026, P2-16).
+    const stop = () => finish(best)
+    options.signal?.addEventListener('abort', stop, { once: true })
 
     const id = navigator.geolocation.watchPosition(
       (pos) => {
@@ -260,6 +268,8 @@ export async function getPosition(
   if (watched && 'coords' in watched)
     return { ok: true, coords: watched.coords, receivedAt, ...(unrefined ? { unrefined: true } : {}) }
   if (watched && 'code' in watched && watched.code === 1) return { ok: false, kind: 'denied' }
+  // Stopped from outside with nothing found: not the network fallback either — nobody would read its answer.
+  if (options.signal?.aborted) return { ok: false, kind: 'unavailable' }
 
   // Nothing from the sky. A network position needs the internet, so this is the branch that helps
   // somebody with data and cannot help somebody without it.

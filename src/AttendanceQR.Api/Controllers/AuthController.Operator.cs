@@ -32,7 +32,7 @@ public partial class AuthController
         var lockoutKey = $"oplogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}";
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
-                new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
 
         var phone = PhoneNumbers.Normalize(identifier);
         var decoy = _decoyHash ??= _passwordHasher.Hash("decoy-password-for-timing-parity");
@@ -76,7 +76,7 @@ public partial class AuthController
             var remaining = _lockoutStore.RecordFailure(lockoutKey);
             if (remaining <= 0)
                 return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
             return Unauthorized(new { error = "InvalidCredentials", remaining });
         }
 

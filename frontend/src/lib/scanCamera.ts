@@ -47,7 +47,7 @@ import type { CameraLogEvent } from './cameraLog'
 export interface QrScanner {
   start(
     camera: MediaTrackConstraints,
-    config: { fps: number; qrbox: { width: number; height: number } },
+    config: { fps: number; qrbox: { width: number; height: number }; disableFlip?: boolean },
     onDecoded: (text: string) => void,
     onError: undefined,
   ): Promise<unknown>
@@ -112,9 +112,14 @@ const RETRYABLE: ReadonlySet<CameraFailKind> = new Set<CameraFailKind>(['inuse',
  * and writes the viewfinder's width back into it when the video starts playing; one shared object,
  * shrunk once by a video that was not on screen, would hand every later camera a 0 px scan box — a
  * picture that never reads the poster, on every open, until the app is reloaded.
+ *
+ * `disableFlip`: html5-qrcode decodes every frame it fails on a second time, mirrored, in case the code was printed
+ * back to front. Ours are not — the posters and the kiosk screen show them the right way round — so that second pass
+ * was half of the CPU spent while the poster is still being aimed at, ten times a second, on the phones that have
+ * least of it (audit 03.12.2026, P2-4). A mirrored print would no longer read; none is in use.
  */
 function scanConfig() {
-  return { fps: 10, qrbox: { width: 250, height: 250 } }
+  return { fps: 10, qrbox: { width: 250, height: 250 }, disableFlip: true }
 }
 
 interface Session {

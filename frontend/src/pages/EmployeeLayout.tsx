@@ -40,7 +40,7 @@ export function EmployeeLayout() {
           // No tenant branding (bax / unbranded host): show the QRLog product logo, not the old
           // "AttendanceQR" placeholder wordmark.
           <img
-            src="/brand/qrlog-logo.png"
+            src="/brand/qrlog-logo-sm.png"
             alt="QRLog"
             style={{ height: 26, width: 'auto', borderRadius: 5, border: '1px solid rgba(15,27,45,0.08)' }}
           />

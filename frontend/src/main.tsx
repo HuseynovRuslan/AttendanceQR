@@ -13,6 +13,8 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 // Side-effect import: registers the beforeinstallprompt listener BEFORE React renders. The event
 // fires early and is never replayed, so a listener added later would miss it entirely.
 import './lib/installPrompt'
+// The typefaces, served from this site rather than fonts.googleapis.com (P2-11) — before the rest of the CSS.
+import './fonts.css'
 import './index.css'
 import './theme.css'
 

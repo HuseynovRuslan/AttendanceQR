@@ -185,6 +185,12 @@ public partial class SuperAdminController : ControllerBase
         var tz = TimeZoneInfo.FindSystemTimeZoneById(_appOptions.TimeZone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz));
 
+        // The platform's own business — plan, price, limits, trial, the customer's contact and tax id — only for an
+        // operator who may read it (ViewBusiness). «Qrup rəhbəri» is the customer, and his role is defined by not seeing
+        // it (OperatorAccess, GroupHeadRoleTests); this list handed it to him anyway, for every company (isolation
+        // review of 04.12.2026, audit P2-14). Blank, not absent, so the screen's shape does not change.
+        var business = await CanAsync(OperatorPermission.ViewBusiness, ct);
+
         return Ok(tenants.Select(t => new
         {
             id = t.Id,
@@ -200,18 +206,18 @@ public partial class SuperAdminController : ControllerBase
             lastScanDate = lastScan.TryGetValue(t.Id, out var d) ? d.ToString("yyyy-MM-dd") : null,
             scannedToday = lastScan.TryGetValue(t.Id, out var last) && last >= today,
             hasAdmin = claimedAdmins.Contains(t.Id),
-            plan = t.Plan,
-            maxEmployees = t.MaxEmployees,
-            maxLocations = t.MaxLocations,
-            monthlyPriceOverride = t.MonthlyPriceOverride,
-            trialEndsAtUtc = t.TrialEndsAtUtc,
+            plan = business ? t.Plan : null,
+            maxEmployees = business ? t.MaxEmployees : null,
+            maxLocations = business ? t.MaxLocations : null,
+            monthlyPriceOverride = business ? t.MonthlyPriceOverride : null,
+            trialEndsAtUtc = business ? t.TrialEndsAtUtc : null,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
-            taxId = t.TaxId,
-            industry = t.Industry,
-            contactName = t.ContactName,
-            contactEmail = t.ContactEmail,
-            contactPhone = t.ContactPhone,
-            inviteSentAtUtc = t.InviteSentAtUtc,
+            taxId = business ? t.TaxId : null,
+            industry = business ? t.Industry : null,
+            contactName = business ? t.ContactName : null,
+            contactEmail = business ? t.ContactEmail : null,
+            contactPhone = business ? t.ContactPhone : null,
+            inviteSentAtUtc = business ? t.InviteSentAtUtc : null,
         }));
     }
 

@@ -65,6 +65,7 @@ async function enablePushNative(): Promise<'ok' | 'denied' | 'failed'> {
     nativePerm = perm.receive === 'granted' ? 'granted' : perm.receive === 'denied' ? 'denied' : 'default'
     if (perm.receive !== 'granted') return 'denied'
     await PushNotifications.register() // the 'registration' listener posts the token to the server
+    rememberSubscribed(true)
     return 'ok'
   } catch {
     return 'failed'
@@ -126,6 +127,7 @@ export async function isSubscribed(): Promise<boolean> {
     try {
       const granted = (await PushNotifications.checkPermissions()).receive === 'granted'
       nativePerm = granted ? 'granted' : nativePerm
+      rememberSubscribed(granted)
       return granted
     } catch {
       return false
@@ -134,7 +136,38 @@ export async function isSubscribed(): Promise<boolean> {
   const reg = await activeRegistration()
   if (!reg) return false
   try {
-    return (await reg.pushManager.getSubscription()) !== null
+    const on = (await reg.pushManager.getSubscription()) !== null
+    rememberSubscribed(on)
+    return on
+  } catch {
+    return false
+  }
+}
+
+const SUBSCRIBED_KEY = 'attendanceqr.pushSubscribed'
+
+/**
+ * What isSubscribed() last found for sure — kept for decisions that cannot wait for it. Only a definite answer
+ * changes it: a worker not active yet, or an error, says nothing about the subscription.
+ */
+function rememberSubscribed(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(SUBSCRIBED_KEY, '1')
+    else localStorage.removeItem(SUBSCRIBED_KEY)
+  } catch {
+    /* private mode — the gate is simply asked about as before */
+  }
+}
+
+/**
+ * Was this phone subscribed when it was last looked at? Audit 03.12.2026, P2-2: the scan screen decides in its first
+ * moment whether to open the camera early, and for somebody already subscribed it never did. The gate finished at
+ * once for them without counting as shown, so «the gate may appear today» stayed true for good — and the camera
+ * waited every morning for a gate that was never going to appear.
+ */
+export function knownSubscribed(): boolean {
+  try {
+    return localStorage.getItem(SUBSCRIBED_KEY) === '1'
   } catch {
     return false
   }
@@ -194,6 +227,7 @@ export async function enablePush(): Promise<'ok' | 'unsupported' | 'denied' | 'd
     // The server just bound this device to the current session — nothing for resyncPushForToken to redo.
     const claims = decodeJwt(getToken() ?? '')
     if (claims?.sub && claims.tv !== undefined) writePushSync(`${claims.sub}:${claims.tv}`)
+    rememberSubscribed(true)
     return 'ok'
   } catch {
     return 'failed'
@@ -288,6 +322,8 @@ const GATE_MAX_DAYS = 3
 
 /** Whether the mandatory gate may appear right now (day- and age-limited). */
 export function shouldShowPushGate(): boolean {
+  // Already subscribed: the gate would only close itself again (PushGate), so it is not coming (P2-2).
+  if (knownSubscribed()) return false
   try {
     const today = new Date().toISOString().slice(0, 10)
     if (localStorage.getItem(GATE_DAY_KEY) === today) return false
@@ -345,6 +381,8 @@ export const TEST_PUSH_TRANSIENT = 'Müvəqqəti xəta — bir azdan yenidən yo
 
 /** Unsubscribes this browser and tells the server to forget it. */
 export async function disablePush(): Promise<boolean> {
+  // Switched off on purpose: the gate may ask again (P2-2's remembered answer is no longer true).
+  rememberSubscribed(false)
   if (isNative()) {
     // Can't revoke the OS permission from here; forgetting the token server-side stops the sends.
     try {

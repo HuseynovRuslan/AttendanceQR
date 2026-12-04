@@ -14,6 +14,10 @@ public interface ILoginLockoutStore
     /// <summary>How long a lockout lasts, in minutes — surfaced to the user so "wait" has a number.</summary>
     int LockoutMinutes { get; }
 
+    /// <summary>The minutes left of this key's current lock — what «wait» should say now that a repeated lock lasts
+    /// longer (MemoryCacheLoginLockoutStore). A store that does not escalate answers its one length.</summary>
+    int MinutesLeft(string key) => LockoutMinutes;
+
     /// <summary>True if this key is currently locked out from too many recent failures.</summary>
     bool IsLockedOut(string key);
 

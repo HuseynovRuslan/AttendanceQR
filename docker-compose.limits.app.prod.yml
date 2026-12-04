@@ -1,0 +1,19 @@
+# Ceilings for the two containers every deploy recreates — applied by ops/deploy-prod.sh (audit 03.12.2026, P2-12).
+#
+# docker-compose.limits.prod.yml held these numbers for a future host, and no deploy ever read it: the backend ran
+# with no ceiling on a host it shares with some forty other containers, so a leak would have been the kernel's OOM
+# killer choosing among all of them. Only backend and frontend are here, on purpose: a deploy recreates exactly those
+# two, and merging a file that also changes db or caddy would make that same `up` recreate the production database
+# and the shared proxy mid-deploy.
+#
+# The numbers are the measured plan's (see docker-compose.limits.prod.yml): backend peaked at ~260 MiB RSS and ~2.6
+# cores in the 2000-employee load test; it used 289 MiB on 04.12.2026 at midday. .NET sizes its GC heap to the
+# container's limit, so the ceiling is also where it starts collecting harder rather than a cliff it runs into.
+services:
+  backend:
+    mem_limit: 1536m
+    mem_reservation: 512m
+    cpus: "3.0"
+  frontend:
+    mem_limit: 128m
+    cpus: "0.5"
