@@ -84,7 +84,7 @@ function QrlogChip({ size }: { size: number }) {
       }}
     >
       <img
-        src="/brand/qrlog-logo.png"
+        src="/brand/qrlog-logo-sm.png"
         alt="QRLog"
         style={{ height: Math.round(size * 0.56), width: 'auto', display: 'block' }}
       />

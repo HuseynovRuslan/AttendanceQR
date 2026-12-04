@@ -20,11 +20,11 @@ export function AuthLayout({ variant, sceneAlertKey = 0, children }: AuthLayoutP
       <main className="auth-form-col auth-in-left">
         <div className="auth-topbar auth-rise" style={riseOrder(0)}>
           {nativeApp ? (
-            <img className="auth-logo" src="/brand/qrlog-logo.png" alt="QRLog" />
+            <img className="auth-logo" src="/brand/qrlog-logo-sm.png" alt="QRLog" />
           ) : (
             <>
               <a className="auth-logo-link" href={LANDING_URL} aria-label="QRLog — ana səhifə">
-                <img className="auth-logo" src="/brand/qrlog-logo.png" alt="" />
+                <img className="auth-logo" src="/brand/qrlog-logo-sm.png" alt="" />
               </a>
               <a className="auth-home" href={LANDING_URL}>
                 <IconArrowLeft aria-hidden="true" />
