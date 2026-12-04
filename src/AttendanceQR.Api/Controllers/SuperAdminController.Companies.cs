@@ -370,12 +370,17 @@ public partial class SuperAdminController
         var tz = TimeZoneInfo.FindSystemTimeZoneById(_appOptions.TimeZone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz));
 
+        // Tax id, contact and plan are the platform's own business (ViewBusiness) — blank in the sheet for «Qrup
+        // rəhbəri», as on the screen (audit P2-14).
+        var business = await CanAsync(OperatorPermission.ViewBusiness, ct);
         var bytes = TenantListSheet.Build(
             tenants.Select(t => new TenantListSheet.Row(
-                t.DisplayName, $"{t.Slug}.qrlog.az", t.TaxId, t.Industry, t.ContactName, t.ContactEmail,
-                t.ContactPhone, employeeCounts.GetValueOrDefault(t.Id, 0), locationCounts.GetValueOrDefault(t.Id, 0),
+                t.DisplayName, $"{t.Slug}.qrlog.az",
+                business ? t.TaxId : null, business ? t.Industry : null, business ? t.ContactName : null,
+                business ? t.ContactEmail : null, business ? t.ContactPhone : null,
+                employeeCounts.GetValueOrDefault(t.Id, 0), locationCounts.GetValueOrDefault(t.Id, 0),
                 lastScan.TryGetValue(t.Id, out var d) ? d.ToString("yyyy-MM-dd") : null,
-                t.IsActive, t.CreatedAtUtc, t.Plan)).ToList(),
+                t.IsActive, t.CreatedAtUtc, business ? t.Plan : null)).ToList(),
             isSelection: wanted.Count > 0, today);
 
         return File(

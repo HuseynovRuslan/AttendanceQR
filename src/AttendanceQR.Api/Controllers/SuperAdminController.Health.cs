@@ -1,3 +1,4 @@
+using AttendanceQR.Domain;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -67,6 +68,9 @@ public partial class SuperAdminController
             .Select(g => new { TenantId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.TenantId, x => x.Count, ct);
 
+        // Plan and plan limits are the platform's own business (ViewBusiness), not «Qrup rəhbəri»'s (audit P2-14).
+        var business = await CanAsync(OperatorPermission.ViewBusiness, ct);
+
         var rows = tenants.Select(t =>
         {
             var emp = empCounts.GetValueOrDefault(t.Id, 0);
@@ -77,12 +81,12 @@ public partial class SuperAdminController
                 tenantId = t.Id,
                 slug = t.Slug,
                 displayName = t.DisplayName,
-                plan = t.Plan,
+                plan = business ? t.Plan : null,
                 employeeCount = emp,
-                maxEmployees = t.MaxEmployees,
-                overEmployeeLimit = t.MaxEmployees is int cap && emp > cap,
+                maxEmployees = business ? t.MaxEmployees : null,
+                overEmployeeLimit = business && emp > (t.MaxEmployees ?? int.MaxValue),
                 locationCount = locCounts.GetValueOrDefault(t.Id, 0),
-                maxLocations = t.MaxLocations,
+                maxLocations = business ? t.MaxLocations : null,
                 lastScanDate = lastScan.TryGetValue(t.Id, out var d) ? d.ToString("yyyy-MM-dd") : null,
                 daysSinceLastScan = daysSince,
                 checkInsToday = todayCounts.GetValueOrDefault(t.Id, 0),
