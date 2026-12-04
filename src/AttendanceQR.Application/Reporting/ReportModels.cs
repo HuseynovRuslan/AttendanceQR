@@ -302,7 +302,21 @@ public sealed record DayAttendanceRow(
     /// Excel prints that figure rather than a second sum of its own: a workbook whose hours differ from the tabel's
     /// for the same person and day is a payroll dispute waiting to happen.
     /// </summary>
-    int? WorkedMinutes = null);
+    int? WorkedMinutes = null,
+    /// <summary>
+    /// How sure the phone was of where it stood, at check-in and at check-out — its own ± metres. Shown as «kobud
+    /// GPS» past 100 m: such a fix is taken at once when it falls inside the fence (owner's decision, 03.12.2026), so
+    /// the person may in fact have stood some way off. Not a refusal, and not a verdict — the admin reads the number
+    /// (audit 03.12.2026, P1-3; owner's answer 04.12.2026: «qeyd et, admin görsün»). Null before 04.12.2026.
+    /// </summary>
+    int? CheckInAccuracyMeters = null,
+    int? CheckOutAccuracyMeters = null,
+    /// <summary>
+    /// The Android app found the position came from a mock-location app («saxta GPS»). True only when the app said
+    /// so; null from a browser, an older app, or a phone that could not say (audit P1-6; owner's answer 04.12.2026).
+    /// </summary>
+    bool? CheckInMockLocation = null,
+    bool? CheckOutMockLocation = null);
 
 /// <summary>One stretch of presence within a day — a check-in and, once it has happened, its
 /// check-out. Only ever sent for a day worked in more than one stretch.</summary>

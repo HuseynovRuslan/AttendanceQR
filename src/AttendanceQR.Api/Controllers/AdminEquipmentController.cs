@@ -264,8 +264,9 @@ public class AdminEquipmentController : ControllerBase
             // it. The import then walked down the file writing each person's name and kit onto the
             // line above theirs, all the way to the bottom, and finished with `EmployeeId` untouched
             // wherever the new name matched nobody: a row reading "Yeni İşçi", carrying Yeni İşçi's
-            // laptops, still linked to Məmmədov's staff account. Silent, and it would have shown up
-            // as one person's equipment appearing on another person's profile.
+            // laptops, still linked to the staff account of whoever had been on that line before.
+            // Silent, and it would have shown up as one person's equipment appearing on another
+            // person's profile.
             //
             // The name is what identifies a line. The number is kept, but only as the order to show
             // it in. Rows are matched on name AND number first, which settles two people who really

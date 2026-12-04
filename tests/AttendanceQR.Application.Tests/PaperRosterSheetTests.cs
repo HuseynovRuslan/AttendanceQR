@@ -41,12 +41,12 @@ public class PaperRosterSheetTests
     [Fact]
     public void Both_answers_are_printed_side_by_side()
     {
-        // The whole point of the file. Çingiz works at Green Garden and is on Bakı Abadlıq's books;
+        // The whole point of the file. Kamal works at Green Garden and is on Bakı Abadlıq's books;
         // no tenant panel can put those two facts on one line, and this one has to.
         var ws = Sheet(Person(
-            "Çingiz Hümbətov", "Bakı Abadlıq Xidməti", "Green Garden",
+            "Kamal Orucov", "Bakı Abadlıq Xidməti", "Green Garden",
             paperSite: "Nərimanov Ofis", actualSite: "Green Garden"));
-        var r = RowOf(ws, "Çingiz Hümbətov");
+        var r = RowOf(ws, "Kamal Orucov");
 
         Assert.Equal("Bakı Abadlıq Xidməti", ws.Cell(r, Col(ws, "Sənəd üzrə şirkət")).GetString());
         Assert.Equal("Nərimanov Ofis", ws.Cell(r, Col(ws, "Sənəd üzrə ərazi")).GetString());

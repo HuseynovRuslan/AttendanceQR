@@ -1,0 +1,100 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * The home screen when the queue drains (audit 03.12.2026, P1-2).
+ *
+ * The day on this screen is the server's word plus the scans still on the phone. When the drain sent a queued arrival,
+ * the scan left the queue but the server's word was not read again — so the arrival dropped out of the card, the card
+ * said «Hələ giriş etməmisiniz», and on the first open of a session that state sends the person straight to the
+ * poster. A second tap there is read by the server as a check-out.
+ */
+const world = vi.hoisted(() => ({
+  queue: [] as unknown[],
+  today: { status: 204, data: undefined } as { status: number; data: unknown },
+  todayCalls: 0,
+}))
+
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'e1' }) }))
+vi.mock('../api/attendance', async (original) => ({
+  ...(await original<typeof import('../api/attendance')>()),
+  getMyProfile: async () => ({
+    status: 200,
+    data: { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: false, shiftStart: '09:00', shiftEnd: '18:00' },
+  }),
+  getMyAttendance: async () => ({ status: 200, data: [] }),
+  getMySummary: async () => ({ status: 200, data: { rows: [] } }),
+  getMyToday: async () => { world.todayCalls++; return world.today },
+}))
+vi.mock('../api/fieldVisits', () => ({ getMyFieldVisits: async () => ({ status: 200, data: [] }) }))
+vi.mock('../lib/offlineQueue', async (original) => ({
+  ...(await original<typeof import('../lib/offlineQueue')>()),
+  scansFor: async () => world.queue,
+}))
+// The rest of the screen, which this is not about.
+vi.mock('../components/InstallHint', () => ({ InstallHint: () => null, installNudgeActive: () => false }))
+vi.mock('../components/AnnouncementBanner', () => ({ AnnouncementBanner: () => null }))
+vi.mock('../components/OfflineRejectBanner', () => ({ OfflineRejectBanner: () => null }))
+vi.mock('../components/LeftScanNotice', () => ({ LeftScanNotice: () => null }))
+vi.mock('../components/FieldVisitCards', () => ({ FieldVisitCards: () => null }))
+vi.mock('../components/AwardCard', () => ({ AwardCard: () => null }))
+vi.mock('../components/PushEnablePrompt', () => ({ PushEnablePrompt: () => null }))
+vi.mock('../components/MissedCheckoutBanner', () => ({ MissedCheckoutBanner: () => null }))
+vi.mock('../components/PhotoWarningGate', () => ({ PhotoWarningGate: () => null }))
+vi.mock('../components/PresenceCheckCard', () => ({ PresenceCheckCard: () => null }))
+
+import { QUEUE_CHANGED } from '../lib/offlineQueue'
+import { HomePage } from './HomePage'
+
+const ARRIVAL = '2026-12-04T04:55:00.000Z' // 08:55 in Baku
+
+beforeEach(() => {
+  // Only the clock is faked: the screen's own timers and the test's waits stay real.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-04T05:30:00Z'))
+  Object.assign(world, { queue: [], today: { status: 204, data: undefined }, todayCalls: 0 })
+  sessionStorage.clear()
+  localStorage.clear()
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe('the home screen, when a queued arrival is sent', () => {
+  it('reads the day again instead of saying «not checked in» — and does not send the person back to the poster', async () => {
+    // Taken at 08:55 with no signal; the server has not heard of it.
+    world.queue = [{
+      clientScanId: 'q1', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+      clientTimestampUtc: ARRIVAL, queuedAtMs: Date.parse(ARRIVAL), employeeId: 'e1',
+    }]
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/scan" element={<div>SKAN EKRANI</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByText('📴 Göndərilməyi gözləyir')
+
+    // The drain sends it: the queue is empty and the server now has the arrival.
+    world.queue = []
+    world.today = {
+      status: 200,
+      data: { attendanceDate: '2026-12-04', checkInAtUtc: ARRIVAL, checkOutAtUtc: null, mayScanAgain: false },
+    }
+    await act(async () => { window.dispatchEvent(new Event(QUEUE_CHANGED)) })
+
+    await waitFor(() => expect(screen.queryByText('📴 Göndərilməyi gözləyir')).toBeNull())
+    expect(world.todayCalls).toBe(2)
+    // Still at work — from the server's word now, not the phone's.
+    expect(screen.getByText('Çıxış üçün skan et')).toBeTruthy()
+    // Give a wrong in-between state the time it would need to show — and to send them to the scanner.
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(screen.queryByText('Hələ giriş etməmisiniz')).toBeNull()
+    expect(screen.queryByText('SKAN EKRANI')).toBeNull()
+  })
+})

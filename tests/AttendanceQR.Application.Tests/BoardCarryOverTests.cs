@@ -8,8 +8,8 @@ namespace AttendanceQR.Application.Tests;
 ///
 /// This exists because the first version of that carry-over was too broad: it moved ANY open record
 /// forward, so a day worker who forgot to check out yesterday showed up "İşdə" on today's board with
-/// yesterday's check-in time — a time that then read as being in the future. A real report:
-/// "Şirin Eyvazova · İşdə 10:58" while the clock said 09:10. She is a day worker; her 10:58 was
+/// yesterday's check-in time — a time that then read as being in the future. A real report: one
+/// worker's row read "İşdə 10:58" while the clock said 09:10. She is a day worker; her 10:58 was
 /// yesterday's, and it should never have been on today's board.
 ///
 /// Two guards decide it, both pinned here: the shift must be overnight, and it must still be within
@@ -35,7 +35,7 @@ public class BoardCarryOverTests
     [Fact]
     public void DayShift_IsNotOvernight_SoItIsNeverCarriedOver()
     {
-        // The whole Şirin bug in one assertion: a day shift is not overnight, and the carry-over is
+        // The whole «İşdə 10:58» bug in one assertion: a day shift is not overnight, and the carry-over is
         // gated on IsOvernight before the time window is even consulted.
         Assert.False(Day().IsOvernight);
         Assert.True(Night().IsOvernight);
@@ -55,7 +55,7 @@ public class BoardCarryOverTests
     }
 
     [Fact]
-    public void Shirin_ADayWorkerWhoForgotToCheckOut_IsExcludedByTheOvernightGuard()
+    public void ADayWorkerWhoForgotToCheckOut_IsExcludedByTheOvernightGuard()
     {
         // Her real shift is a day shift and her check-in was 10:58 the day before. The first guard —
         // IsOvernight — is false, so her open record is never even considered for carry-over,

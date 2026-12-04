@@ -40,7 +40,7 @@ public class EquipmentSheetTests
             [],
             Header(),
             [],
-            [(1, "1"), (2, "Qasımov Binnət Əli"), (3, "Direktor"), (4, "Dalğa Plaza ofisi"),
+            [(1, "1"), (2, "Kazımov Rüstəm Vasif"), (3, "Direktor"), (4, "Dalğa Plaza ofisi"),
              (5, "1 ədəd iMac Pro 27\"")]);
 
         var (error, rows) = EquipmentSheet.Parse(stream);
@@ -48,7 +48,7 @@ public class EquipmentSheetTests
         Assert.Equal(EquipmentSheetError.Ok, error);
         var row = Assert.Single(rows);
         Assert.Equal(1, row.RowNo);
-        Assert.Equal("Qasımov Binnət Əli", row.FullName);
+        Assert.Equal("Kazımov Rüstəm Vasif", row.FullName);
         Assert.Equal("Direktor", row.Position);
         Assert.Equal("Dalğa Plaza ofisi", row.Area);
         Assert.Equal("1 ədəd iMac Pro 27\"", row.Equipment);
@@ -65,7 +65,7 @@ public class EquipmentSheetTests
     {
         using var stream = Sheet(
             Header(),
-            [(1, "1"), (2, "Əliyeva Esmira"), (4, "Nərimanov ofisi"), (5, "1 ədəd monoblok HP")]);
+            [(1, "1"), (2, "Nəsirova Aytən"), (4, "Nərimanov ofisi"), (5, "1 ədəd monoblok HP")]);
 
         var (_, rows) = EquipmentSheet.Parse(stream);
 
@@ -79,7 +79,7 @@ public class EquipmentSheetTests
     {
         using var stream = Sheet(
             [(1, "Soyadı, adı, atasının adı"), (2, "Avadanlıq"), (3, "Digər avadanlıq"), (4, "Monitor")],
-            [(1, "Məmmədov Emin"), (2, "1 ədəd masaüstü"), (3, "Printer Epson L6190"), (4, "HP 27\" × 2")]);
+            [(1, "Sultanov Elmir"), (2, "1 ədəd masaüstü"), (3, "Printer Epson L6190"), (4, "HP 27\" × 2")]);
 
         var (_, rows) = EquipmentSheet.Parse(stream);
 
@@ -126,7 +126,7 @@ public class EquipmentSheetTests
     {
         using var stream = Sheet(
             Header(),
-            [(1, "1"), (2, "Diker Burak"), (5, "1 ədəd noutbuk"),
+            [(1, "1"), (2, "Talıbov Fərid"), (5, "1 ədəd noutbuk"),
              (6, "i7 12-ci nəsil / 16 GB\ni5 9-cu nəsil / 16 GB")]);
 
         var (_, rows) = EquipmentSheet.Parse(stream);
@@ -158,11 +158,11 @@ public class EquipmentSheetTests
             [(1, "Avadanlıq")],
             [],
             Header(),
-            [(1, "1"), (2, "Həsənov Murad"), (5, "1 ədəd noutbuk ASUS")]);
+            [(1, "1"), (2, "Qəniyev Ramil"), (5, "1 ədəd noutbuk ASUS")]);
 
         var (error, rows) = EquipmentSheet.Parse(stream);
 
         Assert.Equal(EquipmentSheetError.Ok, error);
-        Assert.Equal("Həsənov Murad", Assert.Single(rows).FullName);
+        Assert.Equal("Qəniyev Ramil", Assert.Single(rows).FullName);
     }
 }

@@ -38,7 +38,7 @@ public class Employee : ITenantScoped, IHasWorkCycle
     // These are NOT a second LocationId and nothing computes from them. Attendance follows the body:
     // a person's scans, geofence, shift, tabel and pay are all decided by where they actually work,
     // which is what LocationId says and what this system exists to record. What had nowhere to live
-    // was the OTHER true fact about the same person — Çingiz Hümbətov works at Green Garden and is on
+    // was the OTHER true fact about the same person — somebody works at Green Garden and is on
     // Bakı Abadlıq Xidməti's books, at Nərimanov Ofis — so it stayed in one branch manager's head and
     // was explained by hand every time a report reached the owner. When that manager leaves, the
     // knowledge leaves with them, and the report starts looking simply wrong.

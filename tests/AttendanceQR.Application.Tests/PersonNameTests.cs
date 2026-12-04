@@ -34,7 +34,7 @@ public class PersonNameTests
         // The register keeps the official heading «Soyadı, adı, atasının adı»; the staff list holds
         // whatever was typed when the account was made. Comparing those as strings matched 0 of 80.
         Expect("Məmmədov Elçin Rəşid oğlu", "Elçin Məmmədov");
-        Expect("Cavadzadə Şəbnəm Ədalət", "Şəbnəm Cavadzadə");
+        Expect("Nəbizadə Səbinə Arif", "Səbinə Nəbizadə");
         Expect("Həsənova Günel Vaqif qızı", "Günel Həsənova");
     }
 

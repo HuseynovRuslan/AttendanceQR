@@ -85,7 +85,7 @@ public class PushController : ControllerBase
     /// GET /api/push/pending-warning — the admin warning this employee has not acknowledged yet.
     ///
     /// Separate from the inbox above and read on every home load, because the inbox is a tab people
-    /// visit and this is a message that has to find them. Aydın's record is the argument: five
+    /// visit and this is a message that has to find them. One worker's record is the argument: five
     /// no-face photographs and a photograph of an actor over twelve scans, and nothing in the app
     /// ever stopped him — the passive banner beside it counts only NoFace, only within the calendar
     /// month, and had reset to zero two days before the worst one.

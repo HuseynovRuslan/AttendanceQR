@@ -5,6 +5,7 @@ import { StatusBadge, dayVisual } from '../../components/StatusBadge'
 import { FaceFlagBadge } from '../../components/FaceFlagBadge'
 import { IconCamera, IconClock, IconPencil } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
+import { POOR_ACCURACY_METERS } from '../../lib/geo'
 import { initials, shiftHours, shiftTitle } from './todayShift'
 import { boardExitOf } from './exportRows'
 
@@ -47,6 +48,37 @@ export interface TodayRowProps {
   onLocation: (locationId: string) => void
   onReason: (e: MouseEvent, employeeId: string) => void
   onPhoto: (r: DayAttendanceRow) => void
+}
+
+/**
+ * How sure the phone was of where it stood, shown only when it matters (audit 03.12.2026, P1-3 and P1-6; the owner's
+ * answer of 04.12.2026: «qeyd et, admin görsün»). Neither refused the scan — a coarse fix inside the fence is taken at
+ * once (owner's decision, 03.12.2026), and a mock-location app is flagged like a face that did not match. The number
+ * is on the tag so the admin can weigh it: ±150 m at a park is one thing, ±900 m is another.
+ */
+function PlaceTags({ accuracy, mock }: { accuracy?: number | null; mock?: boolean | null }) {
+  return (
+    <>
+      {mock === true && (
+        <span
+          className="tag"
+          title="Android tətbiqi telefonda saxta məkan proqramı tapıb — göstərilən yer saxta ola bilər. Skan bloklanmayıb: selfiyə və vaxta baxın."
+          style={{ marginLeft: 6, background: 'var(--clay-bg, #FDECEA)', color: 'var(--clay, #B91C1C)' }}
+        >
+          ⚠ saxta GPS
+        </span>
+      )}
+      {accuracy != null && accuracy > POOR_ACCURACY_METERS && (
+        <span
+          className="tag"
+          title={`Telefonun GPS-i kobud idi (±${accuracy} m): işçi filialdan bu qədər aralıda ola bilərdi. Skan bloklanmayıb.`}
+          style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--amber)' }}
+        >
+          📡 kobud GPS ±{accuracy} m
+        </span>
+      )}
+    </>
+  )
 }
 
 const PAST_INCOMPLETE = { cls: 'b-absent', label: 'Çıxış yoxdur', icon: 'x' as const }
@@ -183,6 +215,7 @@ function Row({
             📴 oflayn
           </span>
         )}
+        <PlaceTags accuracy={r.checkInAccuracyMeters} mock={r.checkInMockLocation} />
         {r.selfCorrected && (
           <span
             className="tag"
@@ -205,6 +238,7 @@ function Row({
         {/* The LAST session's departure, and nothing while it is open — falling back to the first session's
             exit showed somebody back at work as gone. The day's Excel reads the same function. */}
         {boardExitOf(r) ? fmtTime(boardExitOf(r)) : ''}
+        {r.checkOutAtUtc && <PlaceTags accuracy={r.checkOutAccuracyMeters} mock={r.checkOutMockLocation} />}
         {/* The count alone did not read: «07:18 → 11:19 · 2 blok» looked like one unbroken stretch
             with a puzzling label, and the whole point of a split day is that the person went home in
             between. So the stretches are named under the times. */}

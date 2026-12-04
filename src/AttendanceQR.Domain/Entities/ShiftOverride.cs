@@ -4,7 +4,7 @@ namespace AttendanceQR.Domain.Entities;
 /// «Əvəzləmə» — one person works a DIFFERENT shift on ONE date, and then goes back to their own.
 ///
 /// A shift is assigned to a PERSON, which is right for the ninety-nine days out of a hundred they
-/// work their own hours — and wrong for the hundredth. Nəcəfov Vüqar is on «FM 2-ci növbə
+/// work their own hours — and wrong for the hundredth. One worker is on «FM 2-ci növbə
 /// 13:00–23:00»; on Saturday 5 September he covered the night guard, arrived at 21:33 and left at
 /// 06:51 the next morning. The system had nowhere to record that, so it judged the night against his
 /// own day shift: the overnight rule never applied (his shift ends AFTER it starts, so it is not an

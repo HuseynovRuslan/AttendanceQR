@@ -192,7 +192,37 @@ public sealed class PhotoUploadWorker : BackgroundService
                     .Where(r => r.Id == record.Id)
                     .Select(r => r.FaceMatchStatus)
                     .FirstOrDefaultAsync(ct);
-                if (!FaceVerdicts.UnfitAsReference(verdict))
+
+                // Nobody has looked at this photo yet. Only a QR-less request looks at a first photo (CompareFaceNowAsync);
+                // a poster check-in arrives here NotChecked, and its selfie became the reference — the face every later
+                // morning is compared with — whatever it showed (audit 03.12.2026, P1-4). It used to be looked at on the
+                // phone before sending; since the owner's decision of 03.12.2026 that check runs only after a faceless
+                // photo, and a new employee has no earlier photo. So it is looked at here, once, after the check-in has
+                // long been recorded — the same one detection a QR-less first photo gets, and only until a reference is
+                // seeded. A photo with no face, or a crowd, is not promoted and is flagged like the QR-less one; the
+                // next good photo seeds instead. When the service cannot say (an AWS error), nothing is promoted this
+                // time either. Switched off altogether (no AWS keys), there is nothing to ask: promoted as before.
+                var face = scope.ServiceProvider.GetService<IFaceMatchService>();
+                var promote = !FaceVerdicts.UnfitAsReference(verdict);
+                if (promote && verdict != FaceMatchStatus.NoReference && face is { Enabled: true })
+                {
+                    var faces = await face.DetectFaceCountAsync(pending.Bytes, ct);
+                    if (faces >= 0)
+                    {
+                        record.FaceMatchStatus = faces switch
+                        {
+                            0 => FaceMatchStatus.NoFace,
+                            1 => FaceMatchStatus.NoReference,
+                            _ => FaceMatchStatus.MultiFace,
+                        };
+                        promote = faces == 1;
+                    }
+                    else
+                    {
+                        promote = false;
+                    }
+                }
+                if (promote)
                 {
                     employee.ReferencePhotoKey = await storage.UploadReferencePhotoAsync(employee.Id, pending.Bytes, ct);
                     employee.ReferencePhotoTakenAtUtc = nowUtc;

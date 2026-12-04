@@ -5,7 +5,7 @@ import { platform } from '../lib/geo'
  * location WITHOUT precision, and the browser then returns a deliberately blurred fix: on Android it
  * comes back as exactly ±2000 m, every time, from any spot on earth.
  *
- * That is the whole of it for Əhməyeva Tünzalə at Dədə Qorqud Parkı (25.09: eight refusals, all
+ * That is the whole of it for a worker at Dədə Qorqud Parkı (25.09: eight refusals, all
  * «±2000 m») and for three women at Heydər Əliyev Mərkəzi. The app was telling them to go outside and
  * wait — advice that cannot work, because nothing about the sky is the problem. Their days were being
  * typed in by hand.

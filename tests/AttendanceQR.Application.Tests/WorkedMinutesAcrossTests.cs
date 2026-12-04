@@ -5,7 +5,7 @@ using Xunit;
 namespace AttendanceQR.Application.Tests;
 
 /// <summary>
-/// A day is no longer one scan pair. Pərviz drives to a park with no poster, checks in and out there,
+/// A day is no longer one scan pair. A field worker drives to a park with no poster, checks in and out there,
 /// then comes to the base and scans the poster — and until this existed the reporting answered that
 /// with whichever half it happened to prefer: an office scan hid the field hours completely, and a
 /// field-only day was measured first-arrival-to-last-departure, quietly paying the whole middle of a
@@ -39,7 +39,7 @@ public class WorkedMinutesAcrossTests
     // --- the case this was built for -----------------------------------------
 
     [Fact]
-    public void Pervizs_day_field_then_a_drive_then_the_office()
+    public void A_field_workers_day_field_then_a_drive_then_the_office()
     {
         // 09:34–09:55 at the park, 45 minutes on the road, 10:40–18:00 at the base.
         // 21 + 45 + 440 = 506. The drive is inside the cap, so it is paid in full.
@@ -82,7 +82,7 @@ public class WorkedMinutesAcrossTests
     [Fact]
     public void A_visit_nested_inside_office_hours_is_counted_once()
     {
-        // Kamran's real shape: office 07:23–17:40 with a field visit 11:00–17:40 inside it. The day
+        // A real day's shape: office 07:23–17:40 with a field visit 11:00–17:40 inside it. The day
         // is 10h17, not 10h17 plus another 6h40.
         var minutes = Minutes(
             new(Day.AddHours(7).AddMinutes(23), Day.AddHours(17).AddMinutes(40)),

@@ -34,6 +34,15 @@ export interface DayAttendanceRow {
   /** Where the employee stood at check-in (scan position); null on older/admin records. */
   checkInLatitude?: number | null
   checkInLongitude?: number | null
+  /** The phone's own ± metres for that position at check-in / check-out. Past 100 m the board says «kobud GPS»: such
+   *  a fix is taken at once inside the fence, so the person may have stood some way off (audit P1-3). Null before
+   *  04.12.2026 and from older phones. */
+  checkInAccuracyMeters?: number | null
+  checkOutAccuracyMeters?: number | null
+  /** The Android app caught a mock-location app supplying the position («saxta GPS», audit P1-6). True only when it
+   *  said so; null from a browser or an older app. */
+  checkInMockLocation?: boolean | null
+  checkOutMockLocation?: boolean | null
   /** The leave type on a leave day — "Vacation"/"Sick"/"Unpaid"/"Permission"/"Rest"/"BusinessTrip"
    *  (Ezamiyyət) — since the status collapses Vacation/Sick/Unpaid/BusinessTrip into OnLeave. Null on
    *  a non-leave day. */
@@ -1806,6 +1815,31 @@ export interface HealthResponse {
 /** GET /api/super/health — every active company's live usage + activity signals, worst first. */
 export function getHealth() {
   return apiRequest<HealthResponse | { error: string }>('/api/super/health')
+}
+
+// ── Scan speed on real phones (operator console, audit 03.12.2026 P1-5) ────────
+export interface Spread { count: number; p50: number | null; p95: number | null; p99: number | null }
+
+export interface ScanTelemetryReport {
+  days: number
+  scans: number
+  errors: number
+  /** From the poster read to the result on screen. */
+  total: Spread
+  /** The server's own time for the scan request. */
+  server: Spread
+  steps: { step: string; count: number; p50: number | null; p95: number | null }[]
+  byPhone: { platform: string; model: string; os: string | null; count: number; p50: number | null; p95: number | null; noPhoto: number }[]
+  byCompany: { company: string; count: number; p50: number | null; p95: number | null; serverP95: number | null }[]
+  byBuild: { build: string; count: number; first: string; p50: number | null; p95: number | null }[]
+  outcomes: { outcome: string; count: number }[]
+  noPhoto: { reason: string; count: number }[]
+  errorList: { message: string; count: number; last: string; path: string | null; build: string | null }[]
+}
+
+/** GET /api/super/scan-telemetry — how scans went on the phones that made them, anonymous, over the last `days`. */
+export function getScanTelemetry(days: number) {
+  return apiRequest<ScanTelemetryReport | { error: string }>(`/api/super/scan-telemetry?days=${days}`)
 }
 
 // ── Global announcements (operator console) ──────────────────────────────────

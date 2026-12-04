@@ -7,7 +7,7 @@ namespace AttendanceQR.Application.Tests;
 /// <summary>
 /// «Əvəzləmə»: one person on somebody else's shift for one day.
 ///
-/// The night this was built for, in full. Nəcəfov Vüqar is on «FM 2-ci növbə 13:00–23:00» — a DAY
+/// The night this was built for, in full. One worker is on «FM 2-ci növbə 13:00–23:00» — a DAY
 /// shift, because its end is later than its start. On Saturday 5 September he covered the night guard:
 /// in at 21:33, out at 06:51 on Sunday morning. The scan path's overnight rule — a morning scan closes
 /// the shift that began the previous evening — is gated on the shift BEING overnight, so against his
@@ -20,7 +20,7 @@ namespace AttendanceQR.Application.Tests;
 /// </summary>
 public class ShiftOverrideTests
 {
-    private static readonly Guid Vuqar = Guid.Parse("6417dd2f-dd1f-4ea5-be50-b2f41260a3e9");
+    private static readonly Guid Worker = Guid.Parse("11111111-1111-4111-8111-111111111111");
     private static readonly Guid DayShift = Guid.Parse("22222222-2222-4222-8222-222222222222");
     private static readonly Guid NightShift = Guid.Parse("33333333-3333-4333-8333-333333333333");
     private static readonly DateOnly Saturday = new(2026, 9, 5);
@@ -52,8 +52,8 @@ public class ShiftOverrideTests
     public void With_no_override_the_person_keeps_their_own_shift()
     {
         var map = MapWith();
-        Assert.Equal(DayShift, map.EffectiveScheduleId(Vuqar, Saturday, DayShift));
-        Assert.Null(map.On(Vuqar, Saturday));
+        Assert.Equal(DayShift, map.EffectiveScheduleId(Worker, Saturday, DayShift));
+        Assert.Null(map.On(Worker, Saturday));
         Assert.True(map.IsEmpty);
     }
 
@@ -61,10 +61,10 @@ public class ShiftOverrideTests
     public void An_override_replaces_the_shift_for_THAT_DAY_only()
     {
         // The whole point: Saturday is the cover, Sunday is his own life again.
-        var map = MapWith((Vuqar, Saturday, NightShift));
+        var map = MapWith((Worker, Saturday, NightShift));
 
-        Assert.Equal(NightShift, map.EffectiveScheduleId(Vuqar, Saturday, DayShift));
-        Assert.Equal(DayShift, map.EffectiveScheduleId(Vuqar, Sunday, DayShift));
+        Assert.Equal(NightShift, map.EffectiveScheduleId(Worker, Saturday, DayShift));
+        Assert.Equal(DayShift, map.EffectiveScheduleId(Worker, Sunday, DayShift));
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public class ShiftOverrideTests
         // A cover is not a change to the rota. The guard who was on rest, and everybody else at the
         // branch, must be untouched by it.
         var someoneElse = Guid.NewGuid();
-        var map = MapWith((Vuqar, Saturday, NightShift));
+        var map = MapWith((Worker, Saturday, NightShift));
 
         Assert.Equal(DayShift, map.EffectiveScheduleId(someoneElse, Saturday, DayShift));
     }
@@ -86,12 +86,12 @@ public class ShiftOverrideTests
         // midnight, so it does.
         var schedules = Catalogue();
         var branch = Branch();
-        var map = MapWith((Vuqar, Saturday, NightShift));
+        var map = MapWith((Worker, Saturday, NightShift));
 
         var ownShift = EffectiveShift.Resolve(
             null, null, null, 0, null, schedules[DayShift], branch);
         var coverShift = EffectiveShift.Resolve(
-            null, null, null, 0, null, map.ScheduleFor(Vuqar, Saturday, DayShift, schedules), branch);
+            null, null, null, 0, null, map.ScheduleFor(Worker, Saturday, DayShift, schedules), branch);
 
         Assert.False(ownShift.IsOvernightOn(Saturday));   // 13:00 → 23:00, the night was judged by this
         Assert.True(coverShift.IsOvernightOn(Saturday));  // 21:00 → 07:00, and now it is judged by this
@@ -103,9 +103,9 @@ public class ShiftOverrideTests
         // Most people carry no ScheduleId — their hours come from the branch. A cover night has to
         // work for them too, or the feature only serves the half of the company already on a rota.
         var schedules = Catalogue();
-        var map = MapWith((Vuqar, Saturday, NightShift));
+        var map = MapWith((Worker, Saturday, NightShift));
 
-        var resolved = map.ScheduleFor(Vuqar, Saturday, ownScheduleId: null, schedules);
+        var resolved = map.ScheduleFor(Worker, Saturday, ownScheduleId: null, schedules);
 
         Assert.NotNull(resolved);
         Assert.Equal(NightShift, resolved!.Id);
@@ -116,8 +116,8 @@ public class ShiftOverrideTests
     {
         // The row points at a schedule an admin later deleted. The day must resolve to the branch's
         // hours — the older behaviour — not blow up the tabel for everybody in the month.
-        var map = MapWith((Vuqar, Saturday, Guid.NewGuid()));
+        var map = MapWith((Worker, Saturday, Guid.NewGuid()));
 
-        Assert.Null(map.ScheduleFor(Vuqar, Saturday, DayShift, Catalogue()));
+        Assert.Null(map.ScheduleFor(Worker, Saturday, DayShift, Catalogue()));
     }
 }

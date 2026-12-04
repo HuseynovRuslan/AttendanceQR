@@ -222,7 +222,7 @@ public class DeviceRefusalTests
     [Fact]
     public async Task The_fourth_new_phone_in_thirty_days_is_refused_and_the_refusal_names_the_allowance()
     {
-        // Mirəziz Mirsadıqov's September: three contexts adopted in four days, then a fourth refused —
+        // One worker's September: three contexts adopted in four days, then a fourth refused —
         // and until now he and the admin were both told only «Bu cihaz hesabınıza bağlı deyil».
         using var h = new Harness();
         h.AutoBound("ctx-1", 18);
@@ -239,7 +239,7 @@ public class DeviceRefusalTests
     [Fact]
     public async Task After_an_approval_the_poster_adopts_the_next_new_phone_itself()
     {
-        // Bayramov Musa, 03.10.2026: his morning request was approved at 13:37, and at 13:41 his phone
+        // One worker, 03.10.2026: his morning request was approved at 13:37, and at 13:41 his phone
         // was somebody new again. The approval now reopens the allowance, so that phone gets in.
         using var h = new Harness();
         h.AutoBound("ctx-1", 24);

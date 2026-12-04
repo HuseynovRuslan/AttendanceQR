@@ -6,9 +6,9 @@ namespace AttendanceQR.Application.Tests;
 /// <summary>
 /// The night shift's two-date day, and the scans it makes ambiguous.
 ///
-/// Written from three people's real mornings on 2026-09-08. Hacıyeva Güllü (21:00–07:00) closed her
-/// night at 06:05 and scanned once more at 09:35; Aleksey Belyayev (18:00–08:00) at 10:28; Əliyev
-/// Bəhrəm at 08:00. Each of those extra scans opened a day that would have swallowed that night's
+/// Written from three people's real mornings on 2026-09-08. The first (21:00–07:00) closed her
+/// night at 06:05 and scanned once more at 09:35; the second (18:00–08:00) at 10:28; the third
+/// at 08:00. Each of those extra scans opened a day that would have swallowed that night's
 /// work — the evening arrival read as the stray's check-out, twelve hours of "work" spent asleep at
 /// home, and the shift actually worked never opened at all.
 /// </summary>
@@ -22,7 +22,7 @@ public class NightScanRulesTests
     [Fact]
     public void A_second_morning_scan_after_the_night_was_closed_is_a_repeat()
     {
-        // Güllü: out at 06:05, scanned again at 09:35. Her exit is already on the books.
+        // The first: out at 06:05, scanned again at 09:35. Her exit is already on the books.
         Assert.True(NightScanRules.IsRepeatOfThisMorningsExit(
             new TimeOnly(9, 35), Today, todayShiftIsOvernight: true, nightClosedOnLocalDate: Today));
     }
@@ -35,7 +35,7 @@ public class NightScanRulesTests
         Assert.False(NightScanRules.IsRepeatOfThisMorningsExit(
             new TimeOnly(8, 0), Today, todayShiftIsOvernight: true, nightClosedOnLocalDate: null));
 
-        // Closed, but yesterday — a different night, not this morning's. Əliyev Bəhrəm's shape.
+        // Closed, but yesterday — a different night, not this morning's. The third one's shape.
         Assert.False(NightScanRules.IsRepeatOfThisMorningsExit(
             new TimeOnly(8, 0), Today, todayShiftIsOvernight: true, nightClosedOnLocalDate: Yesterday));
     }
@@ -60,11 +60,11 @@ public class NightScanRulesTests
     [Fact]
     public void The_evening_arrival_wins_over_a_stray_opened_that_morning()
     {
-        // Güllü at 21:30 with 09:35 sitting open: this is her arrival, not the stray's departure.
+        // The first at 21:30 with 09:35 sitting open: this is her arrival, not the stray's departure.
         Assert.True(NightScanRules.IsEveningArrivalOverStrayDay(
             new TimeOnly(21, 30), new TimeOnly(21, 0), isOvernight: true, openCheckInLocal: new TimeOnly(9, 35)));
 
-        // Aleksey: 18:00–08:00, stray at 10:28, arrives 18:05.
+        // The second: 18:00–08:00, stray at 10:28, arrives 18:05.
         Assert.True(NightScanRules.IsEveningArrivalOverStrayDay(
             new TimeOnly(18, 5), new TimeOnly(18, 0), isOvernight: true, openCheckInLocal: new TimeOnly(10, 28)));
     }

@@ -155,9 +155,9 @@ describe('ordering the board', () => {
   })
 
   it('falls back to the name so equal rows never shuffle between renders', () => {
-    const rows = [row('Bəbirov', { position: 'Bağban' }), row('Abbasov', { position: 'Bağban' })]
+    const rows = [row('Bədəlov', { position: 'Bağban' }), row('Abbasov', { position: 'Bağban' })]
 
-    expect(sortRows(rows, 'position', false).map((r) => r.employeeName)).toEqual(['Abbasov', 'Bəbirov'])
+    expect(sortRows(rows, 'position', false).map((r) => r.employeeName)).toEqual(['Abbasov', 'Bədəlov'])
   })
 
   it('sorts a missing job title as empty rather than dropping the row', () => {

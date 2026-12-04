@@ -89,4 +89,6 @@ export const REJECT_CODE_TEXT: Record<string, string> = {
   ForgottenCheckOutToday: 'bu günün girişi açıq qalıb',
   // A scan older than the arrival the server already has — a flexible session, or (since 04.12.2026) a fixed day.
   OutOfOrder: 'skan vaxtı serverdəki girişdən əvvəldir',
+  // The server kept failing on it (a bug on our side, audit 03.12.2026 P1-1); set aside after an hour of retries.
+  ServerError: 'serverdə xəta baş verdi',
 }

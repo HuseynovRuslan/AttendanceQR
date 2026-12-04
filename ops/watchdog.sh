@@ -123,7 +123,13 @@ fi
 # Silent degradation of the paid/optional pipelines. Neither stops a check-in (by design), which is
 # exactly why nobody would notice: face checks quietly pile up NotChecked, photos quietly burn their
 # retry budget. A burst of failures in the last 15 minutes is a human's problem, not a log line's.
-FACE_FAILS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 | grep -c "FaceMatchWorker: processing" || true)
+#
+# The face line it counted, «FaceMatchWorker: processing … failed», is written only when an exception escapes the
+# worker — and RekognitionFaceMatchService catches every AWS error itself and logs it as «Face match: CompareFaces
+# failed» / «Face match: DetectFaces failed». So a dead key, an exhausted quota or an unpaid bill never reached this
+# count (audit 03.12.2026, P1-5). Both are counted now.
+FACE_FAILS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 \
+  | grep -cE "Face match: (CompareFaces|DetectFaces) failed|FaceMatchWorker: processing .* failed" || true)
 if [ "${FACE_FAILS:-0}" -ge 10 ]; then
   problem face-match "Rekognition: ${FACE_FAILS} failed face checks in 15m — keys/quota/billing?"
 else
@@ -134,4 +140,15 @@ if [ "${PHOTO_FAILS:-0}" -ge 1 ]; then
   problem photo-perm "${PHOTO_FAILS} selfie(s) PERMANENTLY failed to upload in 15m — R2 down >5h or misconfigured"
 else
   resolved photo-perm "photo uploads healthy again"
+fi
+
+# Requests the API failed on itself — an unhandled exception, answered 500 { error: "ServerError" } (ServerErrors).
+# /health can be green through all of them: it runs one query, and a bug in the scan path is not in it. A scan that
+# 500s is a person who could not record that they came to work, so a handful in 15 minutes is worth a message.
+SERVER_ERRORS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 \
+  | grep -c "An unhandled exception has occurred while executing the request" || true)
+if [ "${SERVER_ERRORS:-0}" -ge 5 ]; then
+  problem server-errors "API: ${SERVER_ERRORS} unhandled exceptions (HTTP 500) in 15m — docker logs attendanceqr-backend-1"
+else
+  resolved server-errors "API errors back to normal"
 fi

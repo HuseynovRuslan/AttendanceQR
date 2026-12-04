@@ -25,7 +25,7 @@ export function PrivacyPage() {
         <Section title="Nə toplanır">
           <List
             items={[
-              ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır.'],
+              ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
               ['📸 Giriş şəkli', 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
               // Listed separately from the check-in photo on purpose: this one is OPTIONAL, chosen by
               // the employee, and compared to nothing. Saying so is the difference between a notice
@@ -35,6 +35,8 @@ export function PrivacyPage() {
               ['💼 İş məlumatları', 'Ad, vəzifə, filial, telefon, əməkhaqqı.'],
               ['📱 Cihaz', 'Telefonunuzun brauzer identifikatoru — başqasının sizin yerinizə giriş etməsinin qarşısını almaq üçün.'],
               ['🔑 PIN', 'Yalnız şifrələnmiş formada saxlanılır — açıq mətndə heç yerdə yoxdur.'],
+              // Since 04.12.2026 (audit P1-5, owner's answer «Bəli, adsız»): the scan's timings and the app's errors.
+              ['📊 Texniki ölçmə (adsız)', 'Skanın hər addımının müddəti, telefon modeli, internet növü və tətbiq xətaları — adınız, yeriniz və şəkliniz olmadan. Tətbiqi zəif telefonlarda sürətləndirmək üçün; 90 gün saxlanılır.'],
             ]}
           />
         </Section>

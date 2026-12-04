@@ -110,8 +110,8 @@ public class AdminAttendanceController : ControllerBase
         // The list is what a manager SEES — every day scanned at their branches — but closing one goes
         // through CanManageEmployeeAsync, which stops at plain staff of their own branches. So their own
         // forgotten day and a fellow manager's sat at the top of this list, took a time, and answered
-        // «Bağlanmadı» with no reason (Alıyev Nihat, 2026-09-14: five such rows — three Bəbirov Vüsal's,
-        // one Əmirov Aydın's, one his own). Each row now says whether THIS caller may close it, by the
+        // «Bağlanmadı» with no reason (one manager, 2026-09-14: five such rows — three of one colleague's,
+        // one of another's, one his own). Each row now says whether THIS caller may close it, by the
         // same rule the write applies, so the screen can say «admin bağlamalıdır» instead of failing.
         var me = User.EmployeeId();
         return Ok(rows.Select(x => new
