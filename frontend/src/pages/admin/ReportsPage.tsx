@@ -9,9 +9,11 @@ import {
 } from '../../api/admin'
 import { IconDownload, IconX } from '../../components/icons'
 import { fmtHM } from '../../lib/format'
+import { companyDate } from '../../lib/att'
 
-const todayIso = () => new Date().toISOString().slice(0, 10)
-const daysAgoIso = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
+// The company's dates: UTC's «today» is still yesterday from 00:00 to 04:00 in Baku (audit P1-C).
+const todayIso = () => companyDate()
+const daysAgoIso = (n: number) => companyDate(new Date(Date.now() - n * 86_400_000))
 
 // Worked/overtime come as decimal hours (e.g. 0.32 = ~19 min, 8.53 = 8 s 32 dəq). A bare "0.32" reads
 // like minutes and confuses everyone — show real "saat/dəq" instead.

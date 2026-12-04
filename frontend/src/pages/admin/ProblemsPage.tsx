@@ -4,6 +4,7 @@ import { getStuckDevices, getProblems, type ProblemRow, type ProblemsReport , ty
 import { ProblemsMap, parseRejectPoints } from './ProblemsMap'
 import { IconX } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
+import { companyDate } from '../../lib/att'
 
 /** Reason → human label + colour. `blocking` = the employee genuinely could NOT check in/out. */
 const REASON: Record<string, { label: string; cls: string; blocking?: boolean }> = {
@@ -155,7 +156,8 @@ export function ProblemsPage() {
   for (const r of rows) {
     if (!meta(r.reason).blocking) continue
     const key = `${r.employeeId ?? r.employeeName}|${r.reason}`
-    const day = r.atUtc.slice(0, 10)
+    // The company's day: the UTC date put anything between 00:00 and 04:00 in Baku on the day before (audit P1-C).
+    const day = companyDate(new Date(r.atUtc))
     const cur = recurringMap.get(key)
     if (cur) {
       cur.count++
@@ -356,7 +358,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
           <tbody>
             {rows.map((r: ProblemRow, i) => (
               <tr key={`${r.atUtc}-${i}`}>
-                <td data-label="Vaxt" className="mono">{fmtDay(r.atUtc.slice(0, 10))} {fmtTime(r.atUtc)}</td>
+                <td data-label="Vaxt" className="mono">{fmtDay(companyDate(new Date(r.atUtc)))} {fmtTime(r.atUtc)}</td>
                 <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}><EmployeeLink id={r.employeeId} name={r.employeeName} /></td>
                 <td data-label="Filial">{r.locationName}</td>
                 <td data-label="Əməliyyat">{ACTION_AZ[r.action] ?? r.action}</td>
