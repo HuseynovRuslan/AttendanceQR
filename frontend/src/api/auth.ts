@@ -16,6 +16,20 @@ export interface ApiErrorBody {
   remaining?: number
 }
 
+/**
+ * What a login answers with 403 «AccountDeactivated»: the right PIN, for an account that has been switched off.
+ *
+ * It used to read «Nömrə və ya PIN yanlışdır» like every other refusal, so the person tried again, ran into the
+ * attempt lock, and their manager looked for a PIN problem that was not there (04.12.2026). A wrong PIN still reads
+ * the same whoever's number it is — only somebody who typed the account's own PIN is told it is off.
+ */
+export const ACCOUNT_DEACTIVATED_TEXT = 'Hesabınız deaktiv edilib. Rəhbərinizə və ya şirkətin admininə müraciət edin.'
+
+export function isAccountDeactivated(status: number, data: unknown): boolean {
+  return status === 403 && typeof data === 'object' && data !== null
+    && (data as Partial<ApiErrorBody>).error === 'AccountDeactivated'
+}
+
 /** POST /api/auth/login — email + password → JWT. Tenant comes from the subdomain (web). */
 export function login(email: string, password: string) {
   return apiRequest<TokenResponse | ApiErrorBody>('/api/auth/login', {

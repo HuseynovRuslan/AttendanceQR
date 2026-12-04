@@ -22,11 +22,13 @@ namespace AttendanceQR.Application.Tests;
 /// day, and the one place where being helpful is a security bug.
 ///
 /// The parts worth pinning are the ones that are invisible from the outside: a wrong PIN, an unknown
-/// number, a deactivated account and a not-yet-activated one all have to answer THE SAME WAY, because
-/// any difference tells a stranger which phone numbers belong to real staff. The rest is the plumbing
-/// people actually notice — logging in by phone number as well as by email (staff have phones, not
-/// email), the per-identifier lockout, and the per-IP cap that exists because a whole site shares one
-/// router.
+/// number, a deactivated account and a not-yet-activated one all have to answer THE SAME WAY to anybody
+/// without the account's PIN, because any difference tells a stranger which phone numbers belong to real
+/// staff. The one difference (04.12.2026): the RIGHT PIN for a switched-off account is told so — only the
+/// owner knows it, and «wrong PIN» sent them round to the attempt lock and their manager looking for a PIN
+/// problem that was not there. The rest is the plumbing people actually notice — logging in by phone number
+/// as well as by email (staff have phones, not email), the per-identifier lockout, and the per-IP cap that
+/// exists because a whole site shares one router.
 ///
 /// Not covered here on purpose: PIN strength (PinRulesTests), the lockout store's own arithmetic
 /// (LoginLockoutStoreTests), the tenant-less native-app path (ForgotPinAppShellTests covers the
@@ -66,7 +68,7 @@ public class LoginEndpointTests
 
             // The everyday account: a phone number, an email, an activated and active row.
             Db.Employees.Add(Person(EmployeeId, TenantA, "Adi Isci", "isci@a.local", "+994501234567", active: true, activated: true));
-            // Deactivated — the CleanFix lockout taught us this must fail like a wrong PIN, not differently.
+            // Deactivated. Refused like a wrong PIN to anybody without its PIN; told it is switched off with it.
             Db.Employees.Add(Person(InactiveId, TenantA, "Deaktiv", "deaktiv@a.local", "+994501111111", active: false, activated: true));
             // Invited but never activated: the temp-PIN flow owns this account until they set a PIN.
             Db.Employees.Add(Person(NotActivatedId, TenantA, "Aktivlesmemis", "yeni@a.local", "+994502222222", active: true, activated: false));
@@ -98,6 +100,21 @@ public class LoginEndpointTests
 
         public Task<IActionResult> Login(string identifier, string pin) =>
             Controller.Login(new LoginRequest(identifier, pin));
+
+        /// <summary>The native app's door: no subdomain, the account found across every company.</summary>
+        public Task<IActionResult> AppLogin(string identifier, string pin) =>
+            Controller.AppLogin(new LoginRequest(identifier, pin));
+
+        /// <summary>Another account answering to <paramref name="phone"/>, in <paramref name="tenantId"/>, with its own PIN.</summary>
+        public Guid AddPerson(Guid tenantId, string phone, string pin, bool active)
+        {
+            var id = Guid.NewGuid();
+            var person = Person(id, tenantId, "Elave", $"{id:N}@x.local", phone, active, activated: true);
+            person.PasswordHash = "hashed:" + pin;
+            Db.Employees.Add(person);
+            Db.SaveChanges();
+            return id;
+        }
 
         public void Dispose()
         {
@@ -239,13 +256,55 @@ public class LoginEndpointTests
     }
 
     [Fact]
-    public async Task A_deactivated_account_is_refused_the_same_way()
+    public async Task A_deactivated_account_with_a_wrong_pin_is_refused_exactly_like_any_wrong_pin()
     {
+        // Without the account's PIN nothing says it exists, let alone that it is switched off.
+        using var h = new Harness();
+        var deactivated = FailureOf(await h.Login("+994501111111", WrongPin));
+        var unknown = FailureOf(await h.Login("+994509999999", WrongPin));
+
+        Assert.Equal((StatusCodes.Status401Unauthorized, "InvalidCredentials"), deactivated);
+        Assert.Equal(unknown, deactivated);
+        Assert.Equal(2, h.Lockout.Failures.Count);
+    }
+
+    [Fact]
+    public async Task A_deactivated_account_with_its_own_pin_is_told_it_is_switched_off()
+    {
+        // Liman, 04.12.2026: three accounts switched off; one belonged to somebody still at work, who typed the right
+        // PIN, read «wrong PIN», and tried again into the attempt lock. The owner is told — nobody else can be.
         using var h = new Harness();
         var (status, error) = FailureOf(await h.Login("+994501111111", RightPin));
 
-        Assert.Equal(StatusCodes.Status401Unauthorized, status);
-        Assert.Equal("InvalidCredentials", error);
+        Assert.Equal(StatusCodes.Status403Forbidden, status);
+        Assert.Equal("AccountDeactivated", error);
+        // Not a guess, so not a failed attempt; and nothing was let in, so not a success either.
+        Assert.Empty(h.Lockout.Failures);
+        Assert.Empty(h.Lockout.Successes);
+    }
+
+    [Fact]
+    public async Task The_app_shell_tells_a_switched_off_account_with_its_own_pin_and_nobody_else()
+    {
+        using var h = new Harness();
+
+        Assert.Equal((StatusCodes.Status403Forbidden, "AccountDeactivated"), FailureOf(await h.AppLogin("+994501111111", RightPin)));
+        Assert.Equal(FailureOf(await h.AppLogin("+994509999999", WrongPin)), FailureOf(await h.AppLogin("+994501111111", WrongPin)));
+        // Never activated: the right PIN still reads as a wrong one, as before.
+        Assert.Equal((StatusCodes.Status401Unauthorized, "InvalidCredentials"), FailureOf(await h.AppLogin("+994502222222", RightPin)));
+    }
+
+    [Fact]
+    public async Task A_number_that_moved_to_another_company_is_not_told_its_old_account_is_off()
+    {
+        // Off at company A, working at company B under the same number with a new PIN. Typing the old PIN by habit must
+        // not say «your account is switched off» — theirs is not; it is «wrong PIN», as it always was.
+        using var h = new Harness();
+        const string NewPin = "8461";
+        var atB = h.AddPerson(TenantB, "+994501111111", NewPin, active: true);
+
+        Assert.Equal((StatusCodes.Status401Unauthorized, "InvalidCredentials"), FailureOf(await h.AppLogin("+994501111111", RightPin)));
+        Assert.Equal("token-for:" + atB, TokenOf(await h.AppLogin("+994501111111", NewPin)));
     }
 
     [Fact]

@@ -215,9 +215,12 @@ public partial class AuthController : ControllerBase
         // Verify against each candidate (and a decoy when there are none) so timing doesn't leak whether
         // the identifier exists. A login succeeds only if EXACTLY ONE active, activated account's PIN
         // matches — an identifier+PIN that collides across two companies is ambiguous and rejected, not
-        // guessed. Identical failure response for every case (unknown, wrong PIN, inactive, ambiguous).
+        // guessed. Identical failure response for every case (unknown, wrong PIN, inactive with a wrong
+        // PIN, ambiguous) — except the right PIN for a switched-off account, below.
         Employee? matched = null;
         var matches = 0;
+        var switchedOffMatches = 0;
+        var anyoneActive = false;
         if (candidates.Count == 0)
         {
             _passwordHasher.Verify(decoy, request.Password);
@@ -227,11 +230,19 @@ public partial class AuthController : ControllerBase
             foreach (var c in candidates)
             {
                 var hash = string.IsNullOrEmpty(c.PasswordHash) ? decoy : c.PasswordHash;
-                var ok = _passwordHasher.Verify(hash, request.Password)
-                         && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
+                var pinOk = _passwordHasher.Verify(hash, request.Password);
+                var ok = pinOk && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
                 if (ok) { matched = c; matches++; }
+                else if (SwitchedOff(c, pinOk)) switchedOffMatches++;
+                anyoneActive |= c.IsActive && c.ActivatedAtUtc is not null;
             }
         }
+
+        // The right PIN for a switched-off account (see SwitchedOff) — said only when nobody ACTIVE answers to this
+        // number anywhere. A number left behind by somebody who moved to another of our companies must not tell the
+        // person using it today, typing their old PIN by habit, that their account is off: theirs is not.
+        if (matches == 0 && switchedOffMatches == 1 && !anyoneActive)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
 
         if (matched is null || matches != 1)
         {
@@ -326,8 +337,12 @@ public partial class AuthController : ControllerBase
                        && employee.ActivatedAtUtc is not null
                        && passwordOk;
 
-        // Identical response for every failure mode (unknown email, wrong password, inactive…) — the
-        // remaining-attempts count leaks nothing about which, only how close THIS bucket is to a lock,
+        // The right PIN for an account that has been switched off: say so (see SwitchedOff).
+        if (!canLogin && SwitchedOff(employee, passwordOk))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
+
+        // Identical response for every other failure mode (unknown email, wrong password, inactive with a wrong
+        // PIN…) — the remaining-attempts count leaks nothing about which, only how close THIS bucket is to a lock,
         // which the attacker could count anyway. It lets a real employee see "2 tries left" before the
         // cool-off, instead of being surprised by it.
         if (!canLogin)
@@ -349,6 +364,20 @@ public partial class AuthController : ControllerBase
         await CloseMootPinRequestsAsync(employee!.Id);
         return Ok(new { token = _jwtService.GenerateToken(employee!) });
     }
+
+    /// <summary>
+    /// The right PIN for an activated account that has been switched off (<see cref="Employee.IsActive"/> false).
+    ///
+    /// Answered «AccountDeactivated» since 04.12.2026, not «InvalidCredentials». Every refusal used to look the same,
+    /// and the person at the door — the account's owner, who knew their PIN — read «wrong PIN», tried again, ran into
+    /// the attempt lock, and their manager went looking for a PIN problem that was not there (CleanFix in July, Liman
+    /// in December: «their PIN was never the problem»). The reason the answers were made identical still holds: a
+    /// stranger enumerating numbers must not learn which belong to real staff, and without the account's PIN every
+    /// answer is still the same. Only somebody who knows the PIN learns the account is off — and the owner is who that
+    /// is meant for. Not counted as a failed attempt (it is not a guess), nor as a success (nothing was let in).
+    /// </summary>
+    private static bool SwitchedOff(Employee? employee, bool pinOk) =>
+        pinOk && employee is { IsActive: false, ActivatedAtUtc: not null } && !string.IsNullOrEmpty(employee.PasswordHash);
 
     // The per-IP throttle namespace for the PIN-recovery endpoints. It has to be computed BEFORE any
     // lookup — the whole point of the cap is that an over-limit call does no DB work at all — so when
