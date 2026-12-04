@@ -126,7 +126,7 @@ const loadScanner = memoizeModule(() => import('html5-qrcode'))
  * The scanner, told that it is looking for a QR code and nothing else.
  *
  * Left to itself html5-qrcode tries every format it knows on every frame — a dozen kinds of shop
- * barcode before and after the QR. The poster is a QR code and so is the Kitabxana sign-in; on an
+ * barcode before and after the QR. The poster is a QR code; on an
  * old phone the other formats are most of the work the decoder does, ten times a second, on the same
  * thread that draws the screen.
  */
@@ -1500,16 +1500,6 @@ export function ScanPage() {
   async function onDecoded(text: string) {
     // Busy with a scan already — or the camera is up but the checks are not through yet.
     if (busyRef.current || !checksPassedRef.current) return
-    // Kitabxana 2.0 sign-in, not a check-in. The kiosk at book.qrlog.az shows this QR so an employee
-    // can start a quiz without typing their name and phone; we vouch for them and send them back to
-    // the screen. Checked before the poster-shape test, which would otherwise write it off as a
-    // foreign QR, and returned before `proceed`, so no selfie, location or attendance record is ever
-    // involved. Nobody is photographed for a quiz.
-    const kitabxana = /^https?:\/\/book\.qrlog\.az\/qr\/([0-9a-f]{8,64})$/i.exec(text.trim())
-    if (kitabxana) {
-      await signInToKitabxana(kitabxana[1])
-      return
-    }
 
     // A decode that does not even have the token's shape never leaves the phone. No error, no
     // stopped camera — the next frame is another chance, which is how a scanner should feel. It
@@ -1522,49 +1512,6 @@ export function ScanPage() {
       return
     }
     await proceed(text)
-  }
-
-  /**
-   * Vouches for this employee to Kitabxana 2.0 so its kiosk can fill in their name and phone.
-   *
-   * Only the code travels: who they are is settled by their own token, on the server, which is also
-   * where the shared signature is computed. Nothing here is an attendance event, so the camera is
-   * released and the result card is final - the quiz continues on the kiosk screen, not on the phone.
-   */
-  async function signInToKitabxana(code: string) {
-    busyRef.current = true
-    try {
-      await stopCamera()
-      setPhase('processing')
-      const { status } = await apiRequest('/api/kitabxana/sign-in', { method: 'POST', body: { code } })
-      if (status === 204) {
-        successFeedback()
-        setResult({
-          tone: 'green',
-          title: 'Kitabxana 2.0-a daxil oldunuz',
-          detail: 'Adınız və nömrəniz ekranda dolduruldu. Yarışa başlamaq üçün ekrana baxın.',
-          final: true,
-        })
-      } else {
-        errorFeedback()
-        setResult({
-          tone: 'red',
-          title: status === 409 ? 'QR kodun vaxtı bitib' : 'Giriş alınmadı',
-          detail: status === 409
-            ? 'Ekrandan yeni QR kod alın və yenidən oxudun.'
-            : 'Bir az sonra yenidən cəhd edin və ya məlumatlarınızı ekranda əl ilə yazın.',
-          final: true,
-        })
-      }
-    } catch {
-      errorFeedback()
-      setResult({ tone: 'red', title: 'Şəbəkə xətası', detail: 'Serverə qoşulmaq mümkün olmadı.', final: true })
-    } finally {
-      setPhase('done')
-      // As after a finished check-in: keep the card up instead of restarting the camera.
-      scanDoneRef.current = true
-      busyRef.current = false
-    }
   }
 
   /**

@@ -54,12 +54,8 @@ const BillingPage = lazy(() => import('./pages/admin/BillingPage').then(m => ({ 
 const AnnouncementsPage = lazy(() => import('./pages/admin/AnnouncementsPage').then(m => ({ default: m.AnnouncementsPage })))
 const BirthdaysPage = lazy(() => import('./pages/admin/BirthdaysPage').then(m => ({ default: m.BirthdaysPage })))
 const VotePage = lazy(() => import('./pages/VotePage').then(m => ({ default: m.VotePage })))
-// Reached only from a Kitabxana 2.0 link on the same phone; no employee's cold start should pay for it.
-const KitabxanaSignInPage = lazy(() => import('./pages/KitabxanaSignInPage').then(m => ({ default: m.KitabxanaSignInPage })))
-// The Kitabxana and PRIZMA camera screens (Menu → Xidmətlər) were removed on the owner's word, 04.12.2026: «lazım
-// deyil». Signing in to either from a link on this phone stays (/kitabxana, /signin/:app).
-// "QRLog ilə daxil ol" for another application of ours (PRIZMA): reached only from that app's link.
-const ExternalSignInPage = lazy(() => import('./pages/ExternalSignInPage').then(m => ({ default: m.ExternalSignInPage })))
+// Kitabxana 2.0 and PRIZMA are gone from QRLog — their camera screens, the link sign-ins (/kitabxana,
+// /signin/:app) and the scanner's Kitabxana QR — on the owner's word, 04.12.2026: «lazım deyil».
 const MyAreaPage = lazy(() => import('./pages/admin/MyAreaPage').then(m => ({ default: m.MyAreaPage })))
 const TabelPage = lazy(() => import('./pages/admin/TabelPage').then(m => ({ default: m.TabelPage })))
 const DailyReportPage = lazy(() => import('./pages/admin/DailyReportPage').then(m => ({ default: m.DailyReportPage })))
@@ -233,28 +229,6 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <HelpChatPage />
-          </ProtectedRoute>
-        }
-      />
-
-      {/* Kitabxana 2.0 sign-in from this very phone, where there is no QR to scan (the quiz links here
-          with the code). Behind the same guard as the scanner: it vouches for whoever is signed in. */}
-      <Route
-        path="/kitabxana"
-        element={
-          <ProtectedRoute>
-            <KitabxanaSignInPage />
-          </ProtectedRoute>
-        }
-      />
-
-      {/* Approving a sign-in to another of our applications (PRIZMA) from this phone — the Kitabxana approval
-          generalised. Same guard: it vouches for whoever is signed in here, after one deliberate tap. */}
-      <Route
-        path="/signin/:app"
-        element={
-          <ProtectedRoute>
-            <ExternalSignInPage />
           </ProtectedRoute>
         }
       />
