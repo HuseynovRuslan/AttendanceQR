@@ -88,15 +88,16 @@ internal sealed class PgScanRig : IAsyncDisposable
         return Database.Context(tenant, interceptors);
     }
 
-    /// <summary>The endpoint as <paramref name="employeeId"/> (default: the first employee) sees it at <paramref name="nowUtc"/>.</summary>
-    public AttendanceController Controller(AppDbContext db, DateTime nowUtc, Guid? employeeId = null)
+    /// <summary>The endpoint as <paramref name="employeeId"/> (default: the first employee) sees it at <paramref name="nowUtc"/>.
+    /// <paramref name="cache"/>: share one across requests, as production's singleton is (a fresh one by default).</summary>
+    public AttendanceController Controller(AppDbContext db, DateTime nowUtc, Guid? employeeId = null, IMemoryCache? cache = null)
     {
         var identity = new ClaimsIdentity([new Claim("sub", (employeeId ?? EmployeeId).ToString())], "test");
         return new AttendanceController(
             db, Qr, new AttendanceQueryService(db), new StubPhoto(), new StubFaceQueue(), new PhotoUploadQueue(),
             new StubFace(), new DeviceBindingOptions { AutoBind = true },
             new AppOptions { TimeZone = "Asia/Baku" },
-            new MemoryCache(new MemoryCacheOptions()),
+            cache ?? new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AttendanceController>.Instance,
             clock: new FixedClock(nowUtc))
         {
