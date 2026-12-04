@@ -104,6 +104,15 @@ export function setUnauthorizedHandler(handler: () => void): void {
 export interface ApiResponse<T> {
   status: number
   data: T
+  /** The API's own time for this request, from its Server-Timing header — undefined where it sent none. */
+  serverMs?: number
+}
+
+/** «app;dur=12.3» → 12.3. The API's Server-Timing (ServerTiming.cs); undefined for anything else. */
+export function serverTimingMs(header: string | null | undefined): number | undefined {
+  const match = header ? /(?:^|,)\s*app;(?:[^,]*;)?\s*dur=([\d.]+)/.exec(header) : null
+  const ms = match ? Number(match[1]) : NaN
+  return Number.isFinite(ms) ? ms : undefined
 }
 
 interface RequestOptions {
@@ -185,7 +194,9 @@ export async function apiRequest<T = unknown>(
     window.location.href = back
   }
 
-  return { status: res.status, data: data as T }
+  // Optional chaining: test doubles of fetch often answer without headers at all.
+  const serverMs = serverTimingMs(res.headers?.get?.('Server-Timing'))
+  return { status: res.status, data: data as T, ...(serverMs !== undefined ? { serverMs } : {}) }
 }
 
 // --- A support or view session that ran out ------------------------------------

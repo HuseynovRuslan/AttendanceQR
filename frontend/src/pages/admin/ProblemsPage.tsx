@@ -37,6 +37,11 @@ const REASON: Record<string, { label: string; cls: string; blocking?: boolean }>
   // this screen already splits off as the detail — without it the row is unactionable.
   OfflineRejected: { label: 'Oflayn skan qəbul edilmədi', cls: 'bg-red-100 text-red-700', blocking: true },
   OfflineExpired: { label: 'Oflayn skan gec göndərildi', cls: 'bg-red-100 text-red-700', blocking: true },
+  // The server itself failed on the scan (a bug, not the employee). Reported by the phone, because a server that throws
+  // writes no row of its own. The queued one was retried for an hour first, then set aside so it stopped holding the
+  // person's later scans; its day has to be entered by hand.
+  ServerError: { label: 'Serverdə xəta — skan yazılmadı', cls: 'bg-red-100 text-red-700', blocking: true },
+  OfflineServerError: { label: 'Oflayn skan serverdə xəta verdi', cls: 'bg-red-100 text-red-700', blocking: true },
   // Reported by the phone itself — the scan never reached the server.
   GpsPermissionDenied: { label: 'Məkan icazəsi verilməyib', cls: 'bg-red-100 text-red-700', blocking: true },
   GpsUnavailable: { label: 'Telefonda məkan bağlıdır', cls: 'bg-red-100 text-red-700', blocking: true },

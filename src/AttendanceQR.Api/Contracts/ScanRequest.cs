@@ -57,6 +57,15 @@ namespace AttendanceQR.Api.Contracts;
 /// longer than FlexibleScanRules.ConfirmAfterHours: "close" (yes, I am leaving now) or "new" (no — I forgot to sign out,
 /// I am arriving). Null until asked. No validation attribute on purpose: see the record-validation note above.
 /// </param>
+/// <param name="Accuracy">
+/// The phone's own ± metres for that position. Recorded with the record and shown to the admin past 100 m («kobud GPS»);
+/// it never decides the scan (audit 03.12.2026, P1-3). Null from older phones. Range-checked for the same reason as the
+/// coordinates — and a value outside it is dropped (see Scan), never a 400: a scan is not refused over a measurement.
+/// </param>
+/// <param name="MockLocation">
+/// The Android app found that a mock-location app supplied the position (audit P1-6). Null when nothing could say: a
+/// browser, an app built before 04.12.2026, a phone without the location permission. Advisory, like the face check.
+/// </param>
 public record ScanRequest(
     string? QrToken,
     string DeviceFingerprint,
@@ -67,4 +76,6 @@ public record ScanRequest(
     DateTime? ClientTimestampUtc = null,
     bool Offline = false,
     bool ConfirmEarlyCheckOut = false,
-    string? LongSession = null);
+    string? LongSession = null,
+    double? Accuracy = null,
+    bool? MockLocation = null);

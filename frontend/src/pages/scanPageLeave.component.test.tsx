@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissLeftScan, leftScanFor } from '../lib/leftScan'
+import { timingReport } from '../lib/scanTiming'
 
 /**
  * Closing the scan screen in the middle of a check-in — «Bağla», the back button, anything that takes the screen away.
@@ -28,6 +29,8 @@ const world = vi.hoisted(() => ({
   scans: [] as Record<string, unknown>[],
   /** While set, the server holds its answer to a scan until this settles. */
   hold: null as Promise<void> | null,
+  /** This many front-camera asks fail «busy» (NotReadableError) before one opens. */
+  busy: 0,
 }))
 
 const SUB = 'e1'
@@ -102,7 +105,7 @@ function close(view: ReturnType<typeof render>) {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
-  Object.assign(world, { frontDelay: 0, closed: false, asks: [], tracks: [], scans: [], hold: null })
+  Object.assign(world, { frontDelay: 0, closed: false, asks: [], tracks: [], scans: [], hold: null, busy: 0 })
   dismissLeftScan()
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
@@ -128,6 +131,10 @@ beforeEach(() => {
       getUserMedia: async () => {
         world.asks.push({ afterClose: world.closed })
         await new Promise((r) => setTimeout(r, world.frontDelay))
+        if (world.busy > 0) {
+          world.busy--
+          throw new DOMException('Could not start video source', 'NotReadableError')
+        }
         return frontCamera()
       },
     },
@@ -157,6 +164,31 @@ describe('a check-in whose screen stays open', () => {
     expect(String(world.scans[0].photoBase64)).toMatch(/^data:image\/jpeg/)
     expect(screen.getByText('Giriş qeydə alındı')).toBeTruthy()
     expect(leftScanFor(SUB)).toBeNull()
+  })
+})
+
+describe('a front camera the phone has not let go of yet (audit 03.12.2026, P1-9)', () => {
+  it('is asked for again, for longer — the check-in keeps its photo', async () => {
+    // The early ask and the next three answer «busy». The old code asked three times in all, then went without.
+    world.busy = 4
+    await tapCheckIn()
+    await steps(8000)
+
+    expect(world.asks).toHaveLength(5)
+    expect(world.scans).toHaveLength(1)
+    expect(String(world.scans[0].photoBase64)).toMatch(/^data:image\/jpeg/)
+    expect(world.tracks.every((t) => t.stopped)).toBe(true)
+  })
+
+  it('one that never frees itself costs at most 2.4 s more; the check-in goes without a photo, and says why', async () => {
+    world.busy = 99
+    await tapCheckIn()
+    await steps(8000)
+
+    expect(world.asks).toHaveLength(5)
+    expect(world.scans).toHaveLength(1)
+    expect(world.scans[0].photoBase64).toBeUndefined()
+    expect(timingReport()).toContain('şəkil yoxdur: busy')
   })
 })
 

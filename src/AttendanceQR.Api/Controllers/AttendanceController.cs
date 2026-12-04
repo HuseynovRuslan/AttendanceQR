@@ -49,7 +49,11 @@ public class AttendanceController : ControllerBase
          // trusted, so replaying it would have written the wrong DAY. Both used to be a silent delete
          // on the device: the employee saw "saved", the tabel said Qayıb, and nobody could connect
          // the two. These put the event where an admin can act on it.
-         "OfflineRejected", "OfflineExpired"];
+         "OfflineRejected", "OfflineExpired",
+         // This server failed on the scan (an unhandled exception, 500). ServerError = a live tap, told so on its
+         // card; OfflineServerError = a queued one that kept failing and was set aside so it stops holding the queue
+         // (audit 03.12.2026, P1-1). Neither became a record, and nothing on this server says so but the phone.
+         "ServerError", "OfflineServerError"];
 
     // A blocked employee retries over and over. Collapse the same (employee, reason) into one
     // incident for this long, so one stuck phone doesn't bury the day's real problems.
@@ -702,10 +706,22 @@ public class AttendanceController : ControllerBase
         return Accepted();
     }
 
+    /// <summary>
+    /// How sure the phone was of its position, and whether the Android app caught a mock-location app — for the
+    /// record this scan writes, at check-in or check-out (audit 03.12.2026, P1-3 and P1-6). A field rather than one
+    /// more parameter through every CheckInAsync/CheckOutAsync caller: a controller lives for one request, and these
+    /// describe that request. Measurements, never reasons to refuse: an accuracy that is not a sane number is dropped.
+    /// </summary>
+    private (int? Accuracy, bool? Mock) _place;
+
     [HttpPost("scan")]
     public async Task<IActionResult> Scan([FromBody] ScanRequest request)
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+        _place = (
+            request.Accuracy is double accuracy && double.IsFinite(accuracy) && accuracy is >= 0 and < 100_000
+                ? (int)Math.Round(accuracy) : null,
+            request.MockLocation);
 
         // Identity comes from the authenticated JWT ("sub" claim), never from the body.
         var employeeId = User.EmployeeId();
@@ -1357,6 +1373,9 @@ public class AttendanceController : ControllerBase
             // The position their scan passed the geofence with — for the dashboard map.
             CheckInLatitude = latitude,
             CheckInLongitude = longitude,
+            // How sure the phone was of it, and whether a mock-location app supplied it (see _place).
+            CheckInAccuracyMeters = _place.Accuracy,
+            CheckInMockLocation = _place.Mock,
         };
         _db.AttendanceRecords.Add(record);
         // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it.
@@ -1567,6 +1586,10 @@ public class AttendanceController : ControllerBase
                 var faces = await _faceMatch.DetectFaceCountAsync(bytes, ct);
                 record.FaceMatchStatus = faces switch
                 {
+                    // -1 is «the service could not say» (an AWS error). It fell into the last arm and was written as
+                    // MultiFace — somebody accused of bringing a crowd for a network blip (audit 03.12.2026, P2-7). An
+                    // error is not a verdict: the photo worker looks again before promoting anything.
+                    < 0 => FaceMatchStatus.Error,
                     0 => FaceMatchStatus.NoFace,
                     1 => FaceMatchStatus.NoReference,
                     _ => FaceMatchStatus.MultiFace,
@@ -1712,6 +1735,9 @@ public class AttendanceController : ControllerBase
         Guid? clientScanId = null, bool wasOffline = false, DateTime? submittedAtUtc = null)
     {
         record.CheckOutAtUtc = nowUtc;
+        // How sure the phone was of where it stood when it left, and whether a mock-location app supplied it (_place).
+        record.CheckOutAccuracyMeters = _place.Accuracy;
+        record.CheckOutMockLocation = _place.Mock;
         // OR-in the offline flag: a record is "offline" if EITHER its check-in or check-out was.
         if (wasOffline)
         {

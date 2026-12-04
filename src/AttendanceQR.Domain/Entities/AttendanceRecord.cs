@@ -88,6 +88,20 @@ public class AttendanceRecord : ITenantScoped
 
     public double? CheckInLongitude { get; set; }
 
+    // How sure the phone said it was of that position, in metres (its own ±), at check-in and at check-out. A coarse
+    // fix inside the fence is taken at once (owner's decision, 03.12.2026), so a ±700 m one can put somebody 600 m away
+    // on the branch; the server cannot tell without this. Recorded and shown as «kobud GPS», never refused (audit
+    // 03.12.2026, P1-3; owner's answer 04.12.2026). Null on older records, older phones' scans and admin-made ones.
+    public int? CheckInAccuracyMeters { get; set; }
+
+    public int? CheckOutAccuracyMeters { get; set; }
+
+    // The Android app found the position came from a mock-location app (audit P1-6; owner's answer 04.12.2026: «saxta
+    // GPS-i tut»). True only when the app said so; null when nobody could say — a browser, an older app.
+    public bool? CheckInMockLocation { get; set; }
+
+    public bool? CheckOutMockLocation { get; set; }
+
     // Set when an admin/manager created or changed this record BY HAND — an open-record close, a time
     // correction, an undo-checkout — to the employee id of whoever did it. Null for a normal scan.
     // Surfaced so a manually-entered giriş-çıxış is attributable ("Əl ilə — filankəs") instead of
