@@ -23,6 +23,12 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The largest body any endpoint takes. Kestrel's own default is 30 MB, and every JSON body is read whole into memory
+// before the action ever sees it — a photo endpoint checks «2 MB at most» only after the 30 MB string exists (audit
+// 03.12.2026, P2-6). The two file uploads keep their own, smaller, limits (ParseXlsx, the equipment import); the scan
+// has its own too. Nothing the app sends comes near this: a selfie is 40–100 KB.
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = 10 * 1024 * 1024);
+
 // EF Core / PostgreSQL. Connection string comes from appsettings.json. The pool is capped BELOW
 // Postgres max_connections (100 on the default image): Npgsql's own default is also 100, so one
 // saturated backend would consume every server slot and leave nothing for psql, backups or a second

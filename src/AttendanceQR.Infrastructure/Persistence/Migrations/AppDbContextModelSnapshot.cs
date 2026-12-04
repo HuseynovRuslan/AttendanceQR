@@ -368,6 +368,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId");
 
+                    b.HasIndex(new[] { "TenantId", "EmployeeId", "CheckOutAtUtc" }, "IX_AttendanceRecords_LastCheckOut")
+                        .HasFilter("\"CheckOutAtUtc\" IS NOT NULL");
+
                     b.HasIndex(new[] { "EmployeeId", "AttendanceDate" }, "IX_AttendanceRecords_OneOpenPerDay")
                         .IsUnique()
                         .HasFilter("\"CheckOutAtUtc\" IS NULL");
@@ -915,6 +918,8 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("EmployeeId", "DeviceFingerprint")
                         .IsUnique();
+
+                    b.HasIndex(new[] { "TenantId", "DeviceFingerprint" }, "IX_DeviceBindings_TenantId_DeviceFingerprint");
 
                     b.ToTable("DeviceBindings", (string)null);
                 });

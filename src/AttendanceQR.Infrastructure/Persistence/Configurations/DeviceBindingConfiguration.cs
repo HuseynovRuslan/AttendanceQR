@@ -35,5 +35,11 @@ public class DeviceBindingConfiguration : IEntityTypeConfiguration<DeviceBinding
         // IsActive=false and reactivated if that context ever comes back.
         builder.HasIndex(d => new { d.EmployeeId, d.DeviceFingerprint })
             .IsUnique();
+
+        // The other way round: «who else is on THIS phone?» — asked when a scan comes from a phone the person is not
+        // bound to yet (the shared-device rule, and the refusal's owner list). Led by the employee, the index above
+        // cannot answer it, so the company's bindings were read one by one (audit 03.12.2026, P2-9). TenantId first,
+        // like every index the global query filter has to use.
+        builder.HasIndex(d => new { d.TenantId, d.DeviceFingerprint }, "IX_DeviceBindings_TenantId_DeviceFingerprint");
     }
 }

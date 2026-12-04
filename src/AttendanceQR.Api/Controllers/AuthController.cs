@@ -31,13 +31,13 @@ public partial class AuthController : ControllerBase
     private readonly ILogger<AuthController> _logger;
     private readonly IStaffAlertQueue? _alerts;
 
-    // Per-IP throttle for the anonymous PIN-recovery endpoints — and "per IP" has to be read as very
-    // much coarser than it sounds. Two things widen it: a whole factory sits behind one NAT, and
-    // nothing in this API trusts X-Forwarded-For (there is no UseForwardedHeaders anywhere), so behind
-    // Caddy every request arrives from the proxy container's own address. In production this bucket is
-    // therefore closer to ONE for the whole platform than one per client. A cap sized as if it were
-    // per-person would black out recovery for everybody — which is precisely the failure it exists to
-    // prevent, because a mass lockout is when the most people need this path within one hour.
+    // Per-IP throttle for the anonymous PIN-recovery endpoints — and "per IP" has to be read as much
+    // coarser than it sounds: a whole factory sits behind one NAT. (Production does read the client's
+    // address — docker-compose.prod.yml sets ASPNETCORE_FORWARDEDHEADERS_ENABLED, which trusts Caddy's
+    // X-Forwarded-For. Where that is not set, every request arrives from the proxy container's own
+    // address and this bucket is ONE for the whole platform.) A cap sized as if it were per-person would
+    // black out recovery for everybody — which is precisely the failure it exists to prevent, because a
+    // mass lockout is when the most people need this path within one hour.
     //
     // Only requests that identified NOBODY are charged (see ForgotPin/ForgotPinVerify below). Probes,
     // whether enumerating identifiers or harvesting timings, are all misses by definition, so the cap
@@ -199,7 +199,7 @@ public partial class AuthController : ControllerBase
         var lockoutKey = $"applogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}";
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
-                new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
 
         var phone = PhoneNumbers.Normalize(identifier);
         var decoy = _decoyHash ??= _passwordHasher.Hash("decoy-password-for-timing-parity");
@@ -241,7 +241,7 @@ public partial class AuthController : ControllerBase
             var remaining = _lockoutStore.RecordFailure(lockoutKey);
             if (remaining <= 0)
                 return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
             return Unauthorized(new { error = "InvalidCredentials", remaining });
         }
 
@@ -307,7 +307,7 @@ public partial class AuthController : ControllerBase
         var lockoutKey = LoginIdentity.LockoutKey(_db.CurrentTenantId, request.Email);
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
-                new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
 
         // The identifier field carries an email OR a phone number — match either.
         var identifier = request.Email?.Trim() ?? string.Empty;
@@ -338,7 +338,7 @@ public partial class AuthController : ControllerBase
             var remaining = _lockoutStore.RecordFailure(lockoutKey);
             if (remaining <= 0)
                 return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
             return Unauthorized(new { error = "InvalidCredentials", remaining });
         }
 
@@ -720,7 +720,7 @@ public partial class AuthController : ControllerBase
         var lockoutKey = $"pinchange:{employee.Id}";
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
-                new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
 
         if (!_passwordHasher.Verify(employee.PasswordHash, request.CurrentPassword))
         {
@@ -729,7 +729,7 @@ public partial class AuthController : ControllerBase
             var remaining = _lockoutStore.RecordFailure(lockoutKey);
             if (remaining <= 0)
                 return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.LockoutMinutes });
+                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
             return BadRequest(new { error = "InvalidCurrentPassword", remaining });
         }
         _lockoutStore.RecordSuccess(lockoutKey);
