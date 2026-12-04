@@ -475,13 +475,13 @@ public class DailyReportTests
         using var w = new World();
         var mine = w.LocationId;
         var other = w.AddBranch("Başqa struktur");
-        var vuqar = w.AddManager(mine);
+        var manager = w.AddManager(mine);
         var whole = w.AddRecipient("Baş direktor", chatId: 1);                     // the admin's: whole company
         var own = w.AddRecipient("Struktur rəhbəri", chatId: 2, branches: mine);
         var mixed = w.AddRecipient("Hər ikisi", chatId: 3, branches: [mine, other]);
         var foreign = w.AddRecipient("Başqasının", chatId: 4, branches: other);
 
-        var screen = w.Screen(vuqar, EmployeeRole.Manager);
+        var screen = w.Screen(manager, EmployeeRole.Manager);
         var state = Json(await screen.Get());
         Assert.False(state.GetProperty("canWholeCompany").GetBoolean());
         var seen = state.GetProperty("recipients").EnumerateArray().Select(r => r.GetProperty("name").GetString()).ToList();
@@ -495,7 +495,7 @@ public class DailyReportTests
         var saved = w.Db.DailyReportRecipients.AsNoTracking().Single(r => r.Id == created.GetProperty("id").GetGuid());
         Assert.Equal(new TimeOnly(19, 15), saved.SendAtLocal);
         Assert.Equal(mine.ToString(), saved.LocationIds);
-        Assert.Equal(vuqar, saved.CreatedByEmployeeId);
+        Assert.Equal(manager, saved.CreatedByEmployeeId);
 
         // Somebody else's recipients are not there to touch — not even to look at.
         foreach (var id in new[] { whole.Id, mixed.Id, foreign.Id })

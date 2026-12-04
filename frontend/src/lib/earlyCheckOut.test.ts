@@ -5,7 +5,7 @@ const IN = '2026-09-16T03:38:00.000Z'   // 07:38 Baku
 const at = (min: number) => new Date(Date.parse(IN) + min * 60_000).toISOString()
 
 describe('asking «are you leaving?» before a scan is saved offline', () => {
-  it('asks for the tap six minutes after arriving — the one that closed Babayev Mustafa\'s day', () => {
+  it('asks for the tap six minutes after arriving — the one that closed a worker\'s day', () => {
     expect(isEarlyCheckOut(IN, at(6))).toBe(true)
   })
 

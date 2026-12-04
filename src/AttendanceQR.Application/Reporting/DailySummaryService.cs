@@ -184,8 +184,8 @@ public sealed class DailySummaryService : IDailySummaryService
             //   • a manager's «Qayıb yaz» — precisely the case this rule exists to answer;
             //   • an approved LEAVE. Skipping the day here threw the leave away: sixteen people at
             //     Bakı Abadlıq Xidməti had holidays, sick leave and a work trip entered by their
-            //     managers and NOTHING in the tabel for any of it — Abdullayev Elnur's eleven days of
-            //     sick leave, Kərimova Arzu's fifteen days of holiday, all of it silently absent from
+            //     managers and NOTHING in the tabel for any of it — one person's eleven days of
+            //     sick leave, another's fifteen days of holiday, all of it silently absent from
             //     the timesheet the accountant works from. The onboarding rule exists to stop a
             //     silence being read as absence; it was never meant to erase a decision.
             if (!marked.Contains(emp.Id)

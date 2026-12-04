@@ -921,7 +921,7 @@ public class AttendanceController : ControllerBase
             //
             // The shift asked about is YESTERDAY's, not today's. They are the same for everybody on a
             // standing rota — and different for exactly the person this branch has to serve: somebody
-            // covering a night that was not their own shift. Nəcəfov Vüqar is on a 13:00–23:00 day
+            // covering a night that was not their own shift. One worker is on a 13:00–23:00 day
             // shift; the night he covered was judged against it, so this branch never ran, his
             // Saturday stayed open at zero hours and his 06:51 exit opened a fresh check-in on his
             // rest day. Resolving the night's own shift is what makes the branch see an overnight.
@@ -1064,7 +1064,7 @@ public class AttendanceController : ControllerBase
             // The evening arrival of a night worker is an ARRIVAL — even when a stray open record is
             // sitting there from this morning.
             //
-            // Without this, that stray swallows the night. Hacıyeva Güllü closed her night at 06:05,
+            // Without this, that stray swallows the night. One night worker closed her night at 06:05,
             // scanned once more at 09:35, and that scan opened a day; her 21:30 arrival would then have
             // been written as its check-out — «09:35 → 21:30», twelve hours she spent asleep at home —
             // and the night she actually worked would have had no check-in at all. The morning half of
@@ -1852,7 +1852,7 @@ public class AttendanceController : ControllerBase
 
     // Shift times are stored as LOCAL wall-clock (Asia/Baku = UTC+4); the scan time is UTC. Convert
     // before comparing — otherwise a 15:00Z (= 19:00 local) check-out reads as "before 18:00" and is
-    // wrongly flagged early. This was the bug that asked Ənvər why he left early at 19:00.
+    // wrongly flagged early. This was the bug that asked a worker why he left early at 19:00.
     internal static TimeOnly LocalTimeOfDay(DateTime nowUtc, TimeZoneInfo timeZone)
         => TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), timeZone));
 

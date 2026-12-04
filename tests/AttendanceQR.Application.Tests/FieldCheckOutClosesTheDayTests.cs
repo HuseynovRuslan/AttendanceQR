@@ -19,7 +19,7 @@ namespace AttendanceQR.Application.Tests;
 /// poster is never passed again, so their attendance record kept a check-in and no check-out — and an
 /// open record scores ZERO hours, not partial ones. The only fix was an admin noticing it on
 /// /admin/open-records and typing the time in, which made someone's pay depend on someone else's
-/// attention. (It is how Kamran Cavadzadə's 10.08 day was found: 07:23 in, nothing out.)
+/// attention. (It is how one worker's 10.08 day was found: 07:23 in, nothing out.)
 ///
 /// The field check-out now closes that day at the moment they left the site. These pin the guard rails,
 /// because this writes to the record pay is calculated from.

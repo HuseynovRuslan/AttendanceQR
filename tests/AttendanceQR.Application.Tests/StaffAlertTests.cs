@@ -92,9 +92,9 @@ public class StaffAlertTests
     [Fact]
     public void The_push_names_the_person_the_problem_and_the_fix()
     {
-        var push = StaffAlertKinds.Describe("GpsPermissionDenied", "Bağırov Zamiq", TimeSpan.FromMinutes(10.2))!.Value;
+        var push = StaffAlertKinds.Describe("GpsPermissionDenied", "Nağıyev Teymur", TimeSpan.FromMinutes(10.2))!.Value;
 
-        Assert.Equal("Bağırov Zamiq skan edə bilmir", push.Title);
+        Assert.Equal("Nağıyev Teymur skan edə bilmir", push.Title);
         Assert.Contains("10 dəqiqədir", push.Body);
         Assert.Contains("məkan (GPS) icazəsi", push.Body);
         Assert.Contains("kömək edin", push.Body);
@@ -149,7 +149,7 @@ public class StaffAlertTests
             Db.Tenants.Add(new Tenant { Id = TenantId, Name = "T", Slug = "t", DisplayName = "T", IsActive = true });
             foreach (var (id, name) in new[] { (SiteA, "Akkord"), (SiteB, "Bazar qabağı"), (Unmanaged, "Kanal") })
                 Db.Locations.Add(new Location { Id = id, TenantId = TenantId, Name = name, IsActive = true, WorkDaysMask = 127, QrVersion = 1 });
-            Person(Worker, "Bağırov Zamiq", SiteA, EmployeeRole.Employee);
+            Person(Worker, "Nağıyev Teymur", SiteA, EmployeeRole.Employee);
             Person(ManagerA, "Akkord Meneceri", SiteA, EmployeeRole.Manager);
             Person(ManagerB, "Bazar Meneceri", SiteB, EmployeeRole.Manager);
             Person(Admin, "Admin", SiteB, EmployeeRole.Admin);
@@ -209,7 +209,7 @@ public class StaffAlertTests
         Assert.Equal(StaffAlertOutcome.Sent, outcome);
         var sent = Assert.Single(push.Sent);
         Assert.Equal([w.ManagerA], sent.To);
-        Assert.Equal("Bağırov Zamiq skan edə bilmir", sent.Title);
+        Assert.Equal("Nağıyev Teymur skan edə bilmir", sent.Title);
         var record = await w.Db.AuditLogs.SingleAsync(a => a.EventType == AuditEventType.StaffAlertSent);
         Assert.Equal(w.Worker, record.EmployeeId);
         Assert.Equal("GpsPermissionDenied|1/1 menecer", record.Reason);
@@ -291,8 +291,8 @@ public class StaffAlertTests
         Assert.True(StaffAlertKinds.IsAlertable(alert.Kind));
         Assert.Equal(Now, StaffAlertKinds.DueAtUtc(alert, Baku));
 
-        var push = StaffAlertKinds.Describe(StaffAlertKinds.PinResetRequested, "Bağırov Zamiq", TimeSpan.Zero)!.Value;
-        Assert.Equal("Bağırov Zamiq PIN-ini unudub", push.Title);
+        var push = StaffAlertKinds.Describe(StaffAlertKinds.PinResetRequested, "Nağıyev Teymur", TimeSpan.Zero)!.Value;
+        Assert.Equal("Nağıyev Teymur PIN-ini unudub", push.Title);
         Assert.Contains("yeni müvəqqəti PIN", push.Body);
         Assert.Equal("/admin/pin-resets", push.Url);
     }
@@ -374,7 +374,7 @@ public class StaffAlertTests
     [Fact]
     public async Task Once_a_day_per_person_and_problem()
     {
-        // Bayramov Musa was refused 28 times on 03.10.2026; his manager should hear about it once.
+        // One worker was refused 28 times on 03.10.2026; his manager should hear about it once.
         using var w = new World();
         var push = new FakeNotifier();
 

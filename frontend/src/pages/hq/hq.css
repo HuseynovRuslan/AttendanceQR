@@ -154,7 +154,7 @@
 .hq-feed { display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow-y: auto; overscroll-behavior: contain; }
 .hq-feed::-webkit-scrollbar { width: 6px; }
 .hq-feed::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16); border-radius: 999px; }
-/* A GRID, not a flex row. With flex, «Ağayev Bəhruz Davud» and «test test» pushed the company tag
+/* A GRID, not a flex row. With flex, a long three-word name and «test test» pushed the company tag
    and the GİRİŞ/ÇIXIŞ label to different x-positions on every line, and a list whose columns move as
    you read down it cannot be scanned — which is the only thing this panel is for. */
 .hq-feed-row {

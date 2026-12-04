@@ -10,8 +10,8 @@ import {
 /**
  * «Sənəd üzrə siyahı» — the roster one employer's documents claim, wherever those people stand.
  *
- * This screen exists because no company panel can produce it. Çingiz Hümbətov works at Green Garden
- * and is on Bakı Abadlıq Xidməti's books; his row lives in Green Garden's data, and one company's
+ * This screen exists because no company panel can produce it. One worker at Green Garden is on
+ * Bakı Abadlıq Xidməti's books; his row lives in Green Garden's data, and one company's
  * panel may not read another's. A «sənəd üzrə» switch inside a panel could therefore only ever drop
  * rows, never add them — a file that looks complete and quietly is not.
  *

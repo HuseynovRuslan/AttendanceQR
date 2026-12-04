@@ -57,8 +57,8 @@ public static class DeviceBindingRules
     /// actually reach it are not doing that — their phone's browser keeps losing its storage, so every
     /// few days, sometimes every few hours, they arrive as a new device. Before this, approving their
     /// request bound only the one context it was filed from and left the allowance spent, so the next
-    /// lost context refused them again: Qurbanov Nicat was approved twice in September and never
-    /// scanned once more; Bayramov Musa's morning request was approved at 13:37 on 03.10.2026, and at
+    /// lost context refused them again: one worker was approved twice in September and never
+    /// scanned once more; another's morning request was approved at 13:37 on 03.10.2026, and at
     /// 13:41 his phone was already somebody new. An admin looking at the person and saying yes is
     /// exactly the decision the allowance was waiting for, so it starts the count again.
     /// </summary>

@@ -60,7 +60,8 @@ describe('getPosition', () => {
   })
 
   it('does not settle for a cell-tower estimate while the satellites are still coming', async () => {
-    // Baxşəliyev's morning, minus the ninety minutes: ±2000 m at once, a real fix a few seconds later.
+    // The Qafur Məmmədov Parkı morning, minus the ninety minutes: ±2000 m at once, a real fix a few
+    // seconds later.
     fakePhone([{ at: 300, accuracy: 2000 }, { at: 6_000, accuracy: 8 }])
     const box = start()
 

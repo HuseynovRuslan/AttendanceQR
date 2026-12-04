@@ -53,10 +53,10 @@ public class AbsenceMarkTests
                 ShiftStart = new TimeOnly(8, 0), ShiftEnd = new TimeOnly(18, 0),
                 LateThresholdMinutes = 15, WorkDaysMask = 127, QrVersion = 1, IsActive = true,
             });
-            // Imported a month ago and never once scanned — Kərimova Arzu's shape exactly.
+            // Imported a month ago and never once scanned — the real case's shape exactly.
             Db.Employees.Add(new Employee
             {
-                Id = EmployeeId, TenantId = TenantId, FullName = "Kərimova Arzu", LocationId = LocationId,
+                Id = EmployeeId, TenantId = TenantId, FullName = "Rəhimova Lalə", LocationId = LocationId,
                 Role = EmployeeRole.Employee, IsActive = true, PasswordHash = "x",
                 ActivatedAtUtc = DateTime.UtcNow.AddDays(-30),
             });

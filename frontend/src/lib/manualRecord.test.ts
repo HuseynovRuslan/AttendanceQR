@@ -15,7 +15,7 @@ describe('manualRecordTimes', () => {
   })
 
   it('moves a night shift check-out to the next morning', () => {
-    // Vüqar's night, exactly: in 21:00 on Saturday, out 06:51 on Sunday. Built from one date, this
+    // The guard's night, exactly: in 21:00 on Saturday, out 06:51 on Sunday. Built from one date, this
     // used to produce a check-out fourteen hours before the check-in and the server refused it.
     const t = manualRecordTimes('2026-09-05', '21:00', '06:51')!
     expect(t.overnight).toBe(true)

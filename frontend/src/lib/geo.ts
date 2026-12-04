@@ -140,7 +140,7 @@ export const POSITION_BUDGET_MS = COLD_FIX_BUDGET_MS + NETWORK_FIX_MS + NETWORK_
  * anything at all beats nothing. It was wrong for everybody whose phone answers instantly with a
  * cell-tower estimate: that answer arrives in under a second, is typically ±300–2000 m, and is the
  * SAME point every time, because the tower does not move. Against a 150 m fence it is a certain
- * rejection, and «Yenidən skan et» only fetches it again. Baxşəliyev İxtiyar at Qafur Məmmədov Parkı
+ * rejection, and «Yenidən skan et» only fetches it again. A worker at Qafur Məmmədov Parkı
  * was refused twenty times in ninety minutes from one identical point 699 m away, his phone reporting
  * ±2000 m — then got in from 6 m once the satellites had locked. Across the company since 6 September,
  * 200 of 430 «uzaqdasınız» refusals were somebody stuck on one point like that, and on nineteen of the

@@ -140,9 +140,9 @@ public class RangeReportSummaryTests
     public void The_summary_counts_how_many_of_a_site_are_on_another_companys_books()
     {
         // The owner's question in one cell: of the people working here, how many belong to somebody
-        // else on paper. Çingiz Hümbətov works at Green Garden and is on Bakı Abadlıq's payroll.
+        // else on paper. Kamal Orucov works at Green Garden and is on Bakı Abadlıq's payroll.
         using var wb = Export(
-            Row("Çingiz Hümbətov", "Green Garden", workDays: 6,
+            Row("Kamal Orucov", "Green Garden", workDays: 6,
                 paperEmployer: "Bakı Abadlıq Xidməti", paperSite: "Nərimanov Ofis"),
             Row("Öz adamı", "Green Garden", workDays: 6),
             Row("O biri", "Bayıl yolu", workDays: 6));
@@ -157,7 +157,7 @@ public class RangeReportSummaryTests
     public void The_detail_sheet_names_the_employer_and_the_site()
     {
         using var wb = Export(
-            Row("Çingiz Hümbətov", "Green Garden",
+            Row("Kamal Orucov", "Green Garden",
                 paperEmployer: "Bakı Abadlıq Xidməti", paperSite: "Nərimanov Ofis"),
             Row("Yalnız şirkət", "Green Garden", paperEmployer: "CleanFix"),
             Row("Öz adamı", "Green Garden"));
@@ -170,7 +170,7 @@ public class RangeReportSummaryTests
             throw new Xunit.Sdk.XunitException($"«{name}» tapılmadı.");
         };
 
-        Assert.Equal("Bakı Abadlıq Xidməti / Nərimanov Ofis", cell("Çingiz Hümbətov"));
+        Assert.Equal("Bakı Abadlıq Xidməti / Nərimanov Ofis", cell("Kamal Orucov"));
         Assert.Equal("CleanFix", cell("Yalnız şirkət"));
         // Empty, not a dash: the column has to stay quiet on the many so the eye lands on the few.
         Assert.Equal(string.Empty, cell("Öz adamı"));

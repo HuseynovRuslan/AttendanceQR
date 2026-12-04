@@ -47,8 +47,8 @@ export interface ImpersonationInfo {
    * support session ACTS AS that admin — the borrowed name is the important fact and the banner must
    * shout it. A view session cannot change anything (ViewOnlyBoundary refuses every write), and the
    * seat it borrows is an implementation detail: the server picks the company's oldest non-operator
-   * admin, so the group head — an admin of that very company — was told he was «baxırsınız as
-   * Dmitriy Qriqoryev», a colleague he has nothing to do with. Naming a stranger for a session that
+   * admin, so the group head — an admin of that very company — was told he was «baxırsınız as» one
+   * of its other admins, a colleague he has nothing to do with. Naming a stranger for a session that
    * changes nothing is confusing, and it makes the loud support banner cry wolf.
    */
   readOnly?: boolean

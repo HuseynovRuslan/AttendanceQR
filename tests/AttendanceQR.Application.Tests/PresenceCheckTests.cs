@@ -345,7 +345,7 @@ public class PresenceCheckTests
         Assert.Equal(StaffAlertOutcome.Sent, outcome);
         var sent = Assert.Single(push.Sent);
         Assert.Equal([w.ManagerA], sent.To);
-        Assert.Equal("Bağırov Zamiq filialdan kənardadır", sent.Title);
+        Assert.Equal("Nağıyev Teymur filialdan kənardadır", sent.Title);
         Assert.Contains("11:04", sent.Body);
         Assert.Contains("«Mərkəz» filialından", sent.Body);
         Assert.Matches(@"1[12]\d\d m uzaqda", sent.Body);
@@ -773,7 +773,7 @@ public class PresenceCheckTests
                 Latitude = 40.40, Longitude = 49.85, RadiusMeters = 150,
                 ShiftStart = new TimeOnly(9, 0), ShiftEnd = new TimeOnly(18, 0),
             });
-            Person(Worker, "Bağırov Zamiq", SiteA, EmployeeRole.Employee);
+            Person(Worker, "Nağıyev Teymur", SiteA, EmployeeRole.Employee);
             Person(Other, "Həsənova Leyla", SiteA, EmployeeRole.Employee);
             Person(ManagerA, "Mərkəz Meneceri", SiteA, EmployeeRole.Manager);
             Person(ManagerB, "Bazar Meneceri", SiteB, EmployeeRole.Manager);

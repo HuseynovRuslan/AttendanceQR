@@ -118,7 +118,7 @@ const READER_ID = 'reader'
 // error, exactly like a getUserMedia failure would.
 //
 // A FAILED load is not cached. It used to be: the rejected promise stayed in this variable, so every
-// retry re-read the same rejection without touching the network — Sərdar Hüseynov, 23.09, three
+// retry re-read the same rejection without touching the network — one worker, 23.09, three
 // «Skan proqramı yüklənmədi» in ten minutes and a check-out his admin had to type in by hand.
 const loadScanner = memoizeModule(() => import('html5-qrcode'))
 
