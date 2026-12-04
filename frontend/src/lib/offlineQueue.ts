@@ -102,9 +102,22 @@ function notifyChanged() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(QUEUE_CHANGED))
 }
 
+/**
+ * How long opening the database may take. It answers in milliseconds; an engine that never answers at all — WebKit
+ * 14.1's first open after launch, an upgrade blocked by a connection nobody closes — held whatever waited on it for
+ * good, and on the scan path that is «Yoxlanılır…» with nothing saved (audit P2-g). Past this the open is refused, and
+ * every caller already takes a refusal as «no queue» or «could not save».
+ */
+export const OPEN_DB_MS = 10_000
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, VERSION)
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      reject(new DOMException('The offline queue did not open in time.', 'TimeoutError'))
+    }, OPEN_DB_MS)
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) {
         req.result.createObjectStore(STORE, { keyPath: 'clientScanId' })
@@ -113,9 +126,25 @@ function openDb(): Promise<IDBDatabase> {
         req.result.createObjectStore(ARCHIVE, { keyPath: 'clientScanId' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      // Opened after its caller gave up: nothing is written through it, and it is not left open.
+      if (late) req.result.close()
+      else resolve(req.result)
+    }
+    req.onerror = () => {
+      clearTimeout(timer)
+      reject(req.error)
+    }
   })
+}
+
+/**
+ * A write that the engine aborts — a QuotaExceededError at commit on a full phone — fires `abort`, never `complete`
+ * and not always `error`: listened for, or the write's promise waits for good (audit P2-g).
+ */
+function aborted(tx: IDBTransaction, reject: (reason: unknown) => void): void {
+  tx.onabort = () => reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'))
 }
 
 export async function enqueueScan(item: QueuedScan): Promise<void> {
@@ -125,6 +154,7 @@ export async function enqueueScan(item: QueuedScan): Promise<void> {
     tx.objectStore(STORE).put(item)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()
@@ -183,6 +213,7 @@ export async function removeScan(clientScanId: string): Promise<void> {
     tx.objectStore(STORE).delete(clientScanId)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()
@@ -212,6 +243,7 @@ export async function noteServerError(item: QueuedScan, nowMs: number): Promise<
     }
     tx.oncomplete = () => resolve(result)
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   return noted
@@ -249,6 +281,7 @@ export async function settleScan(item: QueuedScan, result: ScanOutcome): Promise
     tx.objectStore(STORE).delete(item.clientScanId)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()

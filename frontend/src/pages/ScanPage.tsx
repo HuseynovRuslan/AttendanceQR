@@ -289,6 +289,19 @@ function timeoutFor(ms: number): Promise<typeof TIMED_OUT> {
   return delay(ms).then(() => TIMED_OUT)
 }
 
+/**
+ * How long the selfie preview's `play()` may take to answer. It answers once the stream shows a picture, so a front
+ * camera that opens and never sends a frame left it pending for good: the check-in stood on the photo screen and was
+ * never sent (audit P2-g). The frame wait right after says whether there is a picture; without one the check-in goes
+ * without a photo, as it does for any camera that fails.
+ */
+const PLAY_ANSWER_MS = 2_500
+
+/** The preview started, or given up on after PLAY_ANSWER_MS. Never rejects. */
+function playPreview(video: HTMLVideoElement): Promise<unknown> {
+  return Promise.race([video.play().catch(() => {}), delay(PLAY_ANSWER_MS)])
+}
+
 /** Why a check-in that wanted a photo went without one — for the scan's telemetry (P1-5, P1-9, P2-3). */
 type NoPhotoReason = 'left' | 'unsupported' | 'busy' | 'denied' | 'notfound' | 'noframe' | 'timeout' | 'error'
 
@@ -1356,7 +1369,7 @@ export function ScanPage() {
       if (!stream) stream = await openFront()
       if (!stream) return without('left')
       video.srcObject = stream
-      await orLeft(video.play().catch(() => {}))
+      await orLeft(playPreview(video))
       // Wait for a real frame (+ a short settle for exposure/focus) so it isn't black, with a timeout.
       if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       if (video.videoWidth === 0 && wasEarly) {
@@ -1367,7 +1380,7 @@ export function ScanPage() {
         stream = await openFront()
         if (!stream) return without('left')
         video.srcObject = stream
-        await orLeft(video.play().catch(() => {}))
+        await orLeft(playPreview(video))
         if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return without('left')
       }
       if (video.videoWidth === 0) return without('noframe')
