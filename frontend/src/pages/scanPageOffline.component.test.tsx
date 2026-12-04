@@ -144,6 +144,58 @@ describe('a scan the server could not be reached for', () => {
     // The same arrival: nothing new is put in the queue for it.
     expect(world.enqueued).toHaveLength(0)
   })
+
+  it('is kept under the id it was sent with — if the server did record it, the replay is the same scan', async () => {
+    // Whether the request never left or its answer was lost on the way back, the phone cannot tell. It keeps the scan
+    // under the clientScanId the server may already hold, so the replay is answered AlreadyRecorded, never recorded twice.
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    expect(world.sent).toHaveLength(1)
+    expect(world.sent[0].clientScanId).toEqual(expect.any(String))
+    expect(world.enqueued).toEqual([expect.objectContaining({ clientScanId: world.sent[0].clientScanId })])
+  })
+})
+
+describe('the server already had this very scan (AlreadyRecorded)', () => {
+  // Its clientScanId is in the server's ledger: recorded on a send whose answer never came back. Such a scan was
+  // recorded, and is said as recorded — green, the success chime — never as an error: it used to read
+  // «QR kod qəbul edilmədi · HTTP 200».
+  it('says what was recorded and when, where the server says so', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckIn', recordedAtUtc: '2026-12-04T07:59:30Z' },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Giriş qeydə alınıb').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('✓')
+    expect(card.textContent).toContain('Saat 11:59')
+    expect(card.className).toMatch(/emerald/)
+    expect(screen.queryByText('QR kod qəbul edilmədi')).toBeNull()
+    expect(world.sounds).toEqual(['success'])
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('is still a recorded scan from a server that says nothing more', async () => {
+    world.answers = [{ status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+
+    const card = screen.getByText('Skanınız qeydə alınıb').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('✓')
+    expect(card.textContent).not.toContain('Saat')
+    expect(card.className).toMatch(/emerald/)
+    expect(screen.queryByText('QR kod qəbul edilmədi')).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
 })
 
 describe('«Elastik qrafik»: the long-session question was answered, then the line dropped (audit P1-B)', () => {

@@ -1876,6 +1876,14 @@ export function ScanPage() {
           })
           return
         }
+        // The server already holds this very scan — its clientScanId is in the ledger — so it was recorded and only an
+        // answer was lost on the way. A recorded scan, never an error: it fell through to «QR kod qəbul edilmədi · HTTP
+        // 200», and a person told that scans again.
+        if (status === 200 && data?.action === 'AlreadyRecorded') {
+          successFeedback()
+          show(alreadyRecordedCard(data))
+          return
+        }
         const card = errorResult(status, data, coords.accuracy)
         // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
         // the phone is the only one that can put this on the admin's Problems screen.
@@ -2553,7 +2561,12 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
 // --- helpers ---------------------------------------------------------------
 
 interface ScanResponse {
-  action?: 'CheckIn' | 'CheckOut'
+  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. */
+  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded'
+  alreadyProcessed?: boolean
+  /** With AlreadyRecorded, from a server that says so: what the earlier send was recorded as, and when. Optional. */
+  recordedAction?: 'CheckIn' | 'CheckOut'
+  recordedAtUtc?: string
   recordId?: string
   status?: string
   // Backend flags: the check-in was late / the check-out early (vs the employee's own hours, else the
@@ -2731,6 +2744,22 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
       : vague
       ? 'Telefon yerinizi dəqiq tapa bilmir. Açıq havaya çıxın, 10–15 saniyə gözləyin, sonra yenidən cəhd edin.'
       : 'İş yerindəsinizsə, açıq yerə çıxıb yenidən cəhd edin. Yenə alınmasa, rəhbərinizə bildirin — filialın xəritədəki yeri düzəldilməlidir.',
+  }
+}
+
+/**
+ * The server answered AlreadyRecorded: the scan was recorded on an earlier send whose answer never reached the phone.
+ * Green, as any recorded scan — never the amber of one kept on the phone, never an error. Said as what and when it was
+ * recorded where the server says so (recordedAction, recordedAtUtc); a server that does not yet says only that it was.
+ */
+function alreadyRecordedCard(data: ScanResponse): Card {
+  const what = data.recordedAction === 'CheckIn' ? 'Giriş' : data.recordedAction === 'CheckOut' ? 'Çıxış' : 'Skanınız'
+  return {
+    tone: 'green',
+    title: `${what} qeydə alınıb`,
+    detail: data.recordedAtUtc ? `Saat ${fmtTime(data.recordedAtUtc, '')}` : undefined,
+    note: 'Bu skan serverə artıq çatmışdı — təkrar skan etməyin.',
+    final: true,
   }
 }
 

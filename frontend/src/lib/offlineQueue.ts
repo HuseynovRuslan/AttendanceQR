@@ -219,9 +219,12 @@ export async function noteServerError(item: QueuedScan, nowMs: number): Promise<
 
 /** How a scan left the queue. */
 export type ScanOutcome =
-  /** The server recorded it — `action` says as what. */
+  /**
+   * The server recorded it — on this send, or on an earlier one whose answer never reached the phone (AlreadyRecorded:
+   * the same clientScanId was already in its ledger). `action` says as what, when the server says.
+   */
   | { outcome: 'sent'; action?: 'CheckIn' | 'CheckOut' }
-  /** The server already had it, or took it as a retry that changes nothing (`code` says which). */
+  /** The day already had what this scan would have recorded, or the server took it as a retry that changes nothing (`code` says which). */
   | { outcome: 'ignored'; code?: string }
   /** The server refused it — `code` is its reason. Kept with the selfie: it is the employee's evidence. */
   | { outcome: 'rejected'; code?: string }

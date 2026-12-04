@@ -80,6 +80,28 @@ describe('draining the offline queue', () => {
     expect(reportFailure).not.toHaveBeenCalled()
   })
 
+  it('archives a lost-response scan as recorded — as what the server says it was, when it says', async () => {
+    // The live send reached the server; its answer did not reach the phone, which queued the scan under the same
+    // clientScanId. The replay is answered from the server's ledger. It is a recorded scan: archived as sent — not
+    // refused, not kept in the queue to be sent again. recordedAction/recordedAtUtc are optional, newer servers' words.
+    queue.push(item('as-is'), item('with-details'))
+    apiRequest
+      .mockResolvedValueOnce({ status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true } })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckOut', recordedAtUtc: '2026-12-04T14:00:00Z' },
+      })
+    await syncOfflineScans()
+    expect(apiRequest.mock.calls.map((c) => (c[1] as { body: { clientScanId: string } }).body.clientScanId))
+      .toEqual(['as-is', 'with-details'])
+    expect(removeScan.mock.calls).toEqual([
+      ['as-is', { outcome: 'sent', action: undefined }],
+      ['with-details', { outcome: 'sent', action: 'CheckOut' }],
+    ])
+    expect(addReject).not.toHaveBeenCalled()
+    expect(reportFailure).not.toHaveBeenCalled()
+  })
+
   it('drops a definitive rejection LOUDLY — removed, but reported to the employee and the admin', async () => {
     queue.push(item('refused'))
     apiRequest.mockResolvedValue({ status: 409, data: { error: 'DeviceMismatch' } })
