@@ -13,7 +13,9 @@ import {
   type AttendanceRecord,
 } from '../api/attendance'
 import { reportFailure, flushFailures } from '../lib/scanFailures'
-import { successFeedback, errorFeedback, primeFeedbackOnGesture } from '../lib/feedback'
+import { successFeedback, errorFeedback, savedFeedback, primeFeedbackOnGesture } from '../lib/feedback'
+import { sendOwnQueueFirst } from '../lib/offlineSync'
+import { handOverLeftScan, noteLeftScanSending } from '../lib/leftScan'
 import { getDeviceFingerprint } from '../lib/device'
 import { deviceRefusalCopy } from '../lib/deviceRefusal'
 import { shouldShowPushGate } from '../lib/push'
@@ -49,7 +51,8 @@ import { fmtTime } from '../lib/format'
 import { checkOutCardText, formatDuration } from '../lib/checkOutCard'
 
 type Card = {
-  tone: 'green' | 'red' | 'yellow'
+  /** `pending`: kept on the phone, not yet heard by the server — never the green of a recorded scan (P0-3). */
+  tone: 'green' | 'red' | 'yellow' | 'pending'
   title: string
   detail?: string
   /** Quiet second line: what happens next, when the employee needs to know. */
@@ -149,6 +152,13 @@ const FRONT_CAMERA: MediaStreamConstraints = { video: { facingMode: 'user' }, au
  * than it already was.
  */
 const SELFIE_WARM_DELAY_MS = 350
+/**
+ * How long a live scan waits for this person's own queued scans to go first (sendOwnQueueFirst). Normally the queue
+ * is empty and this is one local read; it is a cap, not a pause.
+ */
+const QUEUE_FIRST_MS = 8_000
+/** What a wait answers with when the screen was closed before it ended (see orLeft). */
+const LEFT = Symbol('left')
 
 function releaseStream(stream: MediaStream | null | undefined): void {
   try {
@@ -267,6 +277,17 @@ export function ScanPage() {
   // True while this page is mounted — the camera reports on its own schedule (back from the
   // background, a late answer from the browser), and a report after "Bağla" has nobody to tell.
   const mountedRef = useRef(true)
+  // Settles the moment the screen is closed — «Bağla», the back button, anything that takes it away. A scan already
+  // past its poster goes on from there (owner's decision, 04.12.2026: closing does not cancel it), but without what
+  // only the screen could do: no camera is opened, no photo is taken and no question is asked once the person has
+  // gone. The selfie used to be taken of whatever was in front of the phone after they had left (audit 03.12.2026,
+  // P0-1). Made anew on every mount, as mountedRef is set.
+  const leftRef = useRef<Promise<typeof LEFT> | null>(null)
+  // A scan between its poster and its card. Closed then, the card goes to the home screen (lib/leftScan).
+  const flowRef = useRef(false)
+  // The check-in photo of the scan under way: wanted and not yet taken, taken, or failed while the screen was open.
+  // Only 'wanted' at the end means it was the closing of the screen that cost the photo.
+  const photoRef = useRef<'wanted' | 'taken' | 'failed' | null>(null)
   // Which runChecks is the current one. An older run that was overtaken must not take the checklist
   // down from under the newer one.
   const checksRunRef = useRef(0)
@@ -341,7 +362,7 @@ export function ScanPage() {
   const earlyOutChoiceRef = useRef<((leaving: boolean) => void) | null>(null)
   // «Elastik qrafik»: a session open long enough that this tap may end it or follow a forgotten check-out.
   const [longAsk, setLongAsk] = useState<{ checkIn: string; hours: number; sameDay: boolean } | null>(null)
-  const longChoiceRef = useRef<((answer: 'close' | 'new') => void) | null>(null)
+  const longChoiceRef = useRef<((answer: 'close' | 'new' | null) => void) | null>(null)
   const [geo, setGeo] = useState<GeoState>({ kind: 'checking' })
   // Seconds left on the GPS wait, shown on the checklist. Only appears once the fix is taking long
   // enough to be worth explaining — a countdown that starts at 45 makes a two-second check look slow.
@@ -420,6 +441,8 @@ export function ScanPage() {
   // Track mount so an in-flight camera start can bail if the employee already left the screen.
   useEffect(() => {
     mountedRef.current = true
+    let leave: () => void = () => {}
+    leftRef.current = new Promise<typeof LEFT>((resolve) => { leave = () => resolve(LEFT) })
     readTimingSwitch(window.location.search)
     setTimingOn(timingEnabled())
     timingReset()
@@ -469,6 +492,9 @@ export function ScanPage() {
     earlyCameraRef.current = openCameraEarly()
     return () => {
       mountedRef.current = false
+      // Every wait of a scan under way ends now (orLeft); the scan itself goes on, and the home screen says so.
+      leave()
+      if (flowRef.current) noteLeftScanSending(decodeJwt(getToken() ?? '')?.sub ?? null, photoRef.current === 'wanted')
       earlyCameraWantedRef.current = false
       camera.dispose()
       if (cameraRef.current === camera) cameraRef.current = null
@@ -1128,6 +1154,27 @@ export function ScanPage() {
     return all.find((b) => b.id != null && b.id.toLowerCase() === id) ?? null
   }
 
+  /**
+   * `work`, or LEFT the moment the screen is closed — whichever comes first. Whatever `work` brings after that is
+   * the caller's to let go of: a camera that opens late is released when it arrives.
+   */
+  function orLeft<T>(work: Promise<T>): Promise<T | typeof LEFT> {
+    if (!mountedRef.current) return Promise.resolve(LEFT)
+    return leftRef.current ? Promise.race([work, leftRef.current]) : work
+  }
+
+  /**
+   * The card of the scan under way: on this screen — or, if it was closed meanwhile, on the home screen, so the
+   * person learns what became of a scan they did not wait for instead of scanning again (lib/leftScan).
+   */
+  function show(card: Card) {
+    if (mountedRef.current) {
+      setResult(card)
+      return
+    }
+    handOverLeftScan(decodeJwt(getToken() ?? '')?.sub ?? null, card, photoRef.current === 'wanted')
+  }
+
   // --- selfie (photo audit) front camera ------------------------------------
 
   // Holds on the intro card until the employee taps "Hazıram" or INTRO_MS elapses, whichever comes
@@ -1157,12 +1204,29 @@ export function ScanPage() {
   // `warm`: a front camera that was opened ahead of time, while the intro was on screen (see
   // openSelfieCamera). It only ever saves the wait — if it failed, was taken back by the phone, or
   // shows no picture, the camera is asked for here exactly as it always was.
+  //
+  // Only ever while the screen is open. Every wait below gives way the moment it is closed (orLeft), and then no
+  // camera is opened and no frame is taken: the check-in goes on without a photo (owner's decision, 04.12.2026).
+  // The fallback camera used to be opened with no such check, so leaving while the front camera was still starting
+  // sent a selfie of whatever was in front of the phone after the person had gone (audit 03.12.2026, P0-1).
   async function captureSelfie(warm: Promise<MediaStream | null> | null = null): Promise<string | null> {
     const video = selfieVideoRef.current
     let stream: MediaStream | null = null
+    /** The front camera — never for a closed screen, and let go if the screen closes while it opens. */
+    const openFront = async (): Promise<MediaStream | null> => {
+      if (!mountedRef.current) return null
+      const opening = openFrontCamera()
+      const got = await orLeft(opening)
+      if (got !== LEFT) return got
+      void opening.then(releaseStream, () => {})
+      return null
+    }
     try {
-      // From here this function owns the early camera: every way out below releases it.
-      stream = warm ? await warm : null
+      // From here this function owns the early camera: every way out below releases it. Closed while it is still
+      // opening, it is let go when it arrives (openSelfieCamera, and the cleanup that owns selfieWarmRef).
+      const early = warm ? await orLeft(warm) : null
+      if (early === LEFT) return null
+      stream = early
       if (warm && selfieWarmRef.current === warm) selfieWarmRef.current = null
       if (!video || !navigator.mediaDevices?.getUserMedia) return null
 
@@ -1171,24 +1235,26 @@ export function ScanPage() {
         releaseStream(stream)
         stream = null
       }
-      const early = stream !== null
+      const wasEarly = stream !== null
       // Opened early, it is ready before the preview has even been drawn: let the screen show it.
       // Bounded — a page in the background gets no animation frames at all.
-      if (early) await Promise.race([new Promise((r) => requestAnimationFrame(() => r(null))), delay(120)])
-      if (!stream) stream = await openFrontCamera()
+      if (wasEarly) await Promise.race([new Promise((r) => requestAnimationFrame(() => r(null))), delay(120)])
+      if (!stream) stream = await openFront()
+      if (!stream) return null
       video.srcObject = stream
-      await video.play().catch(() => {})
+      await orLeft(video.play().catch(() => {}))
       // Wait for a real frame (+ a short settle for exposure/focus) so it isn't black, with a timeout.
-      await waitForVideoFrame(video, 2500)
-      if (video.videoWidth === 0 && early) {
+      if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return null
+      if (video.videoWidth === 0 && wasEarly) {
         // The early camera gave no picture. Ask once more, the ordinary way, before giving up on it.
         releaseStream(stream)
         stream = null
         video.srcObject = null
-        stream = await openFrontCamera()
+        stream = await openFront()
+        if (!stream) return null
         video.srcObject = stream
-        await video.play().catch(() => {})
-        await waitForVideoFrame(video, 2500)
+        await orLeft(video.play().catch(() => {}))
+        if ((await orLeft(waitForVideoFrame(video, 2500))) === LEFT) return null
       }
       if (video.videoWidth === 0) return null
 
@@ -1196,7 +1262,7 @@ export function ScanPage() {
       timingMark('preview')
       // Auto-capture after the hold, OR the moment the employee taps "Çək" — so a ready person doesn't
       // wait out the full window, while a hesitant one is still captured automatically.
-      await new Promise<void>((resolve) => {
+      const held = await orLeft(new Promise<void>((resolve) => {
         let done = false
         const finish = () => {
           if (done) return
@@ -1207,7 +1273,9 @@ export function ScanPage() {
         }
         const timer = setTimeout(finish, PHOTO_HOLD_MS)
         captureNowRef.current = finish
-      })
+      }))
+      // Closed while the preview was up: nothing is taken. The only frame ever kept is one the person was looking at.
+      if (held === LEFT || !mountedRef.current) return null
       const photo = await frameToJpeg(video)
       timingMark('photo')
       return photo
@@ -1251,8 +1319,11 @@ export function ScanPage() {
 
   /** Shows the retake prompt and resolves with what they chose. Never rejects — either answer
    *  continues the check-in. In 'final' mode there is nothing left to choose: it states what will be
-   *  recorded and waits for an acknowledgement. */
+   *  recorded and waits for an acknowledgement.
+   *  Closed instead of answered: no retake — the check-in goes on with the photo already taken, one the person saw
+   *  being taken and was shown. It used to wait for an answer that could never come, and the check-in was never sent. */
   function askForRetake(photo: string, mode: 'ask' | 'final'): Promise<boolean> {
+    if (!mountedRef.current) return Promise.resolve(false)
     return new Promise((resolve) => {
       setNoFacePhoto(photo)
       setRecheckMode(mode)
@@ -1262,11 +1333,14 @@ export function ScanPage() {
         setNoFacePhoto(null)
         resolve(retake)
       }
+      void leftRef.current?.then(() => recheckChoiceRef.current?.(false))
     })
   }
 
-  /** Asks «Siz artıq işdəsiniz — işdən çıxırsınız?» and resolves with the answer. Never rejects. */
+  /** Asks «Siz artıq işdəsiniz — işdən çıxırsınız?» and resolves with the answer. Never rejects.
+   *  Closed instead of answered is a «no»: nobody said they are leaving, so no check-out is recorded. */
   function askEarlyCheckOut(checkInIso: string | null, flexible = false): Promise<boolean> {
+    if (!mountedRef.current) return Promise.resolve(false)
     return new Promise((resolve) => {
       setEarlyOutCheckIn(checkInIso ?? '')
       // The server says so when it asks; offline, the profile does. Read through the ref, not the state — the
@@ -1283,14 +1357,17 @@ export function ScanPage() {
         setEarlyOutCheckIn(null)
         resolve(leaving)
       }
+      void leftRef.current?.then(() => earlyOutChoiceRef.current?.(false))
     })
   }
 
   /**
    * «Elastik qrafik»: «finishing the session you started at 18:00?» — resolves with the answer. Asked only when the
    * session has run long (FlexibleScanRules.ConfirmAfterHours); the server decides that, never the phone.
+   * Null when the screen was closed instead: only the person can say which it was, so nothing is sent.
    */
-  function askLongSession(checkIn: string, hours: number, sameDay: boolean): Promise<'close' | 'new'> {
+  function askLongSession(checkIn: string, hours: number, sameDay: boolean): Promise<'close' | 'new' | null> {
+    if (!mountedRef.current) return Promise.resolve(null)
     return new Promise((resolve) => {
       setLongAsk({ checkIn, hours, sameDay })
       setPhase('confirmLong')
@@ -1299,6 +1376,7 @@ export function ScanPage() {
         setLongAsk(null)
         resolve(answer)
       }
+      void leftRef.current?.then(() => longChoiceRef.current?.(null))
     })
   }
 
@@ -1383,6 +1461,9 @@ export function ScanPage() {
     // of the same poster, must not start a second selfie and a second request.
     if (busyRef.current) return
     busyRef.current = true
+    // From here a closed screen no longer cancels anything: the scan goes on, and its card goes home (show).
+    flowRef.current = true
+    photoRef.current = null
     timingMark('decoded')
     const me = known ?? profileRef.current
     setQrlessReady(null)
@@ -1403,6 +1484,7 @@ export function ScanPage() {
     const lastHadNoFace = me?.lastCheckInUnverified === true
     let warm: Promise<MediaStream | null> | null = null
     if (willPhotograph) {
+      photoRef.current = 'wanted'
       // The front camera starts opening while the intro is read, so the preview is there on «Hazıram».
       warm = openSelfieCamera()
       // The card is for the first few check-ins and after a faceless photo (lib/selfieIntro). For
@@ -1411,7 +1493,8 @@ export function ScanPage() {
       if (needsSelfieIntro(sub, lastHadNoFace)) {
         timingNote('intro', true)
         setPhase('intro')
-        await waitForIntro()
+        // Closed on the card: the check-in goes at once, without a photo — not when the card's countdown ends.
+        await orLeft(waitForIntro())
         countSelfieIntro(sub)
       }
       setPhase('photo')
@@ -1419,6 +1502,7 @@ export function ScanPage() {
       setPhase('processing')
     }
     let photoBase64 = willPhotograph ? await captureSelfie(warm) : null
+    if (willPhotograph) photoRef.current = photoBase64 ? 'taken' : mountedRef.current ? 'failed' : 'wanted'
 
     // Ask on the spot, while they are still standing there with the phone in their hand. Finding out
     // a week later in an audit changes nobody's habit — they don't remember the day, and by then the
@@ -1433,7 +1517,8 @@ export function ScanPage() {
     // still looks at every photo after the check-in, so a first faceless one brings the question —
     // and the intro card — to that person's next check-in.
     if (photoBase64 && lastHadNoFace) timingNote('faceCheck', true)
-    if (photoBase64 && lastHadNoFace && (await checkForFace(photoBase64)) === 'noface') {
+    // Not for a closed screen: nobody is left to retake it, and the detection is paid for.
+    if (photoBase64 && lastHadNoFace && mountedRef.current && (await checkForFace(photoBase64)) === 'noface') {
       if (await askForRetake(photoBase64, 'ask')) {
         setPhase('photo')
         photoBase64 = (await captureSelfie()) ?? photoBase64
@@ -1448,6 +1533,9 @@ export function ScanPage() {
 
     setPhase('processing')
     await submitScan(token, photoBase64)
+    flowRef.current = false
+    // Closed meanwhile: the card went to the home screen (show), and there is no screen left to keep up to date.
+    if (!mountedRef.current) return
     setPhase('done')
     timingMark('card')
     timingSave()
@@ -1464,6 +1552,11 @@ export function ScanPage() {
     const position = await positionForScan(fenceFor(qrToken))
     if (!position.ok) {
       reportFailure(FAILURE_REASON[position.kind])
+      // Closed meanwhile, there is no GPS help to show: the home screen says the scan did not go.
+      if (!mountedRef.current) {
+        show({ tone: 'red', title: 'Skan göndərilmədi', detail: 'Telefon yerinizi tapmadı.', note: 'Yenidən skan edin.' })
+        return
+      }
       setGeo({ kind: 'failed', fail: position.kind })
       setResult(null)
       return
@@ -1485,7 +1578,7 @@ export function ScanPage() {
 
     /** The day stays as it is: they are at work, and said so. */
     function stayed(checkInIso: string | null) {
-      setResult({
+      show({
         tone: 'green',
         title: 'Girişiniz qüvvədədir',
         detail: checkInIso ? `Giriş saatınız: ${fmtTime(checkInIso, '')}` : undefined,
@@ -1503,10 +1596,20 @@ export function ScanPage() {
       // offline nobody would have — and «did it work?» retries queued here were replayed later as
       // check-outs at 07:44 that closed the day. Ask now, before anything is saved.
       // Inside the double-tap window the server takes no check-out at all — so this card must not
-      // announce one. The same words the server's own answer gets online.
+      // announce one. The same words the server's own answer gets online — unless the arrival this tap repeats is
+      // itself still on the phone: then «Giriş artıq qeydə alınıb» would be a promise the server has not made
+      // (audit 03.12.2026, P0-3). Nothing new is saved either way: it is the same arrival.
       if (known.kind === 'in-progress'
           && Date.parse(clientTimestampUtc) - Date.parse(known.checkInAtUtc) < DOUBLE_TAP_MS) {
-        setResult(errorResult(409, { error: 'TooSoonToCheckOut', minutes: 5 }, coords.accuracy))
+        show(known.pending
+          ? {
+              tone: 'pending',
+              title: 'Girişiniz hələ telefondadır',
+              detail: `Saat ${fmtTime(known.checkInAtUtc, '')} · hələ serverə çatmayıb`,
+              note: 'Təkrar skan lazım deyil. Əlaqə olanda tətbiqi bir dəfə açın — giriş o zaman göndəriləcək.',
+              final: true,
+            }
+          : errorResult(409, { error: 'TooSoonToCheckOut', minutes: 5 }, coords.accuracy))
         return
       }
       if (known.kind === 'in-progress' && !confirmEarlyCheckOut
@@ -1537,10 +1640,13 @@ export function ScanPage() {
           employeeId: decodeJwt(getToken() ?? '')?.sub ?? 'unknown',
           ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
         })
-        // Saved on the device IS a success for the employee — same confident buzz as a live scan.
-        successFeedback()
-        setResult({
-          tone: 'green',
+        // Kept on the phone is not yet recorded, and it must not look or sound like it: it used to get the green
+        // tick, the chime and the buzz of a scan the server had accepted (audit 03.12.2026, P0-3 — «server tərəfindən
+        // təsdiqlənməmiş əməliyyatı uğurlu giriş kimi göstərmə»). Its own colour, sign and sound now. The words still
+        // say it is safe, and say not to scan again — which is what an amber card could otherwise invite.
+        savedFeedback()
+        show({
+          tone: 'pending',
           // Say WHICH it is. «Qeyd olundu ✓» on its own read as «you are checked in» to people who
           // were in fact checking out — or checking in a second time — and they found out a week
           // later on the tabel. When the phone does not know the day, it says so instead of guessing.
@@ -1554,8 +1660,8 @@ export function ScanPage() {
           // background sync: a closed app sends nothing until it is opened again. The truth is one
           // extra tap, so say it — and that the scan is kept on the phone, which is now true.
           note: reason === 'server'
-            ? 'Server müvəqqəti əlçatmazdır. Tətbiq açıq qalsa, özü yenidən göndərəcək; bağlasanız, sonra bir dəfə açın.'
-            : `${whyUnreachable() === 'offline' ? 'İnternet yoxdur.' : 'Serverə qoşulmaq alınmadı.'} Əlaqə olanda tətbiqi bir dəfə açın — skan o zaman göndəriləcək. Skan telefonda qalır, silinmir.`,
+            ? 'Server müvəqqəti əlçatmazdır. Təkrar skan etməyin: tətbiq açıq qalsa, özü yenidən göndərəcək; bağlasanız, sonra bir dəfə açın.'
+            : `${whyUnreachable() === 'offline' ? 'İnternet yoxdur.' : 'Serverə qoşulmaq alınmadı.'} Təkrar skan etməyin: əlaqə olanda tətbiqi bir dəfə açın — skan o zaman göndəriləcək. Skan telefonda qalır, silinmir.`,
           final: true,
           photo: photoBase64 ?? undefined,
         })
@@ -1564,11 +1670,14 @@ export function ScanPage() {
         // no trace at all. Queue a failure report so it reaches the Problems screen once back online.
         reportFailure('NetworkError')
         errorFeedback()
-        setResult({ tone: 'red', title: 'Şəbəkə xətası', detail: 'Serverə qoşulmaq mümkün olmadı.' })
+        show({ tone: 'red', title: 'Şəbəkə xətası', detail: 'Serverə qoşulmaq mümkün olmadı.' })
       }
     }
 
     try {
+      // Whatever of this person's is still waiting on the phone goes first, so the server hears the taps in the
+      // order they were made (audit 03.12.2026, P0-2). Bounded, and normally an empty queue: one local read.
+      await sendOwnQueueFirst(decodeJwt(getToken() ?? '')?.sub ?? null, QUEUE_FIRST_MS)
       // At most twice round: once as tapped, and once more if the server asks «are you leaving?» and
       // the answer is yes. Same id, same photo, same position — it is the same scan.
       for (;;) {
@@ -1619,6 +1728,17 @@ export function ScanPage() {
         // forgotten check-out. Asked once; the same scan goes back with the answer.
         if (status === 409 && data?.error === 'ConfirmLongSession' && !longSession && data.checkInAtUtc) {
           longSession = await askLongSession(data.checkInAtUtc, data.hours ?? 0, data.sameDay === true)
+          // Closed instead of answered: nothing is sent — only the person can say which it was.
+          if (!longSession) {
+            show({
+              tone: 'yellow',
+              title: 'Skan qeydə alınmadı',
+              detail: 'Sual cavabsız qaldı — sessiyanız olduğu kimi açıqdır.',
+              note: 'Yenidən skan edib cavab verin.',
+              final: true,
+            })
+            return
+          }
           setPhase('processing')
           continue
         }
@@ -1626,7 +1746,7 @@ export function ScanPage() {
         if (status === 200 && data?.action === 'CheckIn') {
           successFeedback()
           const face = faceLine(data.faceMatch ?? (qrless ? 'Pending' : undefined))
-          setResult({
+          show({
             tone: 'green',
             title: 'Giriş qeydə alındı',
             detail: `Saat ${fmtTime(data.checkInAtUtc, '')}${face.tick ? ` · ${face.tick}` : ''}`,
@@ -1653,7 +1773,7 @@ export function ScanPage() {
           const minutes = data.checkInAtUtc && data.checkOutAtUtc
             ? minutesBetween(data.checkInAtUtc, data.checkOutAtUtc)
             : data.recordId ? await workedMinutesOf(data.recordId) : undefined
-          setResult({
+          show({
             tone: 'green',
             // «Elastik qrafik» is told apart by the server, which judged the scan: «Sabaha qədər!» is for a day
             // that ends here, and a flexible one does not — see checkOutCardText.
@@ -1671,7 +1791,7 @@ export function ScanPage() {
         // A hard rejection (wrong device, inactive account) buzzes so it's felt; soft/yellow states
         // (QR expired, "too soon") stay silent — they aren't failures worth a jolt.
         if (card.tone === 'red') errorFeedback()
-        setResult(
+        show(
           qrless && data?.error === 'TokenMalformed'
             // The server no longer treats this branch as poster-less (the flag was switched off, or this
             // phone's profile is stale). Named plainly, with the one person who can put it right — the
@@ -1753,12 +1873,13 @@ export function ScanPage() {
 
         {today.kind === 'completed' && (
           <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-blue-500/30 bg-gradient-to-b from-blue-950/80 to-slate-900/90 p-6 text-center text-white shadow-2xl backdrop-blur-2xl">
+            {/* A check-out still on the phone is not yet a finished day on the server: no tick for it (P0-3). */}
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-blue-400/30 bg-blue-500/20 text-2xl font-black text-blue-400 shadow-[0_0_20px_rgba(37,99,235,0.3)]">
-              ✓
+              {today.pending ? '⏳' : '✓'}
             </div>
-            <h2 className="text-xl font-extrabold text-white">Bu gün tamamlandı</h2>
+            <h2 className="text-xl font-extrabold text-white">{today.pending ? 'Çıxış telefonda saxlanılıb' : 'Bu gün tamamlandı'}</h2>
             {today.pending && (
-              <p className="mt-1 text-xs font-bold text-amber-300">📴 Çıxış telefonda saxlanılıb — hələ serverə göndərilməyib</p>
+              <p className="mt-1 text-xs font-bold text-amber-300">📴 Hələ serverə göndərilməyib — əlaqə olanda göndəriləcək</p>
             )}
             <p className="mt-2 text-sm text-slate-300 font-medium">
               {fmtTime(today.checkInAtUtc, '')} – {fmtTime(today.checkOutAtUtc, '')}
@@ -2201,7 +2322,8 @@ function TodayBanner({ today, asOf }: { today: TodayInfo; asOf: number | null })
       )}
       {today.kind === 'in-progress' && (
         <>
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          {/* Amber while the arrival is only on the phone — green is for what the server has. */}
+          <span className={`h-1.5 w-1.5 rounded-full ${today.pending ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
           <span>
             Giriş: <strong className="text-white font-semibold">{fmtTime(today.checkInAtUtc, '')}</strong>
             {today.pending ? ' (📴 telefonda, göndərilməyi gözləyir)' : ''} — hələ çıxış etməmisiniz{stale}
@@ -2230,9 +2352,11 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
   // always one tap away, because a hard gate would lock out anyone on iOS Safari or who once refused.
   const [askingPush, setAskingPush] = useState(false)
   const isGreen = card.tone === 'green'
-  const isYellow = card.tone === 'yellow'
+  // Kept on the phone: amber like a warning, but an hourglass rather than «!» — it is waiting, nothing is wrong.
+  const isPending = card.tone === 'pending'
+  const isYellow = card.tone === 'yellow' || isPending
 
-  const icon = isGreen ? '✓' : isYellow ? '!' : '✕'
+  const icon = isGreen ? '✓' : isPending ? '⏳' : isYellow ? '!' : '✕'
 
   return (
     <div
@@ -2286,7 +2410,7 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
         <img
           src={card.photo}
           alt="Giriş şəkli"
-          className="mx-auto mt-4 h-20 w-20 rounded-full object-cover ring-2 ring-emerald-400/50 shadow-lg"
+          className={`mx-auto mt-4 h-20 w-20 rounded-full object-cover ring-2 shadow-lg ${isPending ? 'ring-amber-400/50' : 'ring-emerald-400/50'}`}
         />
       )}
 

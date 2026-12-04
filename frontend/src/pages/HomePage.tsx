@@ -8,7 +8,9 @@ import { EmptyCard, HistoryRow, SkeletonList } from '../components/employeeBits'
 import { InstallHint, installNudgeActive } from '../components/InstallHint'
 import { AnnouncementBanner } from '../components/AnnouncementBanner'
 import { OfflineRejectBanner } from '../components/OfflineRejectBanner'
+import { LeftScanNotice } from '../components/LeftScanNotice'
 import { readRejectsFor, REJECTS_CHANGED } from '../lib/offlineRejects'
+import { LEFT_SCAN_CHANGED, leftScanFor } from '../lib/leftScan'
 import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
@@ -127,6 +129,16 @@ export function HomePage() {
     if (todayAnswered(t.status)) rememberToday(employeeId, t.data ?? null)
   }
 
+  // A scan whose screen was closed before its card came up (lib/leftScan) lands while this screen is showing. Once it
+  // has, the day is read again — the same quiet reload as after a field tap — or the card below would still say
+  // what it said before the scan arrived.
+  useEffect(() => {
+    const landed = () => { if (leftScanFor(employeeId)?.card) void reloadFieldVisits() }
+    window.addEventListener(LEFT_SCAN_CHANGED, landed)
+    return () => window.removeEventListener(LEFT_SCAN_CHANGED, landed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employeeId])
+
   /**
    * Scans still sitting on this phone, waiting for a signal.
    *
@@ -185,10 +197,13 @@ export function HomePage() {
     // A dropped offline scan produces exactly this state — no check-in today — and jumping straight
     // to the scanner would bury the banner that explains why. Let them read it first.
     if (hasRejects) return
+    // Nor straight after the scan screen was closed with a scan under way: that scan is landing now, and the
+    // notice above says how it ended. Sending them back to the poster is how a second scan happens.
+    if (leftScanFor(employeeId)) return
     if (sessionStorage.getItem('attendanceqr.autoScan')) return
     sessionStorage.setItem('attendanceqr.autoScan', '1')
     navigate('/scan')
-  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate])
+  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate, employeeId])
 
   // Today is the employee's birthday? Compare day + month (any year) in the device's local date.
   const isBirthday = (() => {
@@ -210,6 +225,8 @@ export function HomePage() {
           wrote to this person by hand, and the only one that has to be acknowledged. */}
       <PhotoWarningGate />
       <InstallHint onShown={setInstallShown} />
+      {/* The scan they have just made, when they closed its screen before its card came up. */}
+      <LeftScanNotice />
       {/* First, because it is the only thing here that costs the employee a day's pay if unread. */}
       <OfflineRejectBanner />
       {/* A «where are you» question a manager asked for — renders nothing for everybody else. Above the
@@ -469,7 +486,10 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
 
   return (
     <div className="rounded-3xl border border-blue-200 bg-blue-50 p-6">
-      <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Bu gün · tamamlandı ✓</div>
+      {/* A check-out still on the phone is not a finished day on the server yet: no tick for it (P0-3). */}
+      <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+        Bu gün · {today.pending ? 'çıxış telefonda gözləyir' : 'tamamlandı ✓'}
+      </div>
       <div className="mt-1 text-2xl font-extrabold">
         {fmtTime(today.checkIn)} – {fmtTime(today.checkOut)}
       </div>
