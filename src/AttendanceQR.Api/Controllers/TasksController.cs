@@ -74,8 +74,10 @@ public class TasksController : ControllerBase
 
         var ct = HttpContext.RequestAborted;
         var me = User.EmployeeId();
-        // The author may be in the current tenant; IgnoreQueryFilters keeps this robust regardless.
-        var name = await _db.Employees.IgnoreQueryFilters()
+        // The author is always in the request's own company — a token's employee is looked up inside its tenant
+        // (Program.cs) — so the company filter stays on. It was dropped here «to be robust», which only made this one of
+        // the places a reader must check for cross-company reads (isolation review of 04.12.2026, audit P2-14).
+        var name = await _db.Employees
             .Where(e => e.Id == me).Select(e => e.FullName).FirstOrDefaultAsync(ct) ?? "";
 
         // New tasks land at the TOP of the open list (Microsoft To Do adds newest first).

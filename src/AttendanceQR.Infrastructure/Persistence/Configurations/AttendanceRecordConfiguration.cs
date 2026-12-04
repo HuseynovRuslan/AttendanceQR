@@ -76,6 +76,14 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
         builder.HasIndex(a => new { a.TenantId, a.EmployeeId, a.AttendanceDate },
             "IX_AttendanceRecords_TenantId_EmployeeId_AttendanceDate");
 
+        // «When did this person last leave?» — asked by every scan that finds no open record (the check-out cool-off
+        // and the night-exit repeat in the scan handler). Served by the index above it is every day the person ever
+        // worked, sorted by exit time, to keep one row: a cost that grows with each month of history, on the path
+        // somebody is standing at a poster waiting for (audit 03.12.2026, P2-9). Closed rows only, exit time last, so
+        // the newest exit is the end of one short index range — Postgres reads b-trees backwards for ORDER BY … DESC.
+        builder.HasIndex(a => new { a.TenantId, a.EmployeeId, a.CheckOutAtUtc }, "IX_AttendanceRecords_LastCheckOut")
+            .HasFilter("\"CheckOutAtUtc\" IS NOT NULL");
+
         builder.HasOne<Employee>()
             .WithMany()
             .HasForeignKey(a => a.EmployeeId)

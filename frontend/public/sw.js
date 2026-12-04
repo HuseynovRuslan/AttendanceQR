@@ -20,15 +20,80 @@
  * cache — v1→v2 evicted the stale Bakı Abadlıq icons from existing installs, and v2→v3 does the same
  * for bax after it was corrected to Green Garden, and v3→v4 for the QRLog wordmark itself, which was
  * replaced with the clean one — the old file was a sheet with the square mark and a divider baked in;
- * v4→v5 evicts shells poisoned by the 502-caching bug below).
+ * v4→v5 evicts shells poisoned by the 502-caching bug below; v5→v6 lets go, once, of every earlier
+ * build's bundles, which nothing deleted until now — see keepShell).
  */
-const CACHE = 'qrlog-shell-v5'
+const CACHE = 'qrlog-shell-v6'
 const SHELL = '/index.html'
+
+/** The build files a shell names: its entry script, its stylesheet, its preloads. */
+const ASSET_REF = /\/assets\/[^"'\s)<>]+/g
+
+/**
+ * How long opening the app waits for the network's page before it opens the one on the phone (audit
+ * 03.12.2026, P2-10). With no limit, a weak line held the app on a blank screen until the browser gave up
+ * — often half a minute — when the phone had a perfectly good copy. The network's page still arrives and
+ * is kept for the next opening; the app's own update check (useAppUpdate) offers the newer build.
+ */
+const SHELL_PATIENCE_MS = 3000
+
+/** The page names in this shell's HTML. */
+function assetsOf(html) {
+  return new Set(html.match(ASSET_REF) || [])
+}
+
+/** The build files of shells replaced while a page may still have been loading them — deleted later. */
+const STALE = '/__stale-assets.json'
+
+async function staleList(cache) {
+  const kept = await cache.match(STALE)
+  try {
+    return kept ? new Set(await kept.json()) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+/**
+ * Keep a page fetched from the network as the shell, and let go of the build files only the shells it
+ * replaces named — an entry bundle and a stylesheet, half a megabyte or more a build. They were never
+ * deleted: every deploy added a build to every phone and none left (audit 03.12.2026, P2-10).
+ *
+ * `shown`: this new page is the one being opened. Then the old files go at once. Otherwise — the app was
+ * opened from the cached shell (a slow line), or the worker is installing — the page on screen may still be
+ * loading the old bundle: its files are only written down (STALE), to go at the next opening that shows
+ * the network's page; and the files the new shell names are fetched now, so the next opening works with no
+ * signal at all (P2-15).
+ */
+async function keepShell(res, shown) {
+  const cache = await caches.open(CACHE)
+  const html = await res.clone().text()
+  const replaced = await cache.match(SHELL)
+  await cache.put(SHELL, res)
+  const wanted = assetsOf(html)
+  const stale = await staleList(cache)
+  if (replaced) for (const a of assetsOf(await replaced.text())) stale.add(a)
+  for (const a of wanted) stale.delete(a)
+  if (!shown) {
+    await cache.put(STALE, new Response(JSON.stringify([...stale])))
+    await Promise.all([...wanted].map((a) => cache.match(a).then((hit) => hit || cache.add(a)).catch(() => {})))
+    return
+  }
+  await Promise.all([...stale].map((a) => cache.delete(a)))
+  await cache.delete(STALE)
+}
 
 self.addEventListener('install', (event) => {
   // Take over as soon as installed rather than waiting for every tab to close.
   self.skipWaiting()
-  event.waitUntil(caches.open(CACHE).then((c) => c.add(SHELL)).catch(() => {}))
+  // The shell AND the files it names (audit 03.12.2026, P2-15). The first page was loaded before this
+  // worker existed, so none of its files went through it: the shell alone was cached, and the app could
+  // not open offline until it had been opened online a second time.
+  event.waitUntil(
+    fetch(SHELL, { cache: 'no-store' })
+      .then((res) => (res.ok ? keepShell(res, false) : undefined))
+      .catch(() => {}),
+  )
 })
 
 self.addEventListener('activate', (event) => {
@@ -61,18 +126,38 @@ self.addEventListener('fetch', (event) => {
   // standing at the poster with full signal "couldn't scan out" on 2026-09-04: the app never opened,
   // so the offline queue never got the chance to save the tap. Only a real page is shown or cached;
   // a 5xx is served only when there is no cached shell at all to stand in for it.
+  //
+  // And a third way: the network answering slowly. With a shell on the phone, opening waits for the
+  // network at most SHELL_PATIENCE_MS; the network's page is still kept for next time (P2-10).
   if (req.mode === 'navigate') {
+    const network = fetch(req)
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone()
-            caches.open(CACHE).then((c) => c.put(SHELL, copy)).catch(() => {})
-            return res
-          }
-          return caches.match(SHELL).then((cached) => cached || res)
+      (async () => {
+        const cached = await caches.match(SHELL)
+        let timer
+        const late = new Promise((resolve) => {
+          if (cached) timer = setTimeout(() => resolve('late'), SHELL_PATIENCE_MS)
         })
-        .catch(() => caches.match(SHELL).then((r) => r || Response.error())),
+        let res
+        try {
+          res = await Promise.race([network, late])
+        } catch {
+          clearTimeout(timer)
+          return cached || Response.error()
+        }
+        if (res === 'late') {
+          // Opened from the phone. The page from the network becomes the shell for next time — without
+          // pruning: the page opening now is loading the bundle the cached shell names.
+          event.waitUntil(network.then((r) => (r.ok ? keepShell(r, false) : undefined)).catch(() => {}))
+          return cached
+        }
+        clearTimeout(timer)
+        if (res.ok) {
+          event.waitUntil(keepShell(res.clone(), true).catch(() => {}))
+          return res
+        }
+        return cached || res
+      })(),
     )
     return
   }

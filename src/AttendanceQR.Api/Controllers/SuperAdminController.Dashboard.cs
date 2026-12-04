@@ -1,3 +1,4 @@
+using AttendanceQR.Domain;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using Microsoft.AspNetCore.Mvc;
@@ -126,12 +127,18 @@ public partial class SuperAdminController
             .Where(e => e.TenantId == id && selfPeople.Contains(e.Id))
             .ToDictionaryAsync(e => e.Id, e => e.FullName, ct);
 
-        var recentActions = await _db.SuperAdminAuditLogs
-            .Where(a => a.TargetTenantId == id)
-            .OrderByDescending(a => a.CreatedAtUtc)
-            .Take(20)
-            .Select(a => new { actorName = a.ActorName, action = a.Action, details = a.Details, createdAtUtc = a.CreatedAtUtc })
-            .ToListAsync(ct);
+        // The operator audit log and the business fields below are the platform's own (ViewBusiness) — «Qrup rəhbəri»,
+        // the customer, does not read them; this detail handed him both, invoice lines with amounts included
+        // (isolation review of 04.12.2026, audit P2-14). Blank for him, so the screen keeps its shape.
+        var business = await CanAsync(OperatorPermission.ViewBusiness, ct);
+        var recentActions = business
+            ? await _db.SuperAdminAuditLogs
+                .Where(a => a.TargetTenantId == id)
+                .OrderByDescending(a => a.CreatedAtUtc)
+                .Take(20)
+                .Select(a => new { actorName = a.ActorName, action = a.Action, details = a.Details, createdAtUtc = a.CreatedAtUtc })
+                .ToListAsync(ct)
+            : [];
 
         // Same rule as the list's hasAdmin: an admin account somebody can actually sign in with.
         var hasAdmin = await _db.Employees.IgnoreQueryFilters()
@@ -163,18 +170,18 @@ public partial class SuperAdminController
             lastScanDate = lastScan?.ToString("yyyy-MM-dd"),
             scannedToday = lastScan is DateOnly ls && ls >= today,
             hasAdmin,
-            taxId = t.TaxId,
-            industry = t.Industry,
-            contactName = t.ContactName,
-            contactEmail = t.ContactEmail,
-            contactPhone = t.ContactPhone,
-            inviteSentAtUtc = t.InviteSentAtUtc,
-            inviteAccepted = invitee is null ? (bool?)null : !invitee.MustChangePin,
-            plan = t.Plan,
-            maxEmployees = t.MaxEmployees,
-            maxLocations = t.MaxLocations,
-            monthlyPriceOverride = t.MonthlyPriceOverride,
-            trialEndsAtUtc = t.TrialEndsAtUtc,
+            taxId = business ? t.TaxId : null,
+            industry = business ? t.Industry : null,
+            contactName = business ? t.ContactName : null,
+            contactEmail = business ? t.ContactEmail : null,
+            contactPhone = business ? t.ContactPhone : null,
+            inviteSentAtUtc = business ? t.InviteSentAtUtc : null,
+            inviteAccepted = invitee is null || !business ? (bool?)null : !invitee.MustChangePin,
+            plan = business ? t.Plan : null,
+            maxEmployees = business ? t.MaxEmployees : null,
+            maxLocations = business ? t.MaxLocations : null,
+            monthlyPriceOverride = business ? t.MonthlyPriceOverride : null,
+            trialEndsAtUtc = business ? t.TrialEndsAtUtc : null,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
             admins,
             recentActions,

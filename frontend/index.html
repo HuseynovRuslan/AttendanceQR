@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#18191A" />
 
-    <!-- Installable app. NOTE: deliberately NO service worker. One would cache the bundle for every
-         employee, and a stale scan page is far worse than having no offline support. Manual "Add to
-         Home Screen" needs no service worker; only Chrome's automatic install prompt does. -->
+    <!-- Installable app. The service worker (public/sw.js, registered from src/lib/registerSW.ts) opens it
+         with no connection: network-first for this page, so a deploy is picked up online, and the copy on
+         the phone after a few seconds on a weak line or with none at all. -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -16,12 +16,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="QRLog" />
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap"
-    />
+    <!-- The fonts are served from this site (src/fonts.css): the Google stylesheet held the first paint for
+         two more connections to other hosts (audit 03.12.2026, P2-11). -->
     <!-- Neutral default; BrandingProvider sets the real per-tenant title once branding loads. -->
     <title>QRLog</title>
   </head>

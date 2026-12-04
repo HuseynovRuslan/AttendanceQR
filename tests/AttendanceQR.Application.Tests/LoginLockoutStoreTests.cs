@@ -105,6 +105,53 @@ public class LoginLockoutStoreTests
         Assert.False(store.IsLockedOut(LoginIdentity.LockoutKey(other, "0501234567")));
     }
 
+    // ─── a lock after a lock (audit 03.12.2026, P2-6) ───────────────────────────────────────────────
+    // A flat five minutes let a script try 8 PINs every 5 minutes for as long as it liked: the whole 4-digit space in
+    // days. Each lock that follows another now doubles, up to a day; somebody who simply mistyped meets one 5-minute
+    // lock, exactly as before.
+
+    [Theory]
+    [InlineData(1, 5)]
+    [InlineData(2, 10)]
+    [InlineData(3, 20)]
+    [InlineData(9, 1280)]
+    [InlineData(10, 1440)]
+    [InlineData(100, 1440)]
+    public void Each_lock_in_a_row_doubles_up_to_a_day(int strike, int minutes)
+        => Assert.Equal(TimeSpan.FromMinutes(minutes), MemoryCacheLoginLockoutStore.LockFor(strike));
+
+    [Fact]
+    public void The_first_lock_is_the_five_minutes_it_always_was_and_the_next_one_is_longer_and_says_so()
+    {
+        var store = NewStore();
+        var key = Key("0501234567");
+
+        for (var i = 0; i < MaxAttempts; i++)
+            store.RecordFailure(key);
+        Assert.Equal(5, store.MinutesLeft(key));
+
+        // The same script carrying on once it is let back in.
+        for (var i = 0; i < MaxAttempts; i++)
+            store.RecordFailure(key);
+        Assert.True(store.IsLockedOut(key));
+        Assert.Equal(10, store.MinutesLeft(key));
+    }
+
+    [Fact]
+    public void A_success_forgets_the_earlier_locks_too()
+    {
+        var store = NewStore();
+        var key = Key("0501234567");
+        for (var i = 0; i < MaxAttempts; i++)
+            store.RecordFailure(key);
+
+        store.RecordSuccess(key); // the PIN was right after all, or an admin reset it
+
+        for (var i = 0; i < MaxAttempts; i++)
+            store.RecordFailure(key);
+        Assert.Equal(5, store.MinutesLeft(key));
+    }
+
     [Fact]
     public void Two_different_employees_have_independent_budgets()
     {

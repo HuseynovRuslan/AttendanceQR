@@ -26,6 +26,7 @@ const NO_PHOTO: Record<string, string> = {
   denied: 'kamera icazəsi yoxdur',
   notfound: 'ön kamera yoxdur',
   noframe: 'kamera şəkil vermədi',
+  timeout: 'kamera 8 s cavab vermədi',
   left: 'ekran bağlandı',
   unsupported: 'brauzer dəstəkləmir',
   error: 'naməlum xəta',

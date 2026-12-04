@@ -480,7 +480,7 @@ export function GroupBoardPage({ embedded = false }: { embedded?: boolean } = {}
                 board. With the brand carrying the name, the title beside it no longer has to shout —
                 it states what the screen is and hands the emphasis back to the logo. */}
             {!embedded && <>
-              <img className="hq-logo" src="/brand/qrlog-logo.png" alt="QRLog" />
+              <img className="hq-logo" src="/brand/qrlog-logo-sm.png" alt="QRLog" />
               <span className="hq-rule" aria-hidden="true" />
             </>}
             <div>

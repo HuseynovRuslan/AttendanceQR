@@ -714,7 +714,10 @@ public class AttendanceController : ControllerBase
     /// </summary>
     private (int? Accuracy, bool? Mock) _place;
 
+    // The photo is 2 MB at most once decoded (DecodeImage's check) — under 2.8 MB as base64 in JSON. Anything bigger is
+    // refused before it is read into memory, not after (audit 03.12.2026, P2-6). A real selfie is 40–100 KB.
     [HttpPost("scan")]
+    [RequestSizeLimit(4 * 1024 * 1024)]
     public async Task<IActionResult> Scan([FromBody] ScanRequest request)
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1867,8 +1870,11 @@ public class AttendanceController : ControllerBase
             d.IsActive && string.Equals(d.DeviceFingerprint, fingerprint, StringComparison.Ordinal));
         if (known is not null)
         {
-            known.LastSeenAtUtc = nowUtc;   // keeps this context out of the eviction queue
-            await _db.SaveChangesAsync();
+            // Keeps this context out of the eviction queue. Not a commit of its own any more: every way the scan goes on
+            // from here ends in one — the record's, or the audit row of a refusal — and this rides along with it. It
+            // was one more round trip and one more commit on every scan (audit 03.12.2026, P2-1), for a timestamp
+            // whose only use is «seen within the last weeks».
+            known.LastSeenAtUtc = nowUtc;
             return null;
         }
 

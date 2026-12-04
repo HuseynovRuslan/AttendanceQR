@@ -192,6 +192,21 @@ describe('a front camera the phone has not let go of yet (audit 03.12.2026, P1-9
   })
 })
 
+describe('a front camera that never answers (audit 03.12.2026, P2-3)', () => {
+  it('holds the check-in for 8 s at most — then it goes without a photo, and says why', async () => {
+    // getUserMedia neither opens nor fails, as some phones do. (Under 2^31 ms: a longer timer fires at once.)
+    world.frontDelay = 2_000_000_000
+    await tapCheckIn()
+    await steps(12_000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.scans[0].photoBase64).toBeUndefined()
+    expect(timingReport()).toContain('şəkil yoxdur: timeout')
+    // Not asked a second time: a camera that hangs on the first ask hangs on the next.
+    expect(world.asks).toHaveLength(1)
+  })
+})
+
 describe('closing the screen after the tap', () => {
   it('while the front camera is still opening: no photo, no camera after closing, and the camera is let go', async () => {
     world.frontDelay = 2500
