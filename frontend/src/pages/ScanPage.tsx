@@ -999,9 +999,10 @@ export function ScanPage() {
     // Unknown stays unknown: a queued tap could be either, and this is the moment not to guess.
     if (info.kind === 'loading' || info.kind === 'completed' || (info.kind === 'none' && info.unknown)) return info
     // The home card's reading of the queue, so the two screens can never tell one person two things.
+    const me = decodeJwt(getToken() ?? '')?.sub ?? null
     const day = withPendingScans(
       info.kind === 'none' ? { kind: 'none' } : { kind: 'in', checkIn: info.checkInAtUtc },
-      queued, todayStr())
+      queued, todayStr(), { flexible: profileRef.current ? profileRef.current.isFlexible === true : recallFreeHours(me) === true })
     if (day.kind === 'done')
       return { kind: 'completed', checkInAtUtc: day.checkIn, checkOutAtUtc: day.checkOut, pending: true }
     if (day.kind === 'in' && day.pending)
@@ -1749,9 +1750,11 @@ export function ScanPage() {
           // Say WHICH it is. «Qeyd olundu ✓» on its own read as «you are checked in» to people who
           // were in fact checking out — or checking in a second time — and they found out a week
           // later on the tabel. When the phone does not know the day, it says so instead of guessing.
-          title: known.kind === 'in-progress'
+          // «Elastik qrafik»: the person's own answer to the long-session question says it better than the day the
+          // phone knows — «new» is an arrival after a forgotten check-out, «close» the end of the session.
+          title: longSession === 'close' || (!longSession && known.kind === 'in-progress')
             ? 'Çıxış telefonda saxlanıldı'
-            : known.kind === 'none' && !known.unknown
+            : longSession === 'new' || (known.kind === 'none' && !known.unknown)
               ? 'Giriş telefonda saxlanıldı'
               : 'Skan telefonda saxlanıldı',
           detail: `Saat ${fmtTime(clientTimestampUtc, '')} · hələ serverə çatmayıb`,

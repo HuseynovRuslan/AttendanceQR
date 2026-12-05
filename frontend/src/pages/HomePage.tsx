@@ -15,7 +15,7 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { companyDate, firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type TodayState } from '../lib/att'
+import { companyDate, firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownToday, rememberToday } from '../lib/todayCache'
@@ -183,14 +183,16 @@ export function HomePage() {
   // who has been at work since eight in the evening that they have not checked in — see nightShiftState.
   // «Elastik qrafik» has no shift to read that from; its session rule says it instead (see flexibleSessionState).
   // Asked as of a moment: now for the card, and the moment a queued tap was taken for that tap (withPendingScans).
-  const nightAt = (at: Date) => profile?.isFlexible
-    ? flexibleSessionState(records, at)
-    : nightShiftState(records, profile?.shiftStart, profile?.shiftEnd, at)
+  const nightAt = (at: Date): Night | null => {
+    if (!profile?.isFlexible) return nightShiftState(records, profile?.shiftStart, profile?.shiftEnd, at)
+    const session = flexibleSessionState(records, at)
+    return session && { ...session, flexible: true }
+  }
   // Offline with nothing remembered: unknown, and the queue is not read into it either — a queued tap
   // could be a check-in or a check-out, and this is exactly the moment not to guess.
   const today: TodayState = offline && latest === undefined
     ? { kind: 'none', unknown: offline }
-    : withPendingScans(todayState(records, latest), queued, todayStr(), nightAt)
+    : withPendingScans(todayState(records, latest), queued, todayStr(), { nightAt, flexible: profile?.isFlexible === true })
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
   const night = nightAt(new Date())
   const recent = records.slice(0, 3)
@@ -385,7 +387,7 @@ function isOverdue(checkInIso: string, shiftEnd?: string | null): boolean {
  *  the day is done. The whole card is the tap target. */
 function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan }: {
   today: TodayState
-  night: { kind: 'night'; checkIn: string } | null
+  night: Night | null
   shiftEnd?: string | null
   /** No poster at this branch — the same tap, but the words must not say "scan". */
   qrless?: boolean
