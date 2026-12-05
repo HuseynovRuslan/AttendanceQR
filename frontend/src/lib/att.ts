@@ -14,19 +14,35 @@ import { DOUBLE_TAP_MS, EARLY_CHECKOUT_CONFIRM_MS } from './earlyCheckOut'
  * because day-shift staff are asleep then — the people awake at that hour are exactly the night
  * workers this file now has to get right.
  */
+// The two company-time formatters, built once and kept: they run for every row and every queued tap now, and a
+// formatter costs far more to build than to use.
+let dateFormat: Intl.DateTimeFormat | null = null
+let hourFormat: Intl.DateTimeFormat | null = null
+
 export function companyDate(now: Date = new Date()): string {
   // en-CA formats as YYYY-MM-DD, which is the shape the API uses.
-  return new Intl.DateTimeFormat('en-CA', { timeZone: COMPANY_TZ }).format(now)
+  dateFormat ??= new Intl.DateTimeFormat('en-CA', { timeZone: COMPANY_TZ })
+  return dateFormat.format(now)
 }
 
 export function todayStr(): string {
   return companyDate()
 }
 
+/**
+ * The first day of the company's month, "yyyy-MM-01" — `offsetMonths` months before or after the one `now` is in. The
+ * phone's own calendar put «Bu ay» on the last day of the previous month from 00:00 to 04:00 on the 1st on every
+ * phone set to UTC, and on any other phone not on Baku time for longer.
+ */
+export function companyMonthStart(now: Date = new Date(), offsetMonths = 0): string {
+  const [year, month] = companyDate(now).split('-').map(Number)
+  return new Date(Date.UTC(year!, month! - 1 + offsetMonths, 1)).toISOString().slice(0, 10)
+}
+
 /** The hour 0–23 in company time. Same clock the server checks its noon pivot against. */
 function companyHour(now: Date): number {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: COMPANY_TZ, hour: 'numeric', hour12: false })
-    .formatToParts(now)
+  hourFormat ??= new Intl.DateTimeFormat('en-GB', { timeZone: COMPANY_TZ, hour: 'numeric', hour12: false })
+  const parts = hourFormat.formatToParts(now)
   // Some engines render midnight as "24"; the modulo makes both spellings mean the same hour.
   return Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24
 }
@@ -37,7 +53,8 @@ function dayOf(iso: string): string | null {
   return Number.isFinite(at) ? companyDate(new Date(at)) : null
 }
 
-function dayBefore(dateStr: string): string {
+/** The calendar day before a "yyyy-MM-dd" date — text in, text out, no timezone involved. */
+export function dayBefore(dateStr: string): string {
   const d = new Date(`${dateStr}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() - 1)
   return d.toISOString().slice(0, 10)

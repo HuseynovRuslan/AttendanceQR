@@ -15,19 +15,13 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { companyDate, dayRules, firstName, initials, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
+import { companyDate, companyMonthStart, dayRules, firstName, initials, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { IconQr } from '../components/icons'
 import { PhotoWarningGate } from '../components/PhotoWarningGate'
 import { PresenceCheckCard } from '../components/PresenceCheckCard'
-
-/** First day of the current month as "yyyy-MM-dd", for the month-to-date summary query. */
-function firstOfMonthStr(): string {
-  const n = new Date()
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-01`
-}
 
 export function HomePage() {
   const navigate = useNavigate()
@@ -84,7 +78,9 @@ export function HomePage() {
   }
 
   async function loadAll() {
-    const from = firstOfMonthStr()
+    // The month-to-date summary: the company's month, as `to` is the company's day — the phone's own calendar started
+    // the month on the previous one's last day on a phone not set to Baku time.
+    const from = companyMonthStart()
     const to = todayStr()
     // Field visits ride along in the same load so the auto-scan gate below knows about them before it
     // fires — but a field-endpoint failure must never break the whole home, hence the .catch fallback.

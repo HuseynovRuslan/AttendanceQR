@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,6 +20,8 @@ const world = vi.hoisted(() => ({
   records: [] as unknown[],
   today: { status: 204, data: undefined } as { status: number; data: unknown },
   profile: null as unknown,
+  /** The month-to-date summary's range, as Home asked for it. */
+  summary: null as [string, string] | null,
 }))
 
 const offline = async () => { throw new TypeError('Failed to fetch') }
@@ -29,7 +31,10 @@ vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
   getMyProfile: async () => (world.online ? { status: 200, data: world.profile ?? NIGHT_WORKER } : offline()),
   getMyAttendance: async () => (world.online ? { status: 200, data: world.records } : offline()),
-  getMySummary: async () => (world.online ? { status: 200, data: { rows: [] } } : offline()),
+  getMySummary: async (from: string, to: string) => {
+    world.summary = [from, to]
+    return world.online ? { status: 200, data: { rows: [] } } : offline()
+  },
   getMyToday: async () => (world.online ? world.today : offline()),
 }))
 vi.mock('../api/fieldVisits', () => ({ getMyFieldVisits: async () => ({ status: 200, data: [] }) }))
@@ -78,7 +83,7 @@ function keptFromLastTime() {
 beforeEach(() => {
   // Only the clock is faked: the screen's own timers and the test's waits stay real.
   vi.useFakeTimers({ toFake: ['Date'] })
-  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined }, profile: null })
+  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined }, profile: null, summary: null })
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -182,6 +187,22 @@ describe("last night's arrival still on the phone after midnight (SF-3)", () => 
     renderHome()
 
     expect(await screen.findByText('SKAN EKRANI')).toBeTruthy()
+  })
+})
+
+describe("the month-to-date figures (Faza 1.1, review NIT)", () => {
+  it("ask for the company's month — not the phone's, at 01:00 on the 1st on a phone set to UTC", async () => {
+    const bakuTz = process.env.TZ
+    process.env.TZ = 'UTC'
+    try {
+      vi.setSystemTime(new Date('2026-11-30T21:00:00Z')) // 01:00 on 1 December in Baku
+      sessionStorage.setItem('attendanceqr.autoScan', '1')
+      renderHome()
+
+      await waitFor(() => expect(world.summary).toEqual(['2026-12-01', '2026-12-01']))
+    } finally {
+      process.env.TZ = bakuTz
+    }
   })
 })
 
