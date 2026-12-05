@@ -746,6 +746,8 @@ public class ManagerController : ControllerBase
             qrlessCheckInOverride = e.QrlessCheckInOverride,
             requireGeofenceOverride = e.RequireGeofenceOverride,
             isActive = e.IsActive,
+            // Who switched the account off (or back on), and when — see AdminController.Detail.
+            activationChange = await ActivationAudit.LastChangeAsync(_db, e.Id, ct),
             activated = e.ActivatedAtUtc != null,
             scheduleId = e.ScheduleId,
             workCycleDays = e.WorkCycleDays,
@@ -847,6 +849,7 @@ public class ManagerController : ControllerBase
 
         // Deactivating logs the account out (login rejects inactive); bump the token version so the
         // change takes effect immediately, same rule the admin path uses.
+        var wasActive = employee.IsActive;
         if (employee.IsActive != request.IsActive)
             employee.TokenVersion++;
 
@@ -883,6 +886,9 @@ public class ManagerController : ControllerBase
         // it, naming who made it, same as a PIN reset.
         if (colleague)
             await AuditCredentialChangeAsync(employee, "Profil redaktə olundu");
+        // Who switched the account off or back on — written by the same save as the switch (ActivationAudit).
+        ActivationAudit.AddIfChanged(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(), employee.TenantId,
+            employee.Id, wasActive, employee.IsActive, ActivationAudit.Via.ManagerEmployeeEdit);
         await _db.SaveChangesAsync(ct);
 
         return Ok(new { id = employee.Id });

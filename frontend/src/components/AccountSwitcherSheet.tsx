@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { appLogin, login } from '../api/auth'
+import { ACCOUNT_DEACTIVATED_TEXT, appLogin, isAccountDeactivated, login } from '../api/auth'
 import { getMyAvatar, getMyProfile } from '../api/attendance'
 import { useAuth } from '../auth/AuthContext'
 import { isAppMode } from '../lib/host'
@@ -125,6 +125,8 @@ function AddAccountForm({ onAdded, onCancel }: { onAdded: (employeeId: string) =
         if (status === 429) {
           const m = data && 'minutes' in data && data.minutes ? data.minutes : 5
           setError(`Çox sayda cəhd — ${m} dəqiqə sonra yenidən cəhd edin`)
+        } else if (isAccountDeactivated(status, data)) {
+          setError(ACCOUNT_DEACTIVATED_TEXT)
         } else {
           setError('Nömrə və ya PIN yanlışdır')
         }

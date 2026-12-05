@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { endedSessionNotice, forgetEndedSessionNotice } from '../api/client'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { login, appLogin } from '../api/auth'
+import { login, appLogin, ACCOUNT_DEACTIVATED_TEXT, isAccountDeactivated } from '../api/auth'
 import { isAppMode, isNativeApp } from '../lib/host'
 import { useAuth } from '../auth/AuthContext'
 import { decodeJwt, roleHome } from '../lib/jwt'
@@ -148,6 +148,9 @@ export function LoginPage() {
         const m = data && 'minutes' in data && data.minutes ? data.minutes : 5
         setFormAlert(`Çox sayda cəhd — ${m} dəqiqə sonra yenidən cəhd edin`)
         setLockedUntil(Date.now() + m * 60_000)
+      } else if (isAccountDeactivated(status, data)) {
+        // The right PIN, an account switched off: «wrong PIN» here sent people round to the attempt lock.
+        setFormAlert(ACCOUNT_DEACTIVATED_TEXT)
       } else {
         // Warn before the cool-off: show the count only when it's getting close.
         const rem = data && 'remaining' in data ? data.remaining : undefined

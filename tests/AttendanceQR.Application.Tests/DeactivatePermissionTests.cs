@@ -155,6 +155,8 @@ public class DeactivatePermissionTests
         var on = await Desk(w, Request(w, AccessPermissions.EmployeesUpdate), w.E2).UpdateEmployee(w.E1, Edit(w.B1, isActive: true));
         Assert.Equal("DeactivateNotAllowed", ErrorOf(on));
         Assert.False(StateOf(w, w.E1).Active);
+        // A refused switch is not a switch: nothing written down either.
+        Assert.Empty(ActivationRows(w, w.E1));
     }
 
     [Fact]
@@ -368,5 +370,101 @@ public class DeactivatePermissionTests
         // The Company administrator holds it company-wide: allowed, as before.
         Assert.IsType<OkObjectResult>(result);
         Assert.False(StateOf(w, w.E1).Active);
+    }
+
+    // ── who switched it, and when (ActivationAudit, 04.12.2026) ─────────────────────────────────────────────────────
+    // Liman: three accounts switched off within two minutes one evening, one of them a person still at work the next
+    // day, and nothing could say who had done it — the switch was a flag flipped in place.
+
+    /// <summary>The account's switch rows, each checked against its column (Postgres enforces it; in-memory does not).</summary>
+    private static List<AuditLog> ActivationRows(AccessWorld w, Guid id)
+    {
+        using var db = w.Context(AccessWorld.TenantA);
+        var rows = db.AuditLogs.AsNoTracking()
+            .Where(a => a.EmployeeId == id && a.EventType == AuditEventType.EmployeeActivationChanged)
+            .OrderBy(a => a.CreatedAtUtc)
+            .ToList();
+        var max = Api.RoleChangeAudit.MaxReasonLength(db);
+        Assert.All(rows, r => Assert.True(r.Reason!.Length <= max, $"Reason is {r.Reason!.Length} characters; the column takes {max}"));
+        return rows;
+    }
+
+    /// <summary>What a card (the admin's Detail, the manager's Employee) says about the last switch.</summary>
+    private static Api.ActivationAudit.LastChange? CardChange(IActionResult result)
+    {
+        var value = Assert.IsType<OkObjectResult>(result).Value!;
+        return (Api.ActivationAudit.LastChange?)value.GetType().GetProperty("activationChange")!.GetValue(value);
+    }
+
+    [Fact]
+    public async Task Switching_a_person_off_at_the_admin_desk_is_written_down_with_who_and_when()
+    {
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        using var db = Request(w, AccessPermissions.EmployeesUpdate);
+        var e1 = db.Employees.AsNoTracking().Single(e => e.Id == w.E1);
+
+        var result = await AdminDesk(w, db, w.Admin1).Update(w.E1, new EmployeeUpdateRequest(
+            e1.FullName, e1.Email, e1.LocationId, e1.Role, IsActive: false, PhoneNumber: e1.PhoneNumber));
+
+        Assert.IsType<OkObjectResult>(result);
+        var row = Assert.Single(ActivationRows(w, w.E1));
+        Assert.Equal(AccessWorld.TenantA, row.TenantId);
+        var entry = Api.ActivationAudit.Parse(row.Reason)!;
+        Assert.Equal(Api.ActivationAudit.Actions.Deactivated, entry.Action);
+        Assert.Equal(w.Admin1, entry.By);
+        Assert.Null(entry.Operator);
+        Assert.Equal(Api.ActivationAudit.Via.AdminEmployeeEdit, entry.Via);
+        Assert.DoesNotContain("hashed:", row.Reason);
+
+        // The card says it, by name — where a locked-out person's manager asks.
+        var change = CardChange(await AdminDesk(w, Request(w, AccessPermissions.EmployeesView), w.Admin1).Detail(w.E1));
+        Assert.NotNull(change);
+        Assert.True(change!.Deactivated);
+        Assert.Equal(db.Employees.AsNoTracking().Single(e => e.Id == w.Admin1).FullName, change.ByName);
+        Assert.False(change.BySupport);
+    }
+
+    [Fact]
+    public async Task A_manager_switching_staff_off_and_back_on_leaves_a_line_for_each()
+    {
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+
+        Assert.IsType<OkObjectResult>(await Desk(w, Request(w, AccessPermissions.EmployeesUpdate), w.M1)
+            .UpdateEmployee(w.E1, Edit(w.B1, isActive: false)));
+        // The first line a minute older, so «the last switch» is not decided by the clock's resolution.
+        using (var seed = w.Context(AccessWorld.TenantA))
+        {
+            var first = seed.AuditLogs.Single(a => a.EmployeeId == w.E1 && a.EventType == AuditEventType.EmployeeActivationChanged);
+            first.CreatedAtUtc = first.CreatedAtUtc.AddMinutes(-1);
+            await seed.SaveChangesAsync();
+        }
+        Assert.IsType<OkObjectResult>(await Desk(w, Request(w, AccessPermissions.EmployeesUpdate), w.M1)
+            .UpdateEmployee(w.E1, Edit(w.B1, isActive: true)));
+
+        var entries = ActivationRows(w, w.E1).Select(r => Api.ActivationAudit.Parse(r.Reason)!).ToList();
+        Assert.Equal(
+            new[] { Api.ActivationAudit.Actions.Deactivated, Api.ActivationAudit.Actions.Reactivated },
+            entries.Select(e => e.Action));
+        Assert.All(entries, e => Assert.Equal(w.M1, e.By));
+        Assert.All(entries, e => Assert.Equal(Api.ActivationAudit.Via.ManagerEmployeeEdit, e.Via));
+
+        // The card reads the last one: back on.
+        var change = CardChange(await Desk(w, Request(w, AccessPermissions.EmployeesView), w.M1).Employee(w.E1));
+        Assert.False(change!.Deactivated);
+    }
+
+    [Fact]
+    public async Task An_edit_that_leaves_the_account_as_it_was_writes_no_line()
+    {
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+
+        Assert.IsType<OkObjectResult>(await Desk(w, Request(w, AccessPermissions.EmployeesUpdate), w.M1)
+            .UpdateEmployee(w.E1, Edit(w.B1, isActive: true, fullName: "Yeni Ad")));
+
+        Assert.Empty(ActivationRows(w, w.E1));
+        Assert.Null(CardChange(await Desk(w, Request(w, AccessPermissions.EmployeesView), w.M1).Employee(w.E1)));
     }
 }
