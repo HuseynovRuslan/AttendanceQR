@@ -117,7 +117,7 @@ a refused connection can only be that Caddy.
 | **down** — a 5xx from the backend's side: Caddy's 502, a 500, `/health`'s 503 while the database is healthy | restart | restart — it answers nobody, nothing more to lose |
 | **no answer** — timeouts (502s mixed in count too), container running | restart | alert; restart once it has lasted **4 min** |
 | `/health`'s **503 while the database container is down, starting or unhealthy** | the database is started, or a human is called; no backend restart | the same |
-| **Caddy refuses or cuts the connection** (curl 7, 52, 56) | a stopped Caddy is started, a running one reported; no backend restart | the same |
+| **Caddy refuses, cuts or stalls the connection** (curl 7, 52, 56, or a timeout before the TLS handshake finished) | a stopped Caddy is started, a running one reported; no backend restart | the same |
 | **other** — TLS, a 4xx | alert, no restart | alert, no restart |
 | a container not running | started at once | started at once |
 | a container Docker keeps restarting (crash loop) | alert at once, left alone | alert at once, left alone |

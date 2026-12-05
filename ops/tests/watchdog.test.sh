@@ -42,9 +42,10 @@ new_sandbox() {
   touch "$T/app/backups/attendanceqr_20261204_031500.sql.gz"
   echo "$DAY" >"$T/app/backups/watchdog-state/face-match.daily"
 
-  # The health probe answers from $T/health, one outcome per call (the last one repeats; none = ok), and like
-  # curl exits 22 on a status >= 400 when asked to (-f). A POST to the alert webhook lands in $T/alerts. A probe is
-  # logged with the --resolve pin it was given.
+  # The health probe answers from $T/health, one outcome per call (the last one repeats; none = ok), as curl's
+  # "%{http_code} %{time_appconnect}" — the handshake took 0.01 s, except where it never finished (refused, cut,
+  # tlsstall) — and like curl exits 22 on a status >= 400 when asked to (-f). A POST to the alert webhook lands in
+  # $T/alerts. A probe is logged with the --resolve pin it was given.
   cat >"$T/bin/curl" <<EOF
 #!/usr/bin/env bash
 T="$T"
@@ -69,16 +70,17 @@ if (( \${#queue[@]} > 0 )); then outcome=\${queue[0]}; fi
 if (( \${#queue[@]} > 1 )); then printf '%s\n' "\${queue[@]:1}" >"\$T/health"; fi
 advance() { local now; read -r now <"\$T/clock"; echo \$((now + \$1)) >"\$T/clock"; }
 case "\$outcome" in
-  ok) printf 200 ;;
-  slow) advance 10; printf 000; exit 28 ;;
-  refused) printf 000; exit 7 ;;
-  empty) printf 000; exit 52 ;;
-  reset) printf 000; exit 56 ;;
-  tls) printf 000; exit 60 ;;
-  dns) printf 000; exit 6 ;;
-  deploy) touch "\$T/app/backups/.deploying"; advance 8; outcome=502; printf 502 ;;
-  502 | 504) advance 8; printf '%s' "\$outcome" ;;
-  *) printf '%s' "\$outcome" ;;
+  ok) printf '200 0.010000' ;;
+  slow) advance 10; printf '000 0.010000'; exit 28 ;;
+  tlsstall) advance 10; printf '000 0.000000'; exit 28 ;;
+  refused) printf '000 0.000000'; exit 7 ;;
+  empty) printf '000 0.010000'; exit 52 ;;
+  reset) printf '000 0.010000'; exit 56 ;;
+  tls) printf '000 0.000000'; exit 60 ;;
+  dns) printf '000 0.000000'; exit 6 ;;
+  deploy) touch "\$T/app/backups/.deploying"; advance 8; outcome=502; printf '502 0.010000' ;;
+  502 | 504) advance 8; printf '%s 0.010000' "\$outcome" ;;
+  *) printf '%s 0.010000' "\$outcome" ;;
 esac
 [[ -n "\$failing" && "\$outcome" == [45]?? ]] && exit 22
 exit 0
@@ -451,8 +453,20 @@ for outcome in refused empty reset; do
   at 12:01
   run_watchdog
   expect_eq "$(restarts)" "0" "curl $outcome (Caddy's own 443) for a minute: no backend restart"
-  alerted "Caddy on this server has refused or cut connections" && t_ok || t_no "curl $outcome for a minute is reported"
+  alerted "Caddy on this server has refused, cut or stalled connections" && t_ok || t_no "curl $outcome for a minute is reported"
 done
+
+# A timeout before the TLS handshake finished is Caddy's as well — it can stall a handshake while it gets certificates
+# for the other sites it serves (S3). Off-peak, the same minute of timeouts after the handshake restarts the backend.
+new_sandbox
+health tlsstall
+run_watchdog
+at 12:01
+run_watchdog
+at 12:02
+run_watchdog
+expect_eq "$(restarts)" "0" "two minutes of timeouts before the TLS handshake: no backend restart"
+alerted "no TLS handshake within 10s" && t_ok || t_no "a stalled handshake is reported as Caddy's"
 
 new_sandbox
 state status-attendanceqr-caddy-1 exited

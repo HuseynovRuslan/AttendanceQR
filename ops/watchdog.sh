@@ -285,8 +285,9 @@ db_fine() {
 #            are one outage ("unanswered"): a hung backend at peak traffic fills its queue and Caddy's connects fail.
 #   db     — /health's 503 while the database container is down, starting or unhealthy: the database is the problem.
 #            The container check (run first) starts it or calls a human; the backend is left alone.
-#   edge   — curl 7/52/56: this machine's Caddy refused or cut the connection; the backend was never reached. The
-#            container check starts a stopped Caddy; one that runs and still refuses is reported. No restart.
+#   edge   — curl 7/52/56, or a timeout before the TLS handshake was done: this machine's Caddy refused, cut or stalled
+#            the connection; the backend was never reached. The container check starts a stopped Caddy; one that
+#            runs and still refuses is reported. No restart.
 #   other  — TLS, a 4xx, anything else: reported after a minute, never restarted. A restart cannot fix any of them.
 #
 # Never restarted: within COOLDOWN_MIN minutes of the watchdog's own last restart (failing again that soon is not
@@ -311,14 +312,25 @@ PROBE_DETAIL=""
 rm -f "$STATE_DIR/api.failing-since" || true
 
 # One request → PROBE_CLASS (ok, slow, down, db, edge, other; see above) and PROBE_DETAIL (for the log).
+#
+# A timeout is the backend's only once the TLS handshake with Caddy was done (review of Faza 1.1, S3): this Caddy is
+# shared and gets certificates on demand for some fifteen sites, so it can stall a handshake itself, and curl's
+# time_appconnect stays 0 until a handshake completes. 28 without one is Caddy's: edge.
 probe() {
-  local code rc=0 pin=()
+  local out code="" tls="" rc=0 pin=()
   if [ -n "$HEALTH_PIN" ]; then pin=(--resolve "$HEALTH_PIN"); fi
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$PROBE_TIMEOUT" "${pin[@]}" "$HEALTH_URL" 2>/dev/null 9>&-) || rc=$?
+  out=$(curl -sS -o /dev/null -w '%{http_code} %{time_appconnect}' --max-time "$PROBE_TIMEOUT" "${pin[@]}" "$HEALTH_URL" 2>/dev/null 9>&-) || rc=$?
+  read -r code tls <<<"$out" || true
   PROBE_DETAIL="curl exit $rc, HTTP ${code:-000}"
   case "$rc:$code" in
     0:2??) PROBE_CLASS=ok ;;
-    28:*) PROBE_CLASS=slow ;;
+    28:*)
+      if [[ "$HEALTH_URL" == https://* && "${tls:-0}" =~ ^0*(\.0*)?$ ]]; then
+        PROBE_CLASS=edge
+        PROBE_DETAIL="$PROBE_DETAIL, no TLS handshake within ${PROBE_TIMEOUT}s"
+      else
+        PROBE_CLASS=slow
+      fi ;;
     0:503) PROBE_CLASS=db ;;
     0:5??) PROBE_CLASS=down ;;
     7:* | 52:* | 56:*) PROBE_CLASS=edge ;;
@@ -434,9 +446,9 @@ api_failing() {
       if [ -n "$CADDY_STATUS" ] && [ "$CADDY_STATUS" != running ]; then
         fail "API: Caddy refused the connection; its container was $CADDY_STATUS, which the container check above has in hand — no backend restart"
       elif [ "$s" -ge "$DECIDE_AFTER" ]; then
-        problem api-edge "Caddy on this server has refused or cut connections to :443 for ${s}s ($PROBE_DETAIL) though its container runs — not the backend: no restart — needs a human"
+        problem api-edge "Caddy on this server has refused, cut or stalled connections to :443 for ${s}s ($PROBE_DETAIL) though its container runs — not the backend: no restart — needs a human"
       else
-        fail "API: Caddy refused or cut the connection ($PROBE_DETAIL) — the backend was not reached; reported if it lasts ${DECIDE_AFTER}s"
+        fail "API: Caddy refused, cut or stalled the connection ($PROBE_DETAIL) — the backend was not reached; reported if it lasts ${DECIDE_AFTER}s"
       fi
       return 0 ;;
     db)
