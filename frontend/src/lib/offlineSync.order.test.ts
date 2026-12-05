@@ -20,12 +20,17 @@ vi.mock('./profiles', () => ({ listProfiles: () => [] }))
 // The queue, as the real one behaves for this: settling takes an item out and says the queue changed.
 const queue: { clientScanId: string; employeeId: string }[] = []
 const settled: string[] = []
+/** An IndexedDB that takes its time to open: every read of the queue waits this long. */
+let readTakesMs = 0
 vi.mock('./offlineQueue', async (importOriginal) => {
   const real = await importOriginal<typeof import('./offlineQueue')>()
   return {
     ...real,
     allScans: async () => [...queue],
-    scansFor: async (who: string | null) => queue.filter((s) => s.employeeId === who),
+    scansFor: async (who: string | null) => {
+      if (readTakesMs) await new Promise((r) => setTimeout(r, readTakesMs))
+      return queue.filter((s) => s.employeeId === who)
+    },
     settleScan: async (i: { clientScanId: string }) => {
       const at = queue.findIndex((s) => s.clientScanId === i.clientScanId)
       if (at >= 0) queue.splice(at, 1)
@@ -58,10 +63,11 @@ beforeEach(() => {
   apiRequest.mockReset()
   queue.length = 0
   settled.length = 0
+  readTakesMs = 0
 })
 afterEach(async () => {
   // A drain a test left running is module state: let it end, or the next test would join it.
-  await after(60_000)
+  await after(120_000)
   vi.useRealTimers()
 })
 
@@ -158,6 +164,20 @@ describe('a live scan with the same person’s scans still queued', () => {
 
     expect(done).toBe(true)
   })
+
+  it('nor past it for the queue\'s own first read — an IndexedDB that takes ten seconds to open (Faza 1.1)', async () => {
+    queue.push(item('07:55'))
+    readTakesMs = 10_000
+
+    let done = false
+    void sendOwnQueueFirst('emp-1', 8_000).then(() => { done = true })
+    await after(7_900)
+    expect(done).toBe(false)
+    await after(200)
+
+    expect(done).toBe(true)
+    expect(apiRequest).not.toHaveBeenCalled()
+  })
 })
 
 describe('the drain itself', () => {
@@ -167,11 +187,19 @@ describe('the drain itself', () => {
 
     let done = false
     void syncOfflineScans().then(() => { done = true })
-    await after(19_000)
+    await after(59_000)
     expect(done).toBe(false)
     await after(2_000)
 
     expect(done).toBe(true)
     expect(queue).toHaveLength(1)
+  })
+
+  it('gives a selfie on a slow line a minute, not the live scan\'s 20 s — nobody is waiting on it (Faza 1.1)', async () => {
+    queue.push(item('07:55'))
+    apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckIn' } })
+    await syncOfflineScans()
+
+    expect(apiRequest).toHaveBeenCalledWith('/api/attendance/scan', expect.objectContaining({ timeoutMs: 60_000 }))
   })
 })
