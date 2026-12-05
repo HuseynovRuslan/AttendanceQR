@@ -427,6 +427,9 @@ export const ui = {
     'price.quoteBtn': 'Təklif alın',
     'cust.title': 'QRLog-dan istifadə edən şirkətlər',
     'cust.eyebrow': 'ETİBARLI TƏRƏFDAŞLAR',
+    // Loqo zolağının dayandır/davam et düyməsi (yalnız ekran oxuyucu oxuyur, düymədə ikon var).
+    'cust.pause': 'Loqoların hərəkətini dayandır',
+    'cust.play': 'Loqoların hərəkətini davam etdir',
 
     'faq.eyebrow': 'Suallar',
     'faq.title': 'Tez-tez verilən suallar',
@@ -1102,6 +1105,8 @@ export const ui = {
     'price.quoteBtn': 'Получить предложение',
     'cust.title': 'Компании, работающие на QRLog',
     'cust.eyebrow': 'НАДЕЖНЫЕ ПАРТНЕРЫ',
+    'cust.pause': 'Остановить движение логотипов',
+    'cust.play': 'Продолжить движение логотипов',
 
     'faq.eyebrow': 'Вопросы',
     'faq.title': 'Часто задаваемые вопросы',
@@ -1767,6 +1772,8 @@ export const ui = {
     'price.quoteBtn': 'Get a quote',
     'cust.title': 'Companies running QRLog',
     'cust.eyebrow': 'TRUSTED PARTNERS',
+    'cust.pause': 'Pause the logo scroll',
+    'cust.play': 'Resume the logo scroll',
 
     'faq.eyebrow': 'FAQ',
     'faq.title': 'Frequently asked questions',

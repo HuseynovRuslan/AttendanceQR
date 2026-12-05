@@ -1,10 +1,18 @@
 // Tərcümə olunmayan sabitlər: domen, əlaqə, qiymətlər, müştəri və sektor siyahıları.
 // Tərcümə olunan mətnlər src/i18n/ui.ts-dədir.
 // Müştəri loqoları URL yox, IMPORT olunur: səhv fayl adı build-i dayandırır (CUSTOMERS-ə bax).
+import type { ImageMetadata } from 'astro'
 import bakiAbadliq from '../assets/images/customers/bakiabadliq.png'
 import cleanFix from '../assets/images/customers/cleanfix.png'
 import eastCaf from '../assets/images/customers/eastcaf.png'
 import greenGarden from '../assets/images/customers/greengarden.png'
+import setMedical from '../assets/images/customers/setmedicallogo.webp'
+import peakyBlinders from '../assets/images/customers/peakyblinders.png'
+// Bu üçü orijinal faylların şəffaf kənarları kəsilmiş surətidir (loqonun özünə toxunulmayıb).
+// Orijinallar (Nazirliyin rəsmi loqosu, açıq fon üçün Garage44 və Liman) repoda saxlanmır.
+import genclerIdman from '../assets/images/customers/gencler-idman-nazirliyi.webp'
+import garage44 from '../assets/images/customers/garage44.webp'
+import liman from '../assets/images/customers/liman.webp'
 
 export const SITE = {
   name: 'QRLog',
@@ -106,19 +114,38 @@ export const STATS: {
 // QRLog-u işlədən şirkətlər (Trust.astro). Adı yalnız şirkətin təsdiqi ilə çəkilir: ilk üçü qrupa
 // aiddir və sahibkar 2026-07-24-də razılıq verib. Yeni ad əlavə etməzdən əvvəl eyni razılıq alınmalıdır.
 // Yazılış şirkətlərin özünündür ("EastCaf", "EastCafe" yox).
-// `logo` URL yox, import-dur (Trust.astro onu <Image /> ilə çəkir); şəffaf PNG olmalıdır, çünki loqonun
-// arxasında fonu gizlədən kart yoxdur. Loqosu olmayan şirkət adı ilə yazı kimi göstərilir.
-// `logoH` ölçü yox, NİSBİ çəkidir: Trust.astro rəqəmləri ən böyüyünə bölür, yalnız nisbətlər önəmlidir
-// (enli yazı-loqo alçaq, dairəvi nişan hündür durur). Rəqəmlər gözlə seçilib.
-export const CUSTOMERS = {
+// `logo` URL yox, import-dur (Trust.astro onu <Image /> ilə çəkir). Fon şəffaf olmalıdır və loqo AÇIQ fonda
+// oxunmalıdır: arxasında kart yoxdur, ağ yazılı loqo itir. Loqosu olmayan şirkət adı ilə yazı kimi göstərilir.
+// Ölçü avtomatikdir: Trust.astro hər loqonun hündürlüyünü en/hündürlük nisbətindən hesablayır (enli yazı-loqo
+// alçaq, dairəvi nişan hündür durur, hamısı təxminən eyni sahə tutur). `logoScale` yalnız gözlə düzəliş üçündür:
+// 1 (və ya yazılmasa) = avtomatik ölçü, 0.92 = 8% kiçik (ağır, dolu dairə), 1.08 = 8% böyük (incə xətli loqo).
+// Yeni şirkəti əvvəl logoScale-siz əlavə edin, yalnız zolaqda gözə ağır/yüngül görünsə düzəldin.
+// Sıra zolaqdakı sıradır; dairəvi loqoları və tünd loqoları yan-yana qoymamağa çalışın
+// (zolaq dövr edir: sonuncudan sonra birinci gəlir).
+export interface Customer {
+  /** Sabit, təkrarlanmayan açar. */
+  key: string
+  /** Şirkətin öz yazılışı. Ekran oxuyucu loqonun yerinə bu adı oxuyur. */
+  name: string
+  logo?: ImageMetadata
+  /** Avtomatik ölçüyə gözlə düzəliş: 1 = dəyişiklik yoxdur. */
+  logoScale?: number
+}
+
+export const CUSTOMERS: { show: boolean; items: Customer[] } = {
   show: true,
   items: [
-    { key: 'c1', name: 'Bakı Abadlıq Xidməti', logo: bakiAbadliq, logoH: 70 },
-    { key: 'c2', name: 'CleanFix', logo: cleanFix, logoH: 44 },
-    { key: 'c3', name: 'EastCaf', logo: eastCaf, logoH: 74 },
-    { key: 'c4', name: 'Green Garden', logo: greenGarden, logoH: 72 },
+    { key: 'c1', name: 'Bakı Abadlıq Xidməti', logo: bakiAbadliq },
+    { key: 'c2', name: 'CleanFix', logo: cleanFix },
+    { key: 'c3', name: 'EastCaf', logo: eastCaf, logoScale: 0.92 },
+    { key: 'c5', name: 'SET Medical', logo: setMedical, logoScale: 1.08 },
+    { key: 'c4', name: 'Green Garden', logo: greenGarden },
+    { key: 'c8', name: 'Garage44', logo: garage44, logoScale: 1.12 },
+    { key: 'c6', name: 'Peaky Blinders by Grace', logo: peakyBlinders, logoScale: 1.1 },
+    { key: 'c7', name: 'Gənclər və İdman Nazirliyi', logo: genclerIdman, logoScale: 1.06 },
+    { key: 'c9', name: 'Liman Pub & Restaurant', logo: liman, logoScale: 1.1 },
   ],
-} as const
+}
 
 // QRLog-un işləndiyi sahələr; qəsdən müştəri adları deyil (ad çəkmək razılıq tələb edir).
 export const TRUST_SECTORS = [
