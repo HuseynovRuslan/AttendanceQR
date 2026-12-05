@@ -96,6 +96,10 @@ export function setReloadForTests(reload: (() => void) | null): void {
  */
 export function reloadOnceForChunks(storage?: Storage): boolean {
   if (scansUnderWay > 0) return false
+  // Not with no connection: a reload then fetches no newer build, and where the service worker does not answer for the
+  // page — the Android app's WebView is not confirmed to let it — it lands on the browser's error page instead of the
+  // app's own way out («Səhifəni yenilə», or the scanner's help). Kept for when the line is back.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
   const build = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
   if (!mayReloadOnce(RELOAD_KEY, build, storage)) return false
   reloadPage()
