@@ -347,12 +347,13 @@ expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "an archive directory that cann
 expect_on "$C2" "no archive directory"
 out_has "the outgoing logs were NOT archived" && t_ok || t_no "an archive directory that cannot be made is said"
 
-# Caddy: archived before it is recreated.
+# Caddy: archived before it is recreated — and the recreate is caddy's alone.
 new_sandbox
 change Caddyfile "ok v2"; C2=$(commit_push "v2 Caddyfile")
 expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a Caddyfile change deploys with caddy's log archived"
 expect_eq "$(gzip -dc "$(archive_of attendanceqr-caddy-1 "$C1")" 2>/dev/null)" "2026-12-05T08:00:00Z caddy serving ok v1" \
   "caddy's log is archived before it is recreated"
+events_has "up -d --no-deps --force-recreate caddy" && t_ok || t_no "the caddy recreate does not touch backend and frontend"
 
 new_sandbox
 change Caddyfile "ok EDGE_BROKEN"; C2=$(commit_push "v2 Caddyfile breaks the edge")

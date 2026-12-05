@@ -315,10 +315,14 @@ if start_containers && wait_healthy; then
   # Only now, with the app proven, does a changed Caddyfile reach the proxy. Recreate is the ONLY
   # way it can (the bind-mount inode problem above) and it drops every edge for a couple of
   # seconds — which is why it is last, behind the validate gate and the health gate.
+  #
+  # --no-deps: caddy alone. Compose otherwise brings caddy's dependencies — backend and frontend — up to date as
+  # well, judged by this one file, which lacks the limits file they were just started with: they would be
+  # recreated a second time, without their ceilings, and without their logs archived.
   if [ -n "$CADDY_CHANGED" ]; then
     echo "→ Caddyfile changed — force-recreating caddy"
     archive_logs "${PREV:0:7}" attendanceqr-caddy-1 || true
-    if docker compose -f docker-compose.prod.yml up -d --force-recreate caddy && wait_healthy; then
+    if docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate caddy && wait_healthy; then
       echo "  edge healthy ✓"
     else
       echo "  EDGE NOT HEALTHY after caddy recreate — rolling the Caddyfile back to ${PREV:0:7}"
@@ -327,7 +331,7 @@ if start_containers && wait_healthy; then
       # reject the broken file again if it is still on main).
       git checkout -q "$PREV" -- Caddyfile
       archive_logs "${TARGET:0:7}" attendanceqr-caddy-1 || true
-      docker compose -f docker-compose.prod.yml up -d --force-recreate caddy || true
+      docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate caddy || true
       echo "  the CODE deploy stood; the CADDYFILE did not. Fix it and redeploy."
       exit 1
     fi
