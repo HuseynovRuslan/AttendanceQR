@@ -17,13 +17,10 @@ echo "--- $(date -Is) prune start"
 
 BEFORE=$(df --output=used / | tail -1)
 
-docker builder prune -af --filter 'until=168h' 2>&1 | tail -2
-# Images no container references. Keeps the running ones; only superseded builds go.
-docker image prune -af --filter 'until=168h' 2>&1 | tail -2
-
 # The containers' logs that deploys archive (ops/deploy-prod.sh): older than 30 days go, then the oldest until the
 # rest fit in 1 GB, the newest always kept — the same rule the deploy applies, here so that it holds in a week with
-# no deploy too.
+# no deploy too. First, and on its own: a docker that fails below must not keep the age limit from holding
+# (review of Faza 1.1, N10).
 LOG_ARCHIVE=/var/log/qrlog/containers
 LOG_KEEP_DAYS=30
 LOG_KEEP_MB=1024
@@ -34,6 +31,11 @@ if [ -d "$LOG_ARCHIVE" ]; then
     while IFS= read -r old; do rm -f -- "$old"; done || true
   echo "container logs kept: $(find "$LOG_ARCHIVE" -maxdepth 1 -type f -name '*.log.gz' | wc -l) archives, $(du -sk "$LOG_ARCHIVE" | cut -f1) KB"
 fi
+
+# Each may fail — a busy daemon, a prune already running — without stopping the other or the summary below.
+docker builder prune -af --filter 'until=168h' 2>&1 | tail -2 || echo "docker builder prune FAILED"
+# Images no container references. Keeps the running ones; only superseded builds go.
+docker image prune -af --filter 'until=168h' 2>&1 | tail -2 || echo "docker image prune FAILED"
 
 AFTER=$(df --output=used / | tail -1)
 echo "freed $(( (BEFORE - AFTER) / 1024 )) MB · disk now $(df -h / | tail -1 | awk '{print $5}') full"

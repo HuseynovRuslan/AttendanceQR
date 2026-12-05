@@ -434,11 +434,12 @@ expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a deploy over the archive's si
 [[ -e "$T/logs/attendanceqr-backend-1-old3.log.gz" ]] && t_no "the oldest archive past the cap is pruned" || t_ok
 [[ -n "$(archive_of attendanceqr-backend-1 "$C1")" ]] && t_ok || t_no "this deploy's own archive is kept"
 
-# ops/prune.sh applies the same limits every week, deploy or not.
+# ops/prune.sh applies the same limits every week, deploy or not — and whatever docker does: here every docker call
+# fails, and the archive is pruned all the same.
 P=$(mktemp -d)
 sandboxes+=("$P")
 mkdir -p "$P/bin" "$P/app/backups" "$P/logs"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$P/bin/docker"
+printf '#!/usr/bin/env bash\necho "Error response from daemon: a prune operation is already running" >&2\nexit 1\n' >"$P/bin/docker"
 cat >"$P/bin/df" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == --output=* ]]; then printf 'Used\n100\n'; else printf 'Filesystem Size Used Avail Use%% Mounted\nfs 10G 5G 5G 50%% /\n'; fi
@@ -451,7 +452,9 @@ echo old | gzip >"$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz"
 touch -d '31 days ago' "$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz"
 echo new | gzip >"$P/logs/attendanceqr-caddy-1-20261204T060000Z-bbbbbbb.log.gz"
 (cd "$P" && env PATH="$P/bin:$PATH" bash "$P/prune.sh")
-expect_eq "$?" "0" "prune.sh runs"
+expect_eq "$?" "0" "prune.sh runs to its end even when docker fails"
+grep -q "docker builder prune FAILED" "$P/app/backups/prune.log" && grep -q "docker image prune FAILED" "$P/app/backups/prune.log" \
+  && t_ok || t_no "prune.sh says which docker prune failed"
 [[ -e "$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz" ]] && t_no "prune.sh prunes an archive past 30 days" || t_ok
 [[ -e "$P/logs/attendanceqr-caddy-1-20261204T060000Z-bbbbbbb.log.gz" ]] && t_ok || t_no "prune.sh keeps a recent archive"
 grep -q "container logs kept: 1 archives" "$P/app/backups/prune.log" && t_ok || t_no "prune.sh says what it kept"

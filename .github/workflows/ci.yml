@@ -89,7 +89,7 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --severity=warning ops/prod-deploy-ssh-gate.sh ops/prod-release.sh \
-            ops/install-prod-release-gate.sh ops/deploy-prod.sh ops/watchdog.sh \
+            ops/install-prod-release-gate.sh ops/deploy-prod.sh ops/watchdog.sh ops/alert.sh ops/prune.sh \
             ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh
       - name: Gate and approval-proof tests
         run: bash ops/tests/release-gate.test.sh
