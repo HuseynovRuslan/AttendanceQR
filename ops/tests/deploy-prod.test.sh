@@ -21,6 +21,7 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 real_date=$(command -v date)
 real_flock=$(command -v flock || true)
+real_df=$(command -v df)
 sandboxes=()
 trap 'rm -rf "${sandboxes[@]}"' EXIT
 
@@ -31,6 +32,10 @@ new_sandbox() {
   mkdir -p "$T/bin" "$T/flags" "$T/state"
   : >"$T/events"
 
+  # docker logs answers with what the container runs (the commit, or caddy's Caddyfile), notes whether the watchdog
+  # marker was fresh, and then ages it 30 minutes — so a deploy that does not touch it again shows. The database's
+  # compose config hash is h1 both running and in the release, and the image it runs (sha256:a) is still what its tag
+  # names, unless $T/db-hash-running, $T/db-hash-new or $T/db-image-now say otherwise.
   cat >"$T/bin/docker" <<EOF
 #!/usr/bin/env bash
 T="$T"
@@ -40,9 +45,28 @@ case "\$1" in
     for a in "\$@"; do case "\$a" in *:/etc/caddy/Caddyfile:ro) f=\${a%%:/etc/caddy/Caddyfile:ro} ;; esac; done
     grep -q INVALID "\$f" && exit 1
     exit 0 ;;
+  logs)
+    if [[ -n "\$(find "\$T/app/backups/.deploying" -mmin -1 2>/dev/null)" ]]; then echo fresh >>"\$T/marker"; else echo stale >>"\$T/marker"; fi
+    touch -d '30 minutes ago' "\$T/app/backups/.deploying" 2>/dev/null
+    [[ -e "\$T/flags/LOGS_FAIL" ]] && { echo "Error: no logs" >&2; exit 1; }
+    case "\${*: -1}" in
+      attendanceqr-caddy-1) echo "2026-12-05T08:00:00Z caddy serving \$(cat "\$T/caddy-running")" ;;
+      attendanceqr-db-1) echo "2026-12-05T08:00:00Z postgres ready" ;;
+      *) echo "2026-12-05T08:00:00Z \${*: -1} running \$(cat "\$T/running")" ;;
+    esac
+    exit 0 ;;
+  inspect)
+    echo "\$(cat "\$T/db-hash-running" 2>/dev/null || echo h1) postgres:16-alpine sha256:a"
+    exit 0 ;;
+  image)
+    cat "\$T/db-image-now" 2>/dev/null || echo sha256:a
+    exit 0 ;;
   compose)
     shift; [[ "\$1" == -f ]] && shift 2
     case "\$1" in
+      config)
+        echo "db \$(cat "\$T/db-hash-new" 2>/dev/null || echo h1)"
+        exit 0 ;;
       build)
         [[ -e BUILD_FAILS ]] && exit 1
         echo "built \$(git rev-parse HEAD)" >>"\$T/events"; exit 0 ;;
@@ -82,12 +106,23 @@ esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/sleep"
   [[ -n "$real_flock" ]] || printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/flock"
+  # df says what it really sees, unless $T/free-kb says how little is free.
+  cat >"$T/bin/df" <<EOF
+#!/usr/bin/env bash
+if [[ -f "$T/free-kb" ]]; then
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100000000 99000000 %s 99%% /\n' "\$(cat "$T/free-kb")"
+  exit 0
+fi
+exec "$real_df" "\$@"
+EOF
   chmod +x "$T/bin/"*
 
   sed -e "s#^APP_DIR=/opt/attendanceqr\$#APP_DIR=$T/app#" \
       -e "s#^RECORD_DIR=/var/lib/qrlog-deploy\$#RECORD_DIR=$T/state#" \
+      -e "s#^LOG_ARCHIVE=/var/log/qrlog/containers\$#LOG_ARCHIVE=$T/logs#" \
       "$here/deploy-prod.sh" >"$T/deploy-prod.sh"
   grep -qx "APP_DIR=$T/app" "$T/deploy-prod.sh" && grep -qx "RECORD_DIR=$T/state" "$T/deploy-prod.sh" \
+    && grep -qx "LOG_ARCHIVE=$T/logs" "$T/deploy-prod.sh" \
     || { t_no "the sandbox could not point deploy-prod.sh at itself"; return 1; }
 
   git init -q --bare -b main "$T/remote.git"
@@ -266,6 +301,163 @@ expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "1" "a Caddyfile that breaks the ed
 expect_on "$C2" "the edge broke: the code stays"
 expect_eq "$(cat "$T/caddy-running")" "ok v1" "the edge broke: the proxy is back on the old Caddyfile"
 expect_eq "$(cat "$T/app/Caddyfile")" "ok v1" "the edge broke: the checkout shows the Caddyfile the proxy runs"
+
+# ─── the outgoing containers' logs outlive them ─────────────────────────────────────────────────────
+# The archive of container $1 from the containers that ran commit $2 (its first 7 characters).
+archive_of() { find "$T/logs" -maxdepth 1 -name "$1-*-${2:0:7}.log.gz" 2>/dev/null | head -n 1; }
+archives() { find "$T/logs" -maxdepth 1 -name "$1-*.log.gz" 2>/dev/null | wc -l | tr -d ' '; }
+first_line() { grep -n -- "$1" "$T/events" | head -n 1 | cut -d: -f1; }
+# Whether this filesystem keeps Unix modes at all (Windows' Git Bash does not; Linux CI does).
+modes_work() {
+  local f mode
+  f=$(mktemp); chmod 600 "$f"; mode=$(stat -c %a "$f"); rm -f "$f"
+  [[ "$mode" == 600 ]]
+}
+
+new_sandbox
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a release whose outgoing logs are archived succeeds"
+f=$(archive_of attendanceqr-backend-1 "$C1")
+[[ -n "$f" ]] && t_ok || t_no "the outgoing backend's log is archived, named after the commit it ran"
+expect_eq "$(gzip -dc "$f" 2>/dev/null)" "2026-12-05T08:00:00Z attendanceqr-backend-1 running $C1" \
+  "the archive holds the outgoing backend's log"
+[[ -n "$(archive_of attendanceqr-frontend-1 "$C1")" ]] && t_ok || t_no "the outgoing frontend's log is archived"
+expect_eq "$(archives attendanceqr-caddy-1)" "0" "caddy is not recreated, so its log is left where it is"
+expect_eq "$(archives attendanceqr-db-1)" "0" "the database is not recreated, so its log is left where it is"
+a=$(first_line "docker logs --timestamps attendanceqr-backend-1"); b=$(first_line "^started")
+[[ -n "$a" && -n "$b" && "$a" -lt "$b" ]] && t_ok || t_no "the logs are archived before the containers are recreated"
+grep -q "docker logs --timestamps" "$T/events" && t_ok || t_no "the archive keeps Docker's timestamps"
+expect_eq "$(grep -c fresh "$T/marker")" "2" "the watchdog's marker is touched again before each log"
+grep -q stale "$T/marker" && t_no "no log is read under a marker the watchdog would already ignore" || t_ok
+find "$T/logs" -name '*.part' | grep -q . && t_no "no partial archive is left behind" || t_ok
+if modes_work; then
+  expect_eq "$(stat -c %a "$T/logs")" "700" "the archive directory is root's alone"
+  expect_eq "$(stat -c %a "$f")" "600" "an archive is root's alone"
+fi
+
+new_sandbox
+change app.txt v2; touch "$T/work/UNHEALTHY"; git -C "$T/work" add UNHEALTHY; C2=$(commit_push "v2 is unhealthy")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "1" "an unhealthy release fails the deploy"
+expect_on "$C1" "an unhealthy release, its logs archived, rolled back"
+expect_eq "$(gzip -dc "$(archive_of attendanceqr-backend-1 "$C2")" 2>/dev/null)" \
+  "2026-12-05T08:00:00Z attendanceqr-backend-1 running $C2" "the failed release's log is archived before the rollback replaces it"
+grep -qF -- "zcat $T/logs/attendanceqr-backend-1-*-${C2:0:7}.log.gz" "$T/out" && t_ok \
+  || t_no "the rollback says where the failed release's log is"
+
+# Archiving is never a reason for a deploy to fail, or for a rollback not to happen.
+new_sandbox
+touch "$T/flags/LOGS_FAIL"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a log that cannot be read does not fail the deploy"
+expect_on "$C2" "a log that cannot be read"
+out_has "the log of attendanceqr-backend-1 could not be archived" && t_ok || t_no "a log that could not be archived is said"
+expect_eq "$(find "$T/logs" -mindepth 1 | wc -l | tr -d ' ')" "0" "a log that could not be read leaves nothing behind"
+
+new_sandbox
+touch "$T/flags/LOGS_FAIL"
+change app.txt v2; touch "$T/work/UNHEALTHY"; git -C "$T/work" add UNHEALTHY; C2=$(commit_push "v2 is unhealthy")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "1" "an unhealthy release whose logs cannot be read still fails"
+expect_on "$C1" "an unhealthy release whose logs cannot be read, rolled back all the same"
+
+new_sandbox
+: >"$T/logs"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "an archive directory that cannot be made does not fail the deploy"
+expect_on "$C2" "no archive directory"
+out_has "the outgoing logs were NOT archived" && t_ok || t_no "an archive directory that cannot be made is said"
+
+# Caddy: archived before it is recreated — and the recreate is caddy's alone.
+new_sandbox
+change Caddyfile "ok v2"; C2=$(commit_push "v2 Caddyfile")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a Caddyfile change deploys with caddy's log archived"
+expect_eq "$(gzip -dc "$(archive_of attendanceqr-caddy-1 "$C1")" 2>/dev/null)" "2026-12-05T08:00:00Z caddy serving ok v1" \
+  "caddy's log is archived before it is recreated"
+events_has "up -d --no-deps --force-recreate caddy" && t_ok || t_no "the caddy recreate does not touch backend and frontend"
+
+new_sandbox
+change Caddyfile "ok EDGE_BROKEN"; C2=$(commit_push "v2 Caddyfile breaks the edge")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "1" "a Caddyfile that breaks the edge fails the deploy"
+expect_eq "$(gzip -dc "$(archive_of attendanceqr-caddy-1 "$C2")" 2>/dev/null)" "2026-12-05T08:00:00Z caddy serving ok EDGE_BROKEN" \
+  "the broken edge's log is archived before the proxy is put back"
+
+# The database: archived only when the release's compose config for it differs from the one it runs with.
+new_sandbox
+echo h2 >"$T/db-hash-new"
+change app.txt v2; C2=$(commit_push "v2 changes the database's compose config")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a release that changes the database's config deploys"
+[[ -n "$(archive_of attendanceqr-db-1 "$C1")" ]] && t_ok || t_no "a database the start will recreate has its log archived first"
+
+# …or when its tag now names a newer image than the one it runs (someone pulled postgres:16-alpine): compose
+# recreates it for that too.
+new_sandbox
+echo sha256:b >"$T/db-image-now"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a deploy after a newer database image was pulled succeeds"
+[[ -n "$(archive_of attendanceqr-db-1 "$C1")" ]] && t_ok || t_no "a database whose image changed has its log archived first"
+
+# Never at the cost of the disk: under 2 GB free where the logs go, they are left, and the deploy goes on.
+new_sandbox
+echo 1048576 >"$T/free-kb"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a disk short of space does not fail the deploy"
+expect_on "$C2" "a disk short of space"
+out_has "the outgoing logs were NOT archived: only 1024 MB free" && t_ok || t_no "the archive steps aside on a full disk, and says so"
+expect_eq "$(archives attendanceqr-backend-1)" "0" "nothing is archived on a disk short of space"
+
+# Retention: 30 days, then a size cap; the newest stays.
+new_sandbox
+mkdir -p "$T/logs"
+old="$T/logs/attendanceqr-backend-1-20261020T060000Z-aaaaaaa.log.gz"
+part="$T/logs/attendanceqr-frontend-1-20261020T060000Z-aaaaaaa.log.gz.part"
+recent="$T/logs/attendanceqr-backend-1-20261201T060000Z-bbbbbbb.log.gz"
+echo old | gzip >"$old"; touch -d '40 days ago' "$old"
+: >"$part"; touch -d '40 days ago' "$part"
+echo recent | gzip >"$recent"; touch -d '4 days ago' "$recent"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a deploy that prunes the archive succeeds"
+[[ -e "$old" ]] && t_no "an archive older than 30 days is pruned" || t_ok
+[[ -e "$part" ]] && t_no "a partial archive older than 30 days is pruned" || t_ok
+[[ -e "$recent" ]] && t_ok || t_no "an archive from last week is kept"
+
+new_sandbox
+sed -i 's#^LOG_KEEP_MB=1024$#LOG_KEEP_MB=1#' "$T/deploy-prod.sh"
+grep -qx 'LOG_KEEP_MB=1' "$T/deploy-prod.sh" || t_no "the sandbox could not lower the archive's size cap"
+mkdir -p "$T/logs"
+for d in 1 2 3; do
+  head -c 409600 /dev/zero >"$T/logs/attendanceqr-backend-1-old$d.log.gz"
+  touch -d "$d days ago" "$T/logs/attendanceqr-backend-1-old$d.log.gz"
+done
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a deploy over the archive's size cap succeeds"
+[[ -e "$T/logs/attendanceqr-backend-1-old1.log.gz" && -e "$T/logs/attendanceqr-backend-1-old2.log.gz" ]] \
+  && t_ok || t_no "the newest archives that fit under the cap are kept"
+[[ -e "$T/logs/attendanceqr-backend-1-old3.log.gz" ]] && t_no "the oldest archive past the cap is pruned" || t_ok
+[[ -n "$(archive_of attendanceqr-backend-1 "$C1")" ]] && t_ok || t_no "this deploy's own archive is kept"
+
+# ops/prune.sh applies the same limits every week, deploy or not — and whatever docker does: here every docker call
+# fails, and the archive is pruned all the same.
+P=$(mktemp -d)
+sandboxes+=("$P")
+mkdir -p "$P/bin" "$P/app/backups" "$P/logs"
+printf '#!/usr/bin/env bash\necho "Error response from daemon: a prune operation is already running" >&2\nexit 1\n' >"$P/bin/docker"
+cat >"$P/bin/df" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == --output=* ]]; then printf 'Used\n100\n'; else printf 'Filesystem Size Used Avail Use%% Mounted\nfs 10G 5G 5G 50%% /\n'; fi
+EOF
+chmod +x "$P/bin/"*
+sed -e "s#^APP_DIR=/opt/attendanceqr\$#APP_DIR=$P/app#" -e "s#^LOG_ARCHIVE=/var/log/qrlog/containers\$#LOG_ARCHIVE=$P/logs#" \
+  "$here/prune.sh" >"$P/prune.sh"
+grep -qx "LOG_ARCHIVE=$P/logs" "$P/prune.sh" || t_no "the sandbox could not point prune.sh at itself"
+echo old | gzip >"$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz"
+touch -d '31 days ago' "$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz"
+echo new | gzip >"$P/logs/attendanceqr-caddy-1-20261204T060000Z-bbbbbbb.log.gz"
+(cd "$P" && env PATH="$P/bin:$PATH" bash "$P/prune.sh")
+expect_eq "$?" "0" "prune.sh runs to its end even when docker fails"
+grep -q "docker builder prune FAILED" "$P/app/backups/prune.log" && grep -q "docker image prune FAILED" "$P/app/backups/prune.log" \
+  && t_ok || t_no "prune.sh says which docker prune failed"
+[[ -e "$P/logs/attendanceqr-caddy-1-20261020T060000Z-aaaaaaa.log.gz" ]] && t_no "prune.sh prunes an archive past 30 days" || t_ok
+[[ -e "$P/logs/attendanceqr-caddy-1-20261204T060000Z-bbbbbbb.log.gz" ]] && t_ok || t_no "prune.sh keeps a recent archive"
+grep -q "container logs kept: 1 archives" "$P/app/backups/prune.log" && t_ok || t_no "prune.sh says what it kept"
 
 printf 'deploy-prod: %d passed, %d failed\n' "$pass" "$fail"
 (( pass > 0 && fail == 0 ))

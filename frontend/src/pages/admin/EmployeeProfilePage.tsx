@@ -21,7 +21,7 @@ import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
-import { companyDate, initials } from '../../lib/att'
+import { companyDate, companyMonthStart, initials } from '../../lib/att'
 import { fmtDate, fmtDuration, fmtPhone, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { manualRecordTimes } from '../../lib/manualRecord'
 import { deactivatedLine } from '../../lib/activation'
@@ -147,8 +147,9 @@ export function EmployeeProfilePage() {
     setLoading(true)
     setErr(null)
     const now = new Date()
-    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
-    // The company's date: UTC's is still yesterday from 00:00 to 04:00 in Baku, which on the 1st put «to» before «from».
+    // The company's month and date: the phone's own calendar, or UTC's, can still be the previous day — which on the
+    // 1st put «from» in the wrong month, or «to» before «from».
+    const monthStart = companyMonthStart(now)
     const today = companyDate(now)
 
     // A manager loads ONE person from their own endpoint. The admin roster is not merely bigger — it

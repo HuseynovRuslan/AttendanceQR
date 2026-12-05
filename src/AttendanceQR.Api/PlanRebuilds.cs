@@ -94,16 +94,18 @@ public static class PlanRebuilds
         {
             try
             {
-                var started = DateTime.UtcNow;
+                // The note as it stands BEFORE this rebuild reads the day, and only that version may be cleared (Faza 1.1,
+                // review S1). A scan landing on the day stamps the note in its own transaction: it may stamp before this
+                // rebuild starts yet commit only after the day has been read, and the record it wrote is then missing from
+                // the rebuild. Cleared by key, as it used to be, that note went too, and with it the only durable reason
+                // left to rebuild the day. Cleared by the stamp seen here, a note touched since survives for the worker.
+                var seen = await db.PendingSummaryRebuilds.AsNoTracking()
+                    .Where(r => r.Date == date)
+                    .Select(r => (DateTime?)r.RequestedAtUtc)
+                    .FirstOrDefaultAsync(ct);
                 await summaries.GenerateForDateAsync(date, ct);
-                var note = await db.PendingSummaryRebuilds.FirstOrDefaultAsync(r => r.Date == date, ct);
-                // Only a note this rebuild has covered. One written (or touched) after it began — a scan landing on the day
-                // meanwhile — stays, because this rebuild may not have seen that record; the worker takes it next (Faza 1).
-                if (note is not null && note.RequestedAtUtc <= started)
-                {
-                    db.PendingSummaryRebuilds.Remove(note);
-                    await db.SaveChangesAsync(ct);
-                }
+                if (seen is DateTime stamp)
+                    await ClearCoveredNoteAsync(db, date, stamp, ct);
                 rebuilt++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -127,6 +129,27 @@ public static class PlanRebuilds
             }
         }
         return (rebuilt, pending);
+    }
+
+    /// <summary>
+    /// Removes the day's note only if it still carries the stamp the rebuild saw before reading the day. One statement on
+    /// PostgreSQL: under READ COMMITTED a DELETE that has to wait for a scan's uncommitted upsert of this note re-reads the
+    /// row once that scan commits, finds the new stamp, and deletes nothing. The in-memory test provider has no bulk
+    /// delete and no concurrent writers, so there the same condition is applied to a loaded row.
+    /// </summary>
+    private static async Task ClearCoveredNoteAsync(AppDbContext db, DateOnly date, DateTime seen, CancellationToken ct)
+    {
+        if (db.Database.IsRelational())
+        {
+            await db.PendingSummaryRebuilds.Where(r => r.Date == date && r.RequestedAtUtc == seen).ExecuteDeleteAsync(ct);
+            return;
+        }
+        var note = await db.PendingSummaryRebuilds.FirstOrDefaultAsync(r => r.Date == date && r.RequestedAtUtc == seen, ct);
+        if (note is not null)
+        {
+            db.PendingSummaryRebuilds.Remove(note);
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     /// <summary>The days still waiting, oldest note first — what the worker picks up.</summary>

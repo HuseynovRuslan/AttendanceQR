@@ -154,3 +154,50 @@ describe('the home screen after midnight (audit P1-C)', () => {
     expect(screen.queryByText('SKAN EKRANI')).toBeNull()
   })
 })
+
+describe('«Elastik qrafik»: a guard\'s fourteen-hour night, its exit taken with no signal (Faza 1.1, SF-1)', () => {
+  // In at 18:00 on the 4th, the exit at 08:00 on the 5th. Past twelve hours the server asks «close or new?»; a replay
+  // that carries no answer is refused and the night stays open. Home called it finished.
+  const GUARD = { ...DAY_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+  const exitAt = (more: Record<string, unknown>) => [{
+    clientScanId: 'g1', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+    clientTimestampUtc: '2026-12-05T04:00:00.000Z', queuedAtMs: Date.parse('2026-12-05T04:00:00.000Z'), employeeId: 'e1',
+    ...more,
+  }]
+  const renderHome = () => render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/scan" element={<div>SKAN EKRANI</div>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T04:10:00Z')) // 08:10 on the 5th in Baku
+    world.profile = GUARD
+    world.records = [{ attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-04T14:00:00.000Z', checkOutAtUtc: null }]
+    // The card is what this is about: the session's one jump to the scanner has been used already.
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+  })
+
+  it('with no answer the night is not called finished — its card still asks for the exit', async () => {
+    world.queue = exitAt({})
+    renderHome()
+
+    await screen.findByText('Çıxış üçün skan et')
+    expect(screen.getByText(/Gecə növbəsi/)).toBeTruthy()
+    expect(screen.queryByText(/çıxış telefonda gözləyir/)).toBeNull()
+  })
+
+  it('answered «close» before it was queued: the night is finished on the phone — and the next session can begin', async () => {
+    // «Elastik»: a finished session never finishes the day (the server's mayScanAgain), so the card stays a button
+    // (review, BLOCKER) and says the exit is still waiting.
+    world.queue = exitAt({ longSession: 'close' })
+    renderHome()
+
+    const card = await screen.findByRole('button', { name: /Giriş et/ })
+    expect(card.textContent).toMatch(/08:00.*göndərilməyi gözləyir/)
+    expect(screen.queryByText('Çıxış üçün skan et')).toBeNull()
+  })
+})

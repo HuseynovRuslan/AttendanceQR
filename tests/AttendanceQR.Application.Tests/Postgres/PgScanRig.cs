@@ -90,7 +90,8 @@ internal sealed class PgScanRig : IAsyncDisposable
 
     /// <summary>The endpoint as <paramref name="employeeId"/> (default: the first employee) sees it at <paramref name="nowUtc"/>.
     /// <paramref name="cache"/>: share one across requests, as production's singleton is (a fresh one by default).</summary>
-    public AttendanceController Controller(AppDbContext db, DateTime nowUtc, Guid? employeeId = null, IMemoryCache? cache = null)
+    public AttendanceController Controller(AppDbContext db, DateTime nowUtc, Guid? employeeId = null, IMemoryCache? cache = null,
+        AttendanceQR.Api.Notifications.NotificationOutbox? outbox = null)
     {
         var identity = new ClaimsIdentity([new Claim("sub", (employeeId ?? EmployeeId).ToString())], "test");
         return new AttendanceController(
@@ -99,7 +100,8 @@ internal sealed class PgScanRig : IAsyncDisposable
             new AppOptions { TimeZone = "Asia/Baku" },
             cache ?? new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AttendanceController>.Instance,
-            clock: new FixedClock(nowUtc))
+            clock: new FixedClock(nowUtc),
+            outbox: outbox)
         {
             ControllerContext = new ControllerContext
             {
@@ -201,6 +203,84 @@ internal sealed class RendezvousInjector(Func<string, bool> when, int parties = 
     {
         await MeetAsync(command.CommandText);
         return await base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Makes the SERVER fail one chosen statement (Faza 1.1, review S2): the statement whose SQL matches <paramref name="when"/>
+/// is sent as <c>SELECT 1/0</c>, <paramref name="times"/> times, so PostgreSQL itself raises an error (22012) — and, inside a
+/// transaction, aborts that transaction exactly as a real failure at that point would. <see cref="FaultInjector"/> throws in
+/// the client instead, which a transaction never notices: a test with it passes whether or not the code recovers the
+/// transaction, so the savepoint paths need this one.
+/// </summary>
+internal sealed class ServerFaultInjector(Func<string, bool> when, int times = 1) : DbCommandInterceptor
+{
+    private int _left = times;
+
+    public int Fired { get; private set; }
+
+    private void MaybeBreak(DbCommand command)
+    {
+        if (_left > 0 && when(command.CommandText))
+        {
+            _left--;
+            Fired++;
+            command.CommandText = "SELECT 1/0";
+            command.Parameters.Clear();
+        }
+    }
+
+    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        MaybeBreak(command);
+        return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<object> result, CancellationToken cancellationToken = default)
+    {
+        MaybeBreak(command);
+        return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        MaybeBreak(command);
+        return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Runs <paramref name="before"/> once, just before the first statement whose SQL matches <paramref name="when"/> — on a
+/// connection of its own, so what it writes is committed while the request's own transaction is still open (Faza 1.1:
+/// «another request did this in the meantime», made to happen at exactly that point).
+/// </summary>
+internal sealed class BeforeStatementInjector(Func<string, bool> when, Func<Task> before) : DbCommandInterceptor
+{
+    private int _done;
+
+    public bool Ran => _done == 1;
+
+    private async Task MaybeRunAsync(DbCommand command)
+    {
+        if (when(command.CommandText) && Interlocked.Exchange(ref _done, 1) == 0)
+            await before();
+    }
+
+    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        await MaybeRunAsync(command);
+        return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        await MaybeRunAsync(command);
+        return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
     }
 }
 

@@ -40,16 +40,25 @@ fi
 # The host, so an alert from three servers is not three identical messages.
 ALERT_HOST=${ALERT_HOST:-$(hostname -s 2>/dev/null || echo qrlog)}
 
-send_alert() {
-  local text="🔴 QRLog [$ALERT_HOST] $*"
+send_alert() { send_line "🔴" "$*"; }
+# A report rather than a warning — the watchdog's once-a-day face-match count: the same channel, without the red.
+send_info() { send_line "ℹ️" "$*"; }
+# An all-clear: what was failing works again. Without the red — «🔴 … ✅ …» read as one more alarm at a glance.
+send_ok() { send_line "✅" "$*"; }
+
+send_line() {
+  local text="$1 QRLog [$ALERT_HOST] $2"
 
   if [ -n "${ALERT_TELEGRAM_TOKEN:-}" ] && [ -n "${ALERT_TELEGRAM_CHAT:-}" ]; then
     # --data-urlencode, not string interpolation: these messages carry container names, paths and
     # percent signs ("disk at 91%"), any of which would otherwise mangle the request.
-    curl -fsS --max-time 15 -o /dev/null \
-      "https://api.telegram.org/bot${ALERT_TELEGRAM_TOKEN}/sendMessage" \
-      --data-urlencode "chat_id=${ALERT_TELEGRAM_CHAT}" \
-      --data-urlencode "text=${text}" \
+    # The URL holds the bot token, so it reaches curl as config on stdin (-K -), not as an argument: arguments are
+    # readable by every user of this box in `ps` and /proc for as long as curl runs (Faza 1.1). printf is a shell
+    # builtin, so the token is in no process's argument list at all.
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$ALERT_TELEGRAM_TOKEN" \
+      | curl -fsS --max-time 15 -o /dev/null -K - \
+          --data-urlencode "chat_id=${ALERT_TELEGRAM_CHAT}" \
+          --data-urlencode "text=${text}" \
       && return 0
     echo "$(date -Is) alert: telegram send FAILED"
     return 1
@@ -59,11 +68,17 @@ send_alert() {
     # {"text": …} is what Slack, Discord (with /slack), Mattermost and most webhook receivers accept.
     # jq is not installed on this box, so the string is escaped by hand — quotes and backslashes only,
     # which is all these messages can contain.
-    local escaped
+    local escaped url
     escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    curl -fsS --max-time 15 -o /dev/null -X POST "$ALERT_WEBHOOK_URL" \
-      -H 'Content-Type: application/json' \
-      -d "{\"text\":\"${escaped}\"}" \
+    # The webhook URL is a secret as well — a Slack or Discord webhook needs nothing else to post — so it reaches curl
+    # the way the Telegram token does: as config on stdin, never as an argument. Backslashes and quotes are escaped
+    # for curl's config syntax.
+    url=${ALERT_WEBHOOK_URL//\\/\\\\}
+    url=${url//\"/\\\"}
+    printf 'url = "%s"\n' "$url" \
+      | curl -fsS --max-time 15 -o /dev/null -K - -X POST \
+          -H 'Content-Type: application/json' \
+          -d "{\"text\":\"${escaped}\"}" \
       && return 0
     echo "$(date -Is) alert: webhook send FAILED"
     return 1

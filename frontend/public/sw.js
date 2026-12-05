@@ -22,6 +22,9 @@
  * replaced with the clean one — the old file was a sheet with the square mark and a divider baked in;
  * v4→v5 evicts shells poisoned by the 502-caching bug below; v5→v6 lets go, once, of every earlier
  * build's bundles, which nothing deleted until now — see keepShell).
+ *
+ * Keeping the files a page loads only later (offlineOf, Faza 1.1 N3) needed no bump: nothing kept is wrong, only
+ * missing, and this worker's own install keeps them for every phone that takes it.
  */
 const CACHE = 'qrlog-shell-v6'
 const SHELL = '/index.html'
@@ -40,6 +43,29 @@ const SHELL_PATIENCE_MS = 3000
 /** The page names in this shell's HTML. */
 function assetsOf(html) {
   return new Set(html.match(ASSET_REF) || [])
+}
+
+/**
+ * The files the page loads only LATER, named by the build in <meta name="qrlog-offline"> (vite.config.ts): the QR
+ * library and the employee screens loaded on demand. They were never kept — the shell does not load them — so an
+ * iPhone opening the scanner or /field on a weak line or with none asked the network for them: «Importing a module
+ * script failed» (Faza 1.1, N3). Part of assetsOf too, so they are kept and let go of with the build they belong to.
+ */
+function offlineOf(html) {
+  const meta = html.match(/<meta[^>]*name="qrlog-offline"[^>]*>/)
+  const content = meta && meta[0].match(/content="([^"]*)"/)
+  return new Set(content ? content[1].split(/\s+/).filter((a) => a.startsWith('/assets/')) : [])
+}
+
+/**
+ * How long after a page is shown from the network its later files are fetched: out of the way of the page's own
+ * download on a weak line — by then the scan screen's idle warm-up has usually fetched the QR library itself.
+ */
+const OFFLINE_FILES_AFTER_MS = 5000
+
+/** Each file not kept yet is fetched and kept. A file that fails is left for the next opening. */
+function keepFiles(cache, files) {
+  return Promise.all([...files].map((a) => cache.match(a).then((hit) => hit || cache.add(a)).catch(() => {})))
 }
 
 /** The build files of shells replaced while a page may still have been loading them — deleted later. */
@@ -76,11 +102,17 @@ async function keepShell(res, shown) {
   for (const a of wanted) stale.delete(a)
   if (!shown) {
     await cache.put(STALE, new Response(JSON.stringify([...stale])))
-    await Promise.all([...wanted].map((a) => cache.match(a).then((hit) => hit || cache.add(a)).catch(() => {})))
+    await keepFiles(cache, wanted)
     return
   }
   await Promise.all([...stale].map((a) => cache.delete(a)))
   await cache.delete(STALE)
+  // The page being shown loads its entry and stylesheet itself; what it loads only later is fetched now (N3), so the
+  // next opening with no signal has the scanner and the field screen too.
+  const later = offlineOf(html)
+  if (later.size === 0) return
+  await new Promise((resolve) => setTimeout(resolve, OFFLINE_FILES_AFTER_MS))
+  await keepFiles(cache, later)
 }
 
 self.addEventListener('install', (event) => {

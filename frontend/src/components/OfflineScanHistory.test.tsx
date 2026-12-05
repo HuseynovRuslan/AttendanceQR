@@ -17,6 +17,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
 }))
 
 import { OfflineScanHistory } from './OfflineScanHistory'
+import { REJECT_CODE_TEXT } from '../lib/offlineRejects'
 
 const scan = (id: string, at: string) => ({
   clientScanId: id, qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
@@ -53,7 +54,13 @@ describe('the offline scan list', () => {
     world.settled = [{ ...scan('conflict', '2026-12-04T04:00:00Z'), outcome: 'rejected', code: 'ClientScanIdConflict', settledAtMs: 1 }]
     render(<OfflineScanHistory />)
 
-    const refused = await screen.findByText('✕ Qəbul edilmədi — skanın identifikatoru başqa skana aiddir — yenidən skan edin')
+    // Not «yenidən skan edin» (Faza 1.1): the replay was refused hours after the tap, and a scan made now is at the wrong
+    // time — as a check-in or a check-out of a day that has moved on.
+    const refused = await screen.findByText('✕ Qəbul edilmədi — skanın identifikatoru başqa skana aid çıxdı')
     expect(refused.className).toMatch(/red/)
+  })
+
+  it('no reason a replay was refused for asks for a scan now (Faza 1.1)', () => {
+    for (const reason of Object.values(REJECT_CODE_TEXT)) expect(reason).not.toMatch(/skan edin/i)
   })
 })

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace AttendanceQR.Api.Controllers;
 
@@ -890,11 +891,14 @@ public class AdminAttendanceController : ControllerBase
     // Re-queue a background face-match for every record that has a check-in photo — e.g. after the
     // references were corrected, to (re)score the history. Returns how many were queued.
     // Admin-only by its own attribute: a paid Rekognition call per record, tenant-wide.
+    // Faza 1.1: off unless the owner turns it on (Rekognition:BulkRecheckEnabled) — see RekognitionOptions.
     [Permission(AccessPermissions.AttendanceMaintenance)]
     [HttpPost("recheck-faces")]
     [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> RecheckFaces()
+    public async Task<IActionResult> RecheckFaces([FromServices] IOptions<RekognitionOptions> rekognition)
     {
+        if (!rekognition.Value.BulkRecheckEnabled)
+            return Conflict(new { error = "BulkRecheckOff" });
         var ids = await _db.AttendanceRecords
             .Where(r => r.CheckInPhotoKey != null)
             .Select(r => r.Id)

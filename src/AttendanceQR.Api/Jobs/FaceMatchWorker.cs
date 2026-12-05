@@ -25,7 +25,17 @@ public sealed class FaceMatchWorker : BackgroundService
     }
 
     // The record being compared right now, so the recovery sweep never queues it a second time (a second paid call).
-    private Guid _inFlight;
+    // Written by the queue loop and read by the sweep, which run as different tasks: a Guid is 16 bytes and is not read or
+    // written atomically, so it goes through a lock (Faza 1.1, review N5) — a torn read could let the sweep queue the very
+    // record being compared.
+    private readonly Lock _inFlightLock = new();
+    private Guid _inFlightId;
+
+    private Guid InFlight
+    {
+        get { lock (_inFlightLock) return _inFlightId; }
+        set { lock (_inFlightLock) _inFlightId = value; }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -34,7 +44,7 @@ public sealed class FaceMatchWorker : BackgroundService
         {
             await foreach (var job in _queue.Reader.ReadAllAsync(stoppingToken))
             {
-                _inFlight = job.RecordId;
+                InFlight = job.RecordId;
                 try
                 {
                     await ProcessAsync(job, stoppingToken);
@@ -49,7 +59,7 @@ public sealed class FaceMatchWorker : BackgroundService
                 }
                 finally
                 {
-                    _inFlight = Guid.Empty;
+                    InFlight = Guid.Empty;
                 }
             }
         }
@@ -110,7 +120,8 @@ public sealed class FaceMatchWorker : BackgroundService
             scope.ServiceProvider.GetRequiredService<ITenantContext>().Resolve(tenantId);
             var lost = await FaceMatchRecovery.LostAsync(
                 scope.ServiceProvider.GetRequiredService<AppDbContext>(), DateTime.UtcNow, FaceMatchRecovery.MaxPerSweep, ct);
-            foreach (var recordId in lost.Where(id => id != _inFlight))
+            var inFlight = InFlight;
+            foreach (var recordId in lost.Where(id => id != inFlight))
             {
                 _queue.Enqueue(tenantId, recordId);
                 queued++;

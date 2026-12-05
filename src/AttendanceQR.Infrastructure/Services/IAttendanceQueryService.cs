@@ -41,7 +41,16 @@ public sealed record AttendanceRecordDto(
     /// (ReopenedAfterFieldVisit), but in a month not one person reached it, because the screen had
     /// already told them they were done. The phone must not second-guess the rule — it asks.
     /// </summary>
-    bool MayScanAgain = false);
+    bool MayScanAgain = false,
+    /// <summary>
+    /// Not today's row: LAST NIGHT's stretch, still open, which a scan right now would close (or, for an «Elastik»
+    /// session of 12–16 hours, ask about). Filled in only by <c>/me/today</c>, and only when today has no row of its own.
+    ///
+    /// Without it a night worker's morning exit looked like a first arrival to the scan screen — it read today's row,
+    /// found none, and asked for the arrival selfie (48 morning check-outs went through the selfie on 05.12.2026 alone)
+    /// — while the server, rightly, closed last night's shift with that very scan. Faza 1.1, finding N2.
+    /// </summary>
+    bool CarriedOver = false);
 
 /// <summary>Outcome of a resource-level access check for another employee's records.</summary>
 public enum AttendanceAccess

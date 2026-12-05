@@ -91,6 +91,8 @@ export const REJECT_CODE_TEXT: Record<string, string> = {
   OutOfOrder: 'skan vaxtı serverdəki girişdən əvvəldir',
   // The server kept failing on it (a bug on our side, audit 03.12.2026 P1-1); set aside after an hour of retries.
   ServerError: 'serverdə xəta baş verdi',
-  // The scan's id was already used by another person or for a different scan; nothing was recorded for it.
-  ClientScanIdConflict: 'skanın identifikatoru başqa skana aiddir — yenidən skan edin',
+  // The scan's id was already used by another person or for a different scan; nothing was recorded for it. Not «yenidən
+  // skan edin»: a replay is refused hours after the tap, and a scan made when the banner is read is at the wrong time —
+  // as a check-in or a check-out of a day that has moved on. The banner says who can put the day right.
+  ClientScanIdConflict: 'skanın identifikatoru başqa skana aid çıxdı',
 }

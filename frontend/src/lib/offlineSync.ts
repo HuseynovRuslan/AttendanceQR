@@ -21,6 +21,7 @@ import {
   type QueuedScan,
 } from './offlineQueue'
 import { flushFailures } from './scanFailures'
+import { rememberCheckOut } from './todayCache'
 
 /**
  * The drain under way, if one is. One at a time — and a promise rather than a flag, so a live scan can wait for the
@@ -31,8 +32,45 @@ let running: Promise<void> | null = null
 /**
  * A queued scan's request may take this long. Without a deadline one hung connection held the drain — and every drain
  * after it, which only join the one under way — until the browser itself gave up, minutes later.
+ *
+ * A minute, not the live scan's 20 s (Faza 1.1): nobody stands waiting on the drain, and a selfie on a slow line in an
+ * old WebView (Chrome < 103 streams no upload) can take longer than 20 s to go up — cut off at 20 s it never got
+ * through at all, however often it was tried. The live scan keeps its 20 s: a person is waiting on that one.
  */
-const DRAIN_REQUEST_MS = 20_000
+export const DRAIN_REQUEST_MS = 60_000
+
+/**
+ * A scan the server has answered for, which the phone could not then take out of its queue — the archive write was
+ * aborted, as a full phone aborts one. It stayed queued and was sent again, selfie and all, by every drain: once a
+ * minute. The answer will not change, so it is not sent again for a while — longer each time (Faza 1.1). In memory: the
+ * next opening of the app tries once more.
+ */
+const unsettled = new Map<string, { failures: number; untilMs: number }>()
+/** The first pause after a failed archive write, doubled after each one, up to SETTLE_BACKOFF_MAX_MS. */
+export const SETTLE_BACKOFF_MS = 5 * 60_000
+const SETTLE_BACKOFF_MAX_MS = 60 * 60_000
+
+/** Tests only: forget the pauses. */
+export function resetSettleBackoff(): void {
+  unsettled.clear()
+}
+
+/**
+ * Take a scan the server has answered for out of the queue. False when the phone could not write that down: the scan
+ * stays queued, and the drain leaves it alone for a while (unsettled).
+ */
+async function settleAnswered(item: QueuedScan, result: Parameters<typeof settleScan>[1]): Promise<boolean> {
+  try {
+    await settleScan(item, result)
+    unsettled.delete(item.clientScanId)
+    return true
+  } catch {
+    const failures = (unsettled.get(item.clientScanId)?.failures ?? 0) + 1
+    const pause = Math.min(SETTLE_BACKOFF_MS * 2 ** (failures - 1), SETTLE_BACKOFF_MAX_MS)
+    unsettled.set(item.clientScanId, { failures, untilMs: Date.now() + pause })
+    return false
+  }
+}
 
 /** One account this device can speak for, and the token to speak with. */
 interface Identity {
@@ -117,6 +155,19 @@ function recordedAs(data: unknown): 'CheckIn' | 'CheckOut' | undefined {
   return as === 'CheckIn' || as === 'CheckOut' ? as : undefined
 }
 
+/**
+ * The check-out the server recorded for a queued scan, written into the rows the phone keeps (lib/todayCache): by the
+ * record and its arrival when the answer says them, else by the time an «AlreadyRecorded» answer gives.
+ */
+function keepCheckOut(employeeId: string | null, data: unknown): void {
+  const said = (data && typeof data === 'object' ? data : {}) as {
+    recordId?: string; checkInAtUtc?: string; checkOutAtUtc?: string; recordedAtUtc?: string
+  }
+  rememberCheckOut(employeeId, {
+    recordId: said.recordId, checkInAtUtc: said.checkInAtUtc, checkOutAtUtc: said.checkOutAtUtc ?? said.recordedAtUtc,
+  })
+}
+
 /** The server's error code, when the body carries one. */
 function errorCode(data: unknown): string | undefined {
   return data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
@@ -181,8 +232,10 @@ export async function sendOwnQueueFirst(employeeId: string | null, budgetMs: num
   for (;;) {
     const left = deadline - Date.now()
     if (left <= 0) return
-    const mine = await scansFor(employeeId).catch(() => [] as QueuedScan[])
-    if (mine.length === 0) return
+    // The read of the queue is inside the budget too: an IndexedDB that takes its ten seconds to open (OPEN_DB_MS) held
+    // the live scan for all of them, past the budget meant to bound it.
+    const mine = await within(scansFor(employeeId).catch(() => [] as QueuedScan[]), left)
+    if (mine === null || mine.length === 0) return
     let drain = running
     if (!drain) {
       // Our own drain has been and gone and they are still here: the line or the server. Another one now would only
@@ -195,6 +248,17 @@ export async function sendOwnQueueFirst(employeeId: string | null, budgetMs: num
     // A drain sends the signed-in person's scans first (identities), so the queue moving is the moment to look again.
     await Promise.race([drain.catch(() => {}), queueMoved(left)])
   }
+}
+
+/** `work`'s answer, or null once `ms` have passed without one. */
+function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms)
+    void work.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
 }
 
 /** Resolves when the queue next changes, or after `ms`. */
@@ -226,13 +290,18 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
   const reportAs = token ? me ?? undefined : undefined
 
   for (const item of await scansFor(me)) {
+    // Answered already, and the phone could not write the answer down: left alone for a while (unsettled). The server
+    // has its answer, so the scans after it do not wait behind it.
+    const pause = unsettled.get(item.clientScanId)
+    if (pause && Date.now() < pause.untilMs) continue
+
     // Older than the server accepts (thirty days): it would only be refused. It leaves the queue for
     // the archive — never the bin — and loudly: the employee sees a banner and the admin gets a
     // Problems row, which is what makes a manual correction possible.
     if (isTooOldToReplay(item, Date.now())) {
       // Settled FIRST: if the report threw, "reported but still queued" would report it again on
       // every drain, and the throw would escape and abandon the remaining items.
-      await settleScan(item, { outcome: 'expired' })
+      if (!(await settleAnswered(item, { outcome: 'expired' }))) continue
       reportFailure('OfflineExpired', undefined, item.clientTimestampUtc, reportAs)
       addReject({ kind: 'OfflineExpired', scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
       continue
@@ -262,7 +331,7 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
         const noted = await noteServerError(item, Date.now())
         if (!noted) continue
         if (!isPoisoned(noted, Date.now())) return true
-        await settleScan(noted, { outcome: 'rejected', code: 'ServerError' })
+        if (!(await settleAnswered(noted, { outcome: 'rejected', code: 'ServerError' }))) continue
         reportFailure('OfflineServerError', undefined, item.clientTimestampUtc, reportAs)
         addReject({ kind: 'OfflineRejected', code: 'ServerError', scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
         continue
@@ -277,7 +346,7 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
       // 60-second heartbeat resend one tap for hours (75 times on a device code, 132 on a geofence
       // one) while the worker's screen still said "göndərilməyi gözləyir". Drop and tell them.
       if (isPermanentQueuedReject(status, code)) {
-        await settleScan(item, { outcome: 'rejected', code })
+        if (!(await settleAnswered(item, { outcome: 'rejected', code }))) continue
         reportFailure('OfflineRejected', undefined, item.clientTimestampUtc, reportAs)
         addReject({ kind: 'OfflineRejected', code, scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
         continue
@@ -293,11 +362,16 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
       // leaves the queue for the archive, with the verdict. A refusal is NOT silent: the employee was
       // shown a card when they tapped; without this they are simply absent that day and nobody knows.
       if (status < 400) {
-        await settleScan(item, { outcome: 'sent', action: recordedAs(data) })
+        const recorded = recordedAs(data)
+        // A check-out delivered closes the row the phone kept for that stretch: read on as open, a night the drain had
+        // ended was offered «Çıxış et» with no selfie, and the server recorded an arrival with no photo (review,
+        // SHOULD-FIX A). Whether or not the archive write below succeeds — the server has it either way.
+        if (recorded === 'CheckOut') keepCheckOut(me, data)
+        await settleAnswered(item, { outcome: 'sent', action: recorded })
       } else if (ALREADY_RECORDED.has(code ?? '')) {
-        await settleScan(item, { outcome: 'ignored', code })
+        await settleAnswered(item, { outcome: 'ignored', code })
       } else {
-        await settleScan(item, { outcome: 'rejected', code })
+        if (!(await settleAnswered(item, { outcome: 'rejected', code }))) continue
         reportFailure('OfflineRejected', undefined, item.clientTimestampUtc, reportAs)
         addReject({ kind: 'OfflineRejected', code, scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
       }

@@ -153,11 +153,13 @@ public class AttendanceController : ControllerBase
     public async Task<IActionResult> MyToday()
     {
         var employeeId = User.EmployeeId();
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone);
         var today = DateOnly.FromDateTime(nowLocal);
         var record = await _attendanceQuery.GetTodayAsync(employeeId, today, HttpContext.RequestAborted);
-        if (record is null) return Ok(record); // null when there's no scan yet today
+        // Nothing today yet — unless last night is still open and THIS scan is its end (Faza 1.1, N2): then that
+        // stretch, marked carried over. Null when there is neither.
+        if (record is null) return Ok(await CarriedOverAsync(employeeId, today, nowLocal, nowUtc));
 
         // A finished day may still take another scan — back from a field visit, or the second stretch
         // of a split shift. The phone used to decide «finished» on its own and hide the button; it now
@@ -171,6 +173,71 @@ public class AttendanceController : ControllerBase
             && await MayScanAgainAsync(employeeId, today, nowLocal))
             record = record with { MayScanAgain = true };
         return Ok(record);
+    }
+
+    /// <summary>
+    /// Last night's stretch, still open, that a scan right now would close — asked the way <c>Scan</c> asks it,
+    /// so the screen and the poster can never disagree about what the next scan is:
+    /// <list type="bullet">
+    /// <item>«Elastik qrafik»: the latest open session from an earlier day that <see cref="FlexibleScanRules.Decide"/>
+    /// would close or ask about (open at most <see cref="FlexibleScanRules.MaxSessionHours"/> hours) — the
+    /// FlexibleScanAsync query, voided records excluded as there;</item>
+    /// <item>a fixed shift: before noon, yesterday's own shift crossing into this morning, and yesterday's row open —
+    /// the night branch of the fixed-shift path, judged at the person's own branch.</item>
+    /// </list>
+    /// One case can differ, and cannot be helped from here: this call does not know which poster will be scanned. For a
+    /// person with no shift of their own (the branch's hours apply), a poster at ANOTHER branch is judged by that branch's
+    /// hours, as the scan always has; the screen then skips the selfie the server's new check-in would have taken. The
+    /// record the server writes is the same as before (Faza 1.1 review, F3).
+    /// Null otherwise; then the screen shows an ordinary «no scan yet» day, as it always has. Read-only: it only says
+    /// what the scan will do, it decides nothing. Runs only when today has no row, so a day's normal answer costs nothing more.
+    /// </summary>
+    private async Task<AttendanceRecordDto?> CarriedOverAsync(Guid employeeId, DateOnly today, DateTime nowLocal, DateTime nowUtc)
+    {
+        var ct = HttpContext.RequestAborted;
+        // Cheap first (one indexed lookup): almost nobody has a stretch from the last two days still open, and with none
+        // there is nothing to carry. Measured on PostgreSQL: the shift resolution below costs nine statements, ~10 ms, on
+        // the scan screen's opening call — paid now only by the few who do have one open.
+        if (!await _db.AttendanceRecords.AnyAsync(r =>
+                r.EmployeeId == employeeId && r.CheckInAtUtc != null && r.CheckOutAtUtc == null
+                && r.AttendanceDate < today && r.AttendanceDate >= today.AddDays(-2), ct))
+            return null;
+
+        var employee = await _db.Employees.AsNoTracking().FirstOrDefaultAsync(e => e.Id == employeeId, ct);
+        if (employee is null) return null;
+        var location = await _db.Locations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
+        if (location is null) return null;
+
+        var yesterday = today.AddDays(-1);
+        DateOnly? openOn = null;
+        var shift = await ResolveShiftAsync(employee, location, today);
+        if (shift.IsFlexible)
+        {
+            var open = await _db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.EmployeeId == employeeId && r.CheckInAtUtc != null && r.CheckOutAtUtc == null
+                            && r.VoidedAtUtc == null && r.AttendanceDate >= today.AddDays(-2))
+                .OrderByDescending(r => r.CheckInAtUtc)
+                .Select(r => new { r.CheckInAtUtc, r.AttendanceDate })
+                .FirstOrDefaultAsync(ct);
+            if (open is not null && open.AttendanceDate < today
+                && FlexibleScanRules.Decide(open.CheckInAtUtc, open.AttendanceDate, nowUtc, today)
+                    is FlexibleScanRules.Outcome.CheckOut or FlexibleScanRules.Outcome.AskLongSession)
+                openOn = open.AttendanceDate;
+        }
+        else if (nowLocal.Hour < 12)
+        {
+            var nightShift = await ResolveShiftAsync(employee, location, yesterday);
+            if (nightShift.CrossesIntoNextMorningOn(yesterday)
+                && await _db.AttendanceRecords.AnyAsync(r =>
+                    r.EmployeeId == employeeId && r.AttendanceDate == yesterday
+                    && r.CheckInAtUtc != null && r.CheckOutAtUtc == null, ct))
+                openOn = yesterday;
+        }
+        if (openOn is not DateOnly date) return null;
+
+        // GetTodayAsync hands back a day's OPEN stretch first, which is the one asked about.
+        var carried = await _attendanceQuery.GetTodayAsync(employeeId, date, ct);
+        return carried is { CheckInAtUtc: not null, CheckOutAtUtc: null } ? carried with { CarriedOver = true } : null;
     }
 
     /// <summary>
@@ -752,11 +819,26 @@ public class AttendanceController : ControllerBase
             // same id, so if the other one was this very scan, the retry is answered by the ledger.
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
+        catch (Exception ex) when (DbWaits.IsPoolExhausted(ex))
+        {
+            // No free database connection for the transaction (a crowded 08:00): nothing has been written yet (Faza 1.1).
+            _logger.LogWarning(ex, "Scan: no free database connection; answered ScanBusy");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
         try
         {
             var answer = await ScanAsync(request, employeeId, ip);
             await _scanWork.CommitAsync();
             return answer;
+        }
+        catch (Exception ex) when (DbWaits.IsLockTimeout(ex))
+        {
+            // Faza 1.1, review N2: only the person's advisory lock used to become «busy». A row lock the scan gave up on
+            // past the 8 s lock_timeout was a 500, which the phone does not keep. Nothing is committed (the transaction is
+            // rolled back below), the phone keeps the tap and sends it again with the same id. A command timeout or any
+            // other failure stays a 500: a 503 holds the phone's whole queue back, so it is kept for the waits that pass.
+            _logger.LogWarning(ex, "Scan: gave up waiting for a row lock; answered ScanBusy");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
         finally
         {
@@ -1418,9 +1500,10 @@ public class AttendanceController : ControllerBase
             CheckInMockLocation = _place.Mock,
         };
         _db.AttendanceRecords.Add(record);
-        // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it.
+        // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it. Its one
+        // read runs on a savepoint while the scan's transaction is open (Faza 1.1, review N1): see LookupGuard.
         var notice = _outbox is null ? null
-            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc);
+            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc, guardLookup: LookupGuard());
         // The idempotency row and the audit line ride in the record's own commit — all three, or none (Faza 1, audit P2-b
         // and P2-c). They were commits of their own after it: when one of them failed, an arrival that WAS saved was
         // answered «Serverdə xəta», or stood without the row that tells its replay it is a replay.
@@ -1432,7 +1515,9 @@ public class AttendanceController : ControllerBase
         {
             saved = await SaveCheckInAsync(record, ip);
         }
-        catch (DbUpdateException) when (notice is not null && _db.Entry(record).State == EntityState.Added)
+        catch (DbUpdateException ex) when (notice is not null && _db.Entry(record).State == EntityState.Added
+                                           // A lock wait is not the event's fault; retrying would wait it out twice (Faza 1.1, review N5).
+                                           && !DbWaits.IsLockTimeout(ex))
         {
             // The save failed outright with the notification event in the same commit. The event gets no say in
             // whether the person is checked in: once more without it, below — and if the check-in cannot be saved on
@@ -1548,6 +1633,16 @@ public class AttendanceController : ControllerBase
             faceScore
         });
     }
+
+    /// <summary>
+    /// The savepoint an optional READ inside the scan's transaction runs on (Faza 1.1, review N1). On PostgreSQL a
+    /// statement that fails on the server aborts the whole transaction — swallowing the error does not undo that, and the
+    /// check-in's own save then fails with «current transaction is aborted». A savepoint rolled back is the one way to
+    /// keep the transaction alive. Null when no transaction is open (committed already, or the in-memory store), where
+    /// the read cannot hurt anything but itself.
+    /// </summary>
+    private Func<Func<Task>, Task<Exception?>>? LookupGuard() =>
+        _scanWork is { IsOpen: true } work ? read => work.TryOnSavepointAsync("optional_read", read) : null;
 
     /// <summary>
     /// Saves a new check-in. False when the day's one open slot (IX_AttendanceRecords_OneOpenPerDay) is taken — a
@@ -1809,19 +1904,39 @@ public class AttendanceController : ControllerBase
             record.WasOffline = true;
             record.SubmittedAtUtc = submittedAtUtc;
         }
-        // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it.
+        // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it. Its read on a savepoint,
+        // as the check-in's (LookupGuard).
         var notice = _outbox is null ? null
-            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckOut, record, nowUtc);
+            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckOut, record, nowUtc, guardLookup: LookupGuard());
         // With the check-out, in its commit: the idempotency row and the audit line (Faza 1 — see CheckInAsync).
-        StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
-        StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
+        var ledger = StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
+        var line = StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
         try
         {
             await _db.SaveChangesAsync();
         }
-        catch (DbUpdateException ex) when (notice is not null)
+        catch (DbUpdateException ex) when (ledger is not null
+                                           && Approvals.ChangeRequestDesk.UniqueViolation(ex) is { } index
+                                           && index.Contains(nameof(AppDbContext.ProcessedScans)))
+        {
+            // Faza 1.1, review N3: the scan id was recorded by ANOTHER request between this scan's ledger read and this save
+            // — another person's (a different lock), so never a replay of this check-out. Answered as the check-in answers
+            // it, by the ledger (ClientScanIdConflict), and nothing of this check-out is kept. It used to be a 500, and the
+            // phone's retry then got the conflict anyway.
+            var entry = _db.Entry(record);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+            Detach(notice);
+            Detach(ledger);
+            Detach(line);
+            if (await LedgerAnswerAsync(employee.Id, ip) is { } answered)
+                return answered;
+            throw;
+        }
+        catch (DbUpdateException ex) when (notice is not null && !DbWaits.IsLockTimeout(ex))
         {
             // The check-out must never depend on its notification: without the event the save is what it always was.
+            // (A lock wait is not the event's fault, and a retry would wait it out twice: it goes up as «busy».)
             _logger.LogWarning(ex, "Check-out {RecordId}: saved without its notification event", record.Id);
             _db.Entry(notice).State = EntityState.Detached;
             notice = null;
@@ -1875,10 +1990,12 @@ public class AttendanceController : ControllerBase
         Exception? failed;
         if (_db.Database.IsNpgsql())
         {
+            // The stamp is touched, the attempt count is not (Faza 1.1, review N6): resetting it let a day whose rebuild
+            // always fails be retried for ever, never reaching the «GAVE UP» alarm, as long as late scans kept landing on it.
             Task Upsert() => _db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "PendingSummaryRebuilds" ("Id", "TenantId", "Date", "RequestedAtUtc", "Attempts")
                 VALUES ({Guid.NewGuid()}, {tenantId}, {date}, {nowUtc}, 0)
-                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc", "Attempts" = 0
+                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc"
                 """);
             failed = _scanWork is { } work
                 ? await work.TryOnSavepointAsync("stale_day", Upsert)
@@ -1892,7 +2009,7 @@ public class AttendanceController : ControllerBase
                 if (note is null)
                     _db.PendingSummaryRebuilds.Add(new PendingSummaryRebuild { Date = date, RequestedAtUtc = nowUtc });
                 else
-                    (note.RequestedAtUtc, note.Attempts) = (nowUtc, 0);
+                    note.RequestedAtUtc = nowUtc;
                 await _db.SaveChangesAsync();
             });
         }

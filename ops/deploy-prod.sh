@@ -25,6 +25,15 @@ APP_DIR=/opt/attendanceqr
 # (ops/prod-release.sh) refuses to build on a checkout that does not match it.
 RECORD_DIR=/var/lib/qrlog-deploy
 HEALTH_URL=https://api.qrlog.az/health
+# Where the outgoing containers' logs are kept. Docker deletes a container's log with the container, and every deploy
+# recreates the backend: on 05.12.2026 that took the log of two morning 500s with it. Root's alone (the logs carry
+# names and phone numbers). Kept LOG_KEEP_DAYS days and never more than LOG_KEEP_MB in all; ops/prune.sh applies the
+# same limits every week, so they hold between deploys too.
+LOG_ARCHIVE=/var/log/qrlog/containers
+LOG_KEEP_DAYS=30
+LOG_KEEP_MB=1024
+# Never at the cost of the disk the database and the build need: below this much free where the logs go, they are left.
+LOG_MIN_FREE_MB=2048
 cd "$APP_DIR"
 
 # Tell the watchdog to keep its hands off while this runs.
@@ -56,6 +65,7 @@ TMP_DIR=$(mktemp -d)
 MOVED=""     # set while the checkout is on the new commit — from then on, every exit must undo it
 FINISHED=""
 PREV=""
+TARGET=""
 
 record_deployed() {
   install -d -m 0755 "$RECORD_DIR" &&
@@ -75,6 +85,73 @@ app_compose() {
 }
 build_images() { app_compose build backend frontend; }
 start_containers() { app_compose up -d --no-build backend frontend; }
+
+# The containers' Docker logs, one gzip each in LOG_ARCHIVE, taken just before something replaces them; named after
+# the container, the time and $1 — the commit they ran. Never fails the deploy and never holds it long: a log that
+# cannot be read in two minutes is left behind, and said so — a lost log is bad, a deploy stuck behind one is worse.
+# Called as `archive_logs … || true`, which also keeps `set -e` out of it. fd 9 (the deploy lock) stays here.
+#
+# Each log may take its two minutes, and the watchdog stops standing aside 20 minutes after the marker was last
+# touched — so the marker is touched again before every log.
+archive_logs() {
+  local ran=$1 stamp c out kept=0 free
+  shift
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  if ! (umask 077 && mkdir -p "$LOG_ARCHIVE" && chmod 0700 "$LOG_ARCHIVE"); then
+    echo "  (the outgoing logs were NOT archived: $LOG_ARCHIVE cannot be created)"
+    return 0
+  fi
+  prune_log_archive
+  free=$(df -Pk "$LOG_ARCHIVE" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt $((LOG_MIN_FREE_MB * 1024)) ]; then
+    echo "  (the outgoing logs were NOT archived: only $((free / 1024)) MB free where they go, under ${LOG_MIN_FREE_MB} MB)"
+    return 0
+  fi
+  for c in "$@"; do
+    touch "$DEPLOY_LOCK" 2>/dev/null || true
+    out="$LOG_ARCHIVE/$c-$stamp-$ran.log.gz"
+    if (umask 077 && timeout -k 10 120 docker logs --timestamps "$c" 2>&1 | gzip >"$out.part") 9<&- &&
+      mv -f "$out.part" "$out"; then
+      kept=$((kept + 1))
+    else
+      rm -f "$out.part"
+      echo "  (the log of $c could not be archived)"
+    fi
+  done
+  touch "$DEPLOY_LOCK" 2>/dev/null || true
+  prune_log_archive
+  echo "  logs archived: $kept of $# ($LOG_ARCHIVE)"
+}
+
+# Archives older than LOG_KEEP_DAYS go; then the oldest, until the rest fit in LOG_KEEP_MB (the newest always stays).
+# The same rule as ops/prune.sh.
+prune_log_archive() {
+  find "$LOG_ARCHIVE" -maxdepth 1 -type f -name '*.log.gz*' -mmin +$((LOG_KEEP_DAYS * 1440)) -delete 2>/dev/null || true
+  find "$LOG_ARCHIVE" -maxdepth 1 -type f -name '*.log.gz' -printf '%T@ %s %p\n' 2>/dev/null | sort -rn |
+    awk -v cap=$((LOG_KEEP_MB * 1048576)) '{ total += $2 } NR > 1 && total > cap { sub(/^[^ ]+ [^ ]+ /, ""); print }' |
+    while IFS= read -r old; do rm -f -- "$old"; done || true
+  return 0
+}
+
+# Would `up backend frontend` recreate the database too? Compose brings the services it starts up to date along with
+# what it was asked for, and recreates one whose config changed (the release's config hash against the running
+# container's label) or whose image did (the image its tag names now against the one it runs: someone pulled a newer
+# postgres:16-alpine). Deploys do not recreate it otherwise (checked 05.12.2026). Not known counts as yes — a spare
+# archive costs kilobytes, a lost one is the evidence gone.
+db_recreated() {
+  local want have="" ref="" ran="" now=""
+  want=$(app_compose config --hash db 2>/dev/null | awk '$1 == "db" { print $2 }') || want=""
+  read -r have ref ran <<<"$(timeout 30 docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Config.Image}} {{.Image}}' attendanceqr-db-1 2>/dev/null 9<&-)" || true
+  if [ -n "$ref" ]; then now=$(timeout 30 docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null 9<&-) || now=""; fi
+  [ -z "$want" ] || [ -z "$have" ] || [ "$want" != "$have" ] || [ -z "$now" ] || [ "$now" != "$ran" ]
+}
+
+# The logs of everything the next start_containers replaces, which ran $1.
+archive_outgoing() {
+  local outgoing=(attendanceqr-backend-1 attendanceqr-frontend-1)
+  if db_recreated; then outgoing+=(attendanceqr-db-1); fi
+  archive_logs "$1" "${outgoing[@]}"
+}
 
 # Waits for the API to answer through the edge. Healthy deploys pass in seconds. A DEAD backend now
 # takes up to ~3 minutes to declare, not ~60s: the probe goes through Caddy, whose patient_proxy
@@ -100,10 +177,11 @@ roll_back() {
   echo "→ rolling back to ${PREV:0:7}"
   git reset -q --hard "$PREV"
   MOVED=""
-  if build_images && start_containers && wait_healthy; then
+  # The failed release's logs go first — they are what explains the rollback, and the start below deletes them.
+  if build_images && { archive_outgoing "${TARGET:0:7}" || true; } && start_containers && wait_healthy; then
     note_deployed "$PREV"
     echo "  rolled back to ${PREV:0:7} and healthy ✓ — the deploy did NOT stick."
-    echo "  Check what broke:  docker logs attendanceqr-backend-1"
+    echo "  Check what broke:  zcat $LOG_ARCHIVE/attendanceqr-backend-1-*-${TARGET:0:7}.log.gz"
     return 0
   fi
   note_deployed unknown
@@ -232,6 +310,11 @@ if ! build_images; then
   exit 1
 fi
 
+# The logs of the containers about to be replaced, while they still exist — after the build, so they run up to the
+# last minute, and before the window check below, so that check stays the last thing before anything restarts.
+echo "→ archiving the outgoing containers' logs"
+archive_outgoing "${PREV:0:7}" || true
+
 # The build takes minutes. Check the window again right before anything restarts: a deploy that began
 # at 07:25 must not recreate containers at 07:31.
 if in_peak && [ "${FORCE:-0}" != "1" ]; then
@@ -248,9 +331,14 @@ if start_containers && wait_healthy; then
   # Only now, with the app proven, does a changed Caddyfile reach the proxy. Recreate is the ONLY
   # way it can (the bind-mount inode problem above) and it drops every edge for a couple of
   # seconds — which is why it is last, behind the validate gate and the health gate.
+  #
+  # --no-deps: caddy alone. Compose otherwise brings caddy's dependencies — backend and frontend — up to date as
+  # well, judged by this one file, which lacks the limits file they were just started with: they would be
+  # recreated a second time, without their ceilings, and without their logs archived.
   if [ -n "$CADDY_CHANGED" ]; then
     echo "→ Caddyfile changed — force-recreating caddy"
-    if docker compose -f docker-compose.prod.yml up -d --force-recreate caddy && wait_healthy; then
+    archive_logs "${PREV:0:7}" attendanceqr-caddy-1 || true
+    if docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate caddy && wait_healthy; then
       echo "  edge healthy ✓"
     else
       echo "  EDGE NOT HEALTHY after caddy recreate — rolling the Caddyfile back to ${PREV:0:7}"
@@ -258,7 +346,8 @@ if start_containers && wait_healthy; then
       # actually running (the next deploy's reset --hard cleans it up, and its validate gate will
       # reject the broken file again if it is still on main).
       git checkout -q "$PREV" -- Caddyfile
-      docker compose -f docker-compose.prod.yml up -d --force-recreate caddy || true
+      archive_logs "${TARGET:0:7}" attendanceqr-caddy-1 || true
+      docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate caddy || true
       echo "  the CODE deploy stood; the CADDYFILE did not. Fix it and redeploy."
       exit 1
     fi
