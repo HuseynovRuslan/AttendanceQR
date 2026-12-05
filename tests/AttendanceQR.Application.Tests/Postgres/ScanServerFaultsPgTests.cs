@@ -169,6 +169,32 @@ public class ScanServerFaultsPgTests
         Assert.Equal(0, await check.ProcessedScans.CountAsync());
     }
 
+    [PgFact]
+    public async Task A_scan_that_finds_no_free_database_connection_is_busy_not_a_server_error()
+    {
+        // Faza 1.1 review, F1: the crowded-08:00 case for real — a pool of one connection, held elsewhere, and a wait of at
+        // most 1 s for it. The transaction cannot even begin; Npgsql gives up with «the connection pool has been exhausted».
+        await using var rig = await CreateAsync();
+        var tiny = new Npgsql.NpgsqlConnectionStringBuilder(rig.Database.ConnectionString)
+        {
+            MaxPoolSize = 1, Timeout = 1, ApplicationName = "qrlog-pool-exhaustion-test",
+        }.ConnectionString;
+        await using var holder = new Npgsql.NpgsqlConnection(tiny);
+        await holder.OpenAsync();
+        var tenant = new AttendanceQR.Infrastructure.Multitenancy.TenantContext();
+        tenant.Resolve(TenantId);
+        await using var db = new AttendanceQR.Infrastructure.Persistence.AppDbContext(
+            new DbContextOptionsBuilder<AttendanceQR.Infrastructure.Persistence.AppDbContext>().UseNpgsql(tiny).Options, tenant);
+
+        var result = await rig.Controller(db, Morning).Scan(rig.Scan(Guid.NewGuid()));
+        await holder.CloseAsync();
+
+        Assert.Equal(503, Status(result));
+        Assert.Equal("ScanBusy", Error(result));
+        await using var check = rig.Db();
+        Assert.Equal(0, await check.AttendanceRecords.CountAsync());
+    }
+
     // ─── N3: the scan id taken by another person between the ledger read and the save ───────────────
 
     [PgFact]

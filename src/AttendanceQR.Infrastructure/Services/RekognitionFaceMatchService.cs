@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Amazon.Rekognition;
 using Amazon.Rekognition.Model;
 using Amazon.Runtime;
@@ -15,12 +16,13 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
     private readonly FaceMatchCircuit _circuit;
 
     public RekognitionFaceMatchService(IAmazonRekognition reko, IOptions<RekognitionOptions> options,
-        ILogger<RekognitionFaceMatchService> logger, FaceMatchCircuit? circuit = null)
+        ILogger<RekognitionFaceMatchService> logger, FaceMatchCircuit circuit)
     {
         _reko = reko;
         _options = options.Value;
         _logger = logger;
-        _circuit = circuit ?? new FaceMatchCircuit();
+        // Required, not defaulted (Faza 1.1 review, N4): a circuit made per scope would never open.
+        _circuit = circuit;
     }
 
     public bool Enabled => !string.IsNullOrWhiteSpace(_options.AccessKey) && !string.IsNullOrWhiteSpace(_options.SecretKey);
@@ -30,7 +32,8 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
         if (!Enabled) return -1;
         // AWS failing: «unknown» at once. A network blip must never accuse someone of hiding their face, and an outage
         // must never hold the scan screen up (FaceMatchCircuit).
-        if (!_circuit.TryEnter()) return -1;
+        if (!_circuit.TryEnter(out var probe)) return -1;
+        var started = Stopwatch.GetTimestamp();
 
         try
         {
@@ -45,6 +48,12 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
             Answered();
             return resp.FaceDetails?.Count ?? 0;
         }
+        catch (InvalidParameterException)
+        {
+            // An answer about this photo (Faza 1.1 review, N1) — as for CompareFaces, never a failure of AWS.
+            Answered();
+            return -1;
+        }
         catch (Exception ex) when (IsAboutThisPhoto(ex))
         {
             // AWS answered — about this photo (too big, not an image). The service itself works.
@@ -54,7 +63,7 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
         }
         catch (Exception ex)
         {
-            Failed(ex, "DetectFaces", ct);
+            Failed(ex, "DetectFaces", ct, probe, started);
             return -1;
         }
     }
@@ -64,8 +73,9 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
         if (!Enabled)
             return new FaceMatchOutcome(0, 0, FaceMatchStatus.NotChecked);
         // AWS failing: the same Error a failed call gives, without the call and without the wait (FaceMatchCircuit).
-        if (!_circuit.TryEnter())
+        if (!_circuit.TryEnter(out var probe))
             return new FaceMatchOutcome(0, 0, FaceMatchStatus.Error);
+        var started = Stopwatch.GetTimestamp();
 
         try
         {
@@ -105,7 +115,7 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
         }
         catch (Exception ex)
         {
-            Failed(ex, "CompareFaces", ct);
+            Failed(ex, "CompareFaces", ct, probe, started);
             return new FaceMatchOutcome(0, 0, FaceMatchStatus.Error);
         }
     }
@@ -125,15 +135,19 @@ public sealed class RekognitionFaceMatchService : IFaceMatchService
     /// with its stack once, when a run of failures starts, and as an ERROR when the circuit opens; the calls in between
     /// add a short line each, not a stack trace per scan.
     /// </summary>
-    private void Failed(Exception ex, string call, CancellationToken ct)
+    private void Failed(Exception ex, string call, CancellationToken ct, bool probe, long started)
     {
-        if (ct.IsCancellationRequested && ex is OperationCanceledException)
+        // The caller gave up (a closed request, the QR-less scan's 6 s budget). Before AWS had been given our own
+        // time-out that says nothing about AWS. After it, it does: AWS did not answer in the time a healthy call takes,
+        // which is how a HANGING AWS shows itself to a caller in a hurry (Faza 1.1 review, F2) — counted, or every QR-less
+        // check-in would go on waiting out its budget while AWS hangs.
+        if (ct.IsCancellationRequested && ex is OperationCanceledException
+            && Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(_options.TimeoutSeconds))
         {
-            // The caller gave up (the QR-less scan's 6 s budget, a closed request) — not AWS's verdict either way.
-            _circuit.Abandoned();
+            _circuit.Abandoned(probe);
             return;
         }
-        var (opened, pause, inARow) = _circuit.Failed();
+        var (opened, pause, inARow) = _circuit.Failed(probe);
         var code = ex is AmazonServiceException ase
             ? $"{ase.ErrorCode} (HTTP {(int)ase.StatusCode})"
             : ex.GetType().Name;

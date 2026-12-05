@@ -27,6 +27,18 @@ public static class ServerErrors
         {
             ExceptionHandler = async context =>
             {
+                // A scan that found no free database connection before it reached its controller — the sign-in check
+                // reads the account on every request — is «busy», as the scan itself answers it (Faza 1.1, DbWaits): the
+                // phone keeps the tap and sends it again with the same id, where a 500 would have set it aside.
+                var error = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+                if (DbWaits.IsPoolExhausted(error) && HttpMethods.IsPost(context.Request.Method)
+                    && context.Request.Path.StartsWithSegments("/api/attendance/scan"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await context.Response.WriteAsJsonAsync(new { error = "ScanBusy" });
+                    return;
+                }
+
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 await context.Response.WriteAsJsonAsync(new
                 {
