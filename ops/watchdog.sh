@@ -550,40 +550,33 @@ else
   resolved backup "backups are running again"
 fi
 
-# Silent degradation of the paid/optional pipelines. Neither stops a check-in (by design), which is
-# exactly why nobody would notice: face checks quietly pile up NotChecked, photos quietly burn their
-# retry budget. A burst of failures in the last 15 minutes is a human's problem, not a log line's.
-#
-# The face line it counted, «FaceMatchWorker: processing … failed», is written only when an exception escapes the
-# worker — and RekognitionFaceMatchService catches every AWS error itself and logs it as «Face match: CompareFaces
-# failed» / «Face match: DetectFaces failed». So a dead key, an exhausted quota or an unpaid bill never reached this
-# count (audit 03.12.2026, P1-5). Both are counted now.
+# Silent degradation of an optional pipeline. Photos never stop a check-in (by design), which is exactly why nobody
+# would notice them quietly burn their retry budget. A burst of failures in the last 15 minutes is a human's problem,
+# not a log line's. Face matching is watched from the database below: the backend's circuit breaker (Faza 1.1) writes
+# only a handful of log lines per AWS outage, and the count of them that used to be here never reached its threshold
+# again (review of Faza 1.1, N3).
 #
 # Requests the API failed on itself — an unhandled exception, answered 500 { error: "ServerError" } (ServerErrors).
 # /health can be green through all of them: it runs one query, and a bug in the scan path is not in it. A scan that
 # 500s is a person who could not record that they came to work, so a handful in 15 minutes is worth a message.
 #
-# All three from ONE `docker logs`, counted as it streams by — 15 minutes of a busy backend never lands anywhere.
-# No answer from docker, no counts: nothing is raised or cleared on a log that could not be read.
+# Both from ONE `docker logs`, counted as it streams by — 15 minutes of a busy backend never lands anywhere. No
+# answer from docker, no counts: nothing is raised or cleared on a log that could not be read.
 log_counts() {
   local rc=0
   DK_OUT=""
   if [ -n "$DOCKER_HUNG" ]; then return 125; fi
   DK_OUT=$(limited "$DOCKER_SLOW" docker logs --since 15m "$BACKEND" 2>&1 | awk '
-    /Face match: (CompareFaces|DetectFaces) failed|FaceMatchWorker: processing .* failed/ { face++ }
     /FAILED PERMANENTLY/ { photo++ }
     /An unhandled exception has occurred while executing the request/ { server++ }
-    END { print face + 0, photo + 0, server + 0 }') || rc=$?
+    END { print photo + 0, server + 0 }') || rc=$?
   note_timeout "$rc" "$DOCKER_SLOW" logs
   return "$rc"
 }
+# The log-based face count's alarm, if one was ever raised, can no longer be cleared by anything.
+rm -f "$STATE_DIR/face-match" || true
 if log_counts; then
-  read -r FACE_FAILS PHOTO_FAILS SERVER_ERRORS <<<"$DK_OUT" || true
-  if [ "${FACE_FAILS:-0}" -ge 10 ]; then
-    problem face-match "Rekognition: ${FACE_FAILS} failed face checks in 15m — keys/quota/billing?"
-  else
-    resolved face-match "face matching healthy again"
-  fi
+  read -r PHOTO_FAILS SERVER_ERRORS <<<"$DK_OUT" || true
   if [ "${PHOTO_FAILS:-0}" -ge 1 ]; then
     problem photo-perm "${PHOTO_FAILS} selfie(s) PERMANENTLY failed to upload in 15m — R2 down >5h or misconfigured"
   else

@@ -808,9 +808,9 @@ alerted "attendanceqr-frontend-1 was exited — started again" && t_ok || t_no "
 alerted "disk at 91%" && t_ok || t_no "a full disk is reported"
 alerted "NO BACKUP in the last 48h" && t_ok || t_no "a missing backup is reported"
 alerted "5 unhandled exceptions (HTTP 500) in 15m" && t_ok || t_no "a burst of 500s is reported"
-alerted "Rekognition: 10 failed face checks in 15m" && t_ok || t_no "a burst of face-match failures in the log is reported"
+alerted "Rekognition" && t_no "face matching is judged from the database now, not from the log" || t_ok
 alerted "1 selfie(s) PERMANENTLY failed to upload" && t_ok || t_no "a photo that failed for good is reported"
-expect_eq "$(grep -c '^docker logs' "$T/events")" "2" "one docker logs a run reads all three counts"
+expect_eq "$(grep -c '^docker logs' "$T/events")" "2" "one docker logs a run reads both counts"
 
 printf 'watchdog: %d passed, %d failed\n' "$pass" "$fail"
 # Zero checks run is a broken suite, not a passing one.
