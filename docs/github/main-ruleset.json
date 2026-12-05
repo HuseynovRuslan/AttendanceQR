@@ -27,9 +27,9 @@
       "parameters": {
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
-          { "context": "Backend tests" },
-          { "context": "Frontend typecheck, build and tests" },
-          { "context": "Release scripts (shellcheck and gate tests)" }
+          { "context": "Backend tests", "integration_id": 15368 },
+          { "context": "Frontend typecheck, build and tests", "integration_id": 15368 },
+          { "context": "Release scripts (shellcheck and gate tests)", "integration_id": 15368 }
         ]
       }
     }

@@ -46,13 +46,15 @@ Qaydanın etdikləri:
 |---|---|
 | `pull_request` | `main`-ə birbaşa push olmaz, yalnız PR ilə |
 | `required_approving_review_count: 1` | PR-ı **müəllifdən başqa** biri təsdiqləməlidir; sonuncu push-dan sonra yenidən; bütün şərhlər həll olunmalıdır |
-| `required_status_checks` (3 CI işi, `strict`) | Backend, Frontend və Release scripts yaşıl olmadan, və PR `main`-in son vəziyyəti ilə yoxlanmadan merge olmaz |
+| `required_status_checks` (3 CI işi, `strict`) | Backend, Frontend və Release scripts yaşıl olmadan, və PR `main`-in son vəziyyəti ilə yoxlanmadan merge olmaz. `integration_id: 15368` — nəticə yalnız **GitHub Actions**-dan qəbul olunur: başqa token və ya tətbiq eyni adla «yaşıl» status yaza bilməz |
 | `non_fast_forward`, `deletion` | `main`-ə force-push etmək və onu silmək olmaz |
 | `bypass_actors: []` | **Heç kim, admin də, bu qaydalardan yan keçə bilməz** |
 
 ⚠ **Tək sahib problemi.** `required_approving_review_count: 1` olduqda PR-ı müəllif özü təsdiqləyə bilmir. Repo-da yazma hüququ olan ikinci bir GitHub hesabı lazımdır, məsələn, komandadan bir tərtibatçı və ya ayrıca «reviewer» hesabı. Belə hesab yoxdursa, iki yol var:
-- dəyəri `0` edin: PR və yaşıl CI yenə məcburidir, yalnız ikinci insan təsdiqi yoxdur;
-- ya da ikinci hesabı repo-ya **Write** hüququ ilə əlavə edin.
+- `docs/github/main-ruleset-solo.json` faylını import edin: o, eyni qaydadır, yalnız insan təsdiqi `0`-dır. PR, yaşıl CI, force-push və silmə qadağası, `bypass_actors: []` yenə məcburidir;
+- ya da ikinci hesabı repo-ya **Write** hüququ ilə əlavə edin və əsas faylı import edin.
+
+İkisini birlikdə import etməyin: iki ruleset birləşir və ən sərt olanı işləyir.
 
 ## 4. Production deploy-un ayrıca təsdiqi
 
