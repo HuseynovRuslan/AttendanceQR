@@ -29,4 +29,14 @@ public sealed class RekognitionOptions
 
     /// <summary>Retries of a failed call (the SDK's default is 4). One is enough for a blip; more only waits longer.</summary>
     public int MaxErrorRetry { get; set; } = 1;
+
+    /// <summary>
+    /// Whether a company admin's «Hamısını yenidən yoxla» (POST /api/admin/attendance/recheck-faces) may queue the
+    /// company's whole photo history (Faza 1.1). Off: the owner decides when a bulk re-check runs (05.12.2026 — «Mənim
+    /// təsdiqim olmadan kütləvi yoxlamaya başlama»). One press queued every record with a photo — thousands of paid
+    /// calls, two photo downloads each — in the same one-at-a-time queue as the live check-ins, whose face verdicts
+    /// then waited hours behind it. To turn it on, name Rekognition__BulkRecheckEnabled in compose's backend
+    /// environment block AND in .env (compose passes only the variables it names).
+    /// </summary>
+    public bool BulkRecheckEnabled { get; set; }
 }
