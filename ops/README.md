@@ -130,6 +130,18 @@ again); for a backend that started less than **3 min** ago (starting, not stuck 
 `deploy-prod.sh` gives it; if the API stays down while it keeps starting over, that is reported as a
 crash loop); during a deploy. A server that cannot tell Baku time treats every hour as a peak.
 
+**How long that really takes.** Runs start every minute, the outage can begin just after one, and a
+run decides only at the end of its three probes (34–40 s in), on what has failed for long enough by
+then. So from the moment the backend stops answering to the restart:
+
+| The backend… | Restarted after |
+|---|---|
+| answers nothing, outside the peaks | ~1 min 40 s – 2 min 40 s |
+| answers nothing, in a scan peak | ~4 min 40 s – 5 min 40 s |
+| answers only 5xx, at any hour | ~1 min 35 s – 2 min 35 s |
+
+and then about 50 s more until it answers again: the stop grace, and the ~20 s start.
+
 A restart is `docker restart` — SIGTERM, then 30 s (the backend's `stop_grace_period`) to finish what it
 is doing — never a kill or a removal. The cooldown starts only once the restart went through: a restart
 command that fails is reported as such, and the next run tries again. Every restart is reported, helped
