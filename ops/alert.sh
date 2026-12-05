@@ -50,10 +50,13 @@ send_line() {
   if [ -n "${ALERT_TELEGRAM_TOKEN:-}" ] && [ -n "${ALERT_TELEGRAM_CHAT:-}" ]; then
     # --data-urlencode, not string interpolation: these messages carry container names, paths and
     # percent signs ("disk at 91%"), any of which would otherwise mangle the request.
-    curl -fsS --max-time 15 -o /dev/null \
-      "https://api.telegram.org/bot${ALERT_TELEGRAM_TOKEN}/sendMessage" \
-      --data-urlencode "chat_id=${ALERT_TELEGRAM_CHAT}" \
-      --data-urlencode "text=${text}" \
+    # The URL holds the bot token, so it reaches curl as config on stdin (-K -), not as an argument: arguments are
+    # readable by every user of this box in `ps` and /proc for as long as curl runs (Faza 1.1). printf is a shell
+    # builtin, so the token is in no process's argument list at all.
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$ALERT_TELEGRAM_TOKEN" \
+      | curl -fsS --max-time 15 -o /dev/null -K - \
+          --data-urlencode "chat_id=${ALERT_TELEGRAM_CHAT}" \
+          --data-urlencode "text=${text}" \
       && return 0
     echo "$(date -Is) alert: telegram send FAILED"
     return 1
