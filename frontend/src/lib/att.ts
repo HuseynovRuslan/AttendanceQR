@@ -103,6 +103,8 @@ export function todayState(records: AttendanceRecord[], latest?: AttendanceRecor
 export interface PendingScan {
   /** The phone's clock when the scan was taken — the time the server will record it at. */
   clientTimestampUtc: string
+  /** When it was put in the queue: after the live send that got no answer, so no earlier than that send ended. */
+  queuedAtMs?: number
   /** The employee answered «bəli, çıxıram» before it was queued (see lib/earlyCheckOut). */
   confirmEarlyCheckOut?: boolean
   /** «Elastik qrafik»: the answer to «finishing the session you started at …?», given before it was queued. */
@@ -193,6 +195,34 @@ export interface PendingRules {
   nightAt?: NightAt
   /** «Elastik qrafik»: a session past twelve hours is closed only with the person's answer (tapEffect). */
   flexible?: boolean
+  /** Every check-in and check-out the server holds that the phone knows of — see heardAlready. */
+  recorded?: readonly string[]
+}
+
+/**
+ * How long after a tap the server may have recorded it when the answer never came back: the live send's 20 s deadline,
+ * and a margin (SF-4).
+ */
+export const LOST_ANSWER_MS = 25_000
+/** A phone's clock may run a little ahead of the server's. */
+const CLOCK_SKEW_MS = 5_000
+
+/**
+ * Is this queued tap one the server already holds? The live send reached it and was recorded, the answer was lost on
+ * the way back, and the phone kept the tap under the same id (Faza 1.1, SF-4). The replay will be answered
+ * «AlreadyRecorded»; until then it is no new step. Read as one, a check-out at 17:00 on a day that takes another stretch
+ * («Elastik qrafik», a split shift — /me/today's mayScanAgain) became a NEW arrival: «İşdəsiniz · Giriş 17:00 · 📴 ·
+ * Çıxış et».
+ *
+ * The server stamps a live scan with its own clock when the request arrives: after the tap, by the time the queue took
+ * to go first and the send itself — 20 s at most — and, where a question was asked first, by the time it took to answer;
+ * never after the tap was put in the queue.
+ */
+function heardAlready(tap: PendingScan, recorded: readonly number[]): boolean {
+  if (recorded.length === 0) return false
+  const at = Date.parse(tap.clientTimestampUtc)
+  const until = Math.max(at + LOST_ANSWER_MS, (tap.queuedAtMs ?? -Infinity) + CLOCK_SKEW_MS)
+  return recorded.some((t) => t >= at - CLOCK_SKEW_MS && t <= until)
 }
 
 /**
@@ -224,6 +254,7 @@ export function withPendingScans(
   today: string = todayStr(),
   rules: PendingRules = {},
 ): TodayState {
+  const recorded = (rules.recorded ?? []).map((iso) => Date.parse(iso)).filter(Number.isFinite)
   const taps = pending
     // The tap's day as the COMPANY counts it — the day the server files an arrival under. Its UTC date is still the day
     // before for every tap between 00:00 and 04:00 in Baku, so a night worker's offline arrival dropped out of this
@@ -233,6 +264,8 @@ export function withPendingScans(
       const at = Date.parse(p.clientTimestampUtc)
       return Number.isFinite(at) && companyDate(new Date(at)) === today
     })
+    // A tap the server already holds, its answer lost on the way back, is no new step (SF-4).
+    .filter((p) => !heardAlready(p, recorded))
     .sort((a, b) => (a.clientTimestampUtc < b.clientTimestampUtc ? -1 : 1))
   if (taps.length === 0) return state
 
@@ -394,7 +427,12 @@ export function dayRules(facts: DayFacts | null, queued: readonly PendingScan[] 
     if (onServer) return flexible ? { ...onServer, flexible: true } : onServer
     return queuedNight(facts, queued, flexible, at)
   }
-  return { nightAt, flexible }
+  // What the server holds, for telling a queued tap it already has (SF-4). A field day's times are a field visit's.
+  const recorded = (facts?.records ?? [])
+    .filter((r) => !r.isFieldDay)
+    .flatMap((r) => [r.checkInAtUtc, r.checkOutAtUtc])
+    .filter((iso): iso is string => !!iso)
+  return { nightAt, flexible, recorded }
 }
 
 /**

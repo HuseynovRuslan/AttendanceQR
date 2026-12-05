@@ -161,6 +161,26 @@ describe('a scan the server could not be reached for', () => {
   })
 })
 
+describe('a check-out the server recorded, its answer lost, on a day that takes another stretch (SF-4)', () => {
+  it('the kept exit is not read as a new arrival — the screen offers the next stretch', async () => {
+    // In at 09:00 Baku, out at 11:55:00 on the phone, recorded 11:55:04 by the server; the day takes another (mayScanAgain).
+    world.today = {
+      status: 200,
+      data: { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-04T05:00:00Z', checkOutAtUtc: '2026-12-04T07:55:04Z', mayScanAgain: true },
+    }
+    world.queued = [{
+      clientScanId: 'lost-3', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: '2026-12-04T07:55:00.000Z', queuedAtMs: Date.parse('2026-12-04T07:55:20.000Z'), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    expect(screen.queryByText(/hələ çıxış etməmisiniz/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
+  })
+})
+
 describe('the server already had this very scan (AlreadyRecorded)', () => {
   // Its clientScanId is in the server's ledger: recorded on a send whose answer never came back. Such a scan was
   // recorded, and is said as recorded — green, the success chime — never as an error: it used to read
