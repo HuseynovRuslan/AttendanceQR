@@ -14,12 +14,15 @@ namespace AttendanceQR.Application.Tests.Postgres;
 /// answer the questions these tests ask: what a transaction rolls back, what an index refuses under two requests at
 /// once, what a lock makes wait. QRLOG_TEST_PG names the server (a connection string to its maintenance database);
 /// locally a throwaway PostgreSQL 16, in CI the job's postgres service.
+///
+/// CI sets QRLOG_REQUIRE_PG=1 (Faza 1 review, F6): there a missing QRLOG_TEST_PG is a broken job, not a reason to skip,
+/// so these tests run and fail instead of turning the job green with the scan's transaction tests quietly not run.
 /// </summary>
 public sealed class PgFactAttribute : FactAttribute
 {
     public PgFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(PgDatabase.Server))
+        if (string.IsNullOrWhiteSpace(PgDatabase.Server) && !PgDatabase.Required)
             Skip = "Needs a real PostgreSQL: set QRLOG_TEST_PG, e.g. Host=127.0.0.1;Port=55432;Username=postgres";
     }
 }
@@ -32,6 +35,9 @@ public sealed class PgFactAttribute : FactAttribute
 public sealed class PgDatabase : IAsyncDisposable
 {
     public static string? Server => Environment.GetEnvironmentVariable("QRLOG_TEST_PG");
+
+    /// <summary>QRLOG_REQUIRE_PG=1: a real PostgreSQL must be there (CI) — see <see cref="PgFactAttribute"/>.</summary>
+    public static bool Required => Environment.GetEnvironmentVariable("QRLOG_REQUIRE_PG") == "1";
 
     private static readonly SemaphoreSlim TemplateGate = new(1, 1);
     private static string? _template;
@@ -48,6 +54,8 @@ public sealed class PgDatabase : IAsyncDisposable
 
     public static async Task<PgDatabase> CreateAsync()
     {
+        if (string.IsNullOrWhiteSpace(Server))
+            throw new InvalidOperationException("QRLOG_REQUIRE_PG=1 but QRLOG_TEST_PG is not set: this job must give the tests a real PostgreSQL.");
         var template = await TemplateAsync();
         var name = "qrlog_it_" + Guid.NewGuid().ToString("N");
         await AdminAsync($"CREATE DATABASE \"{name}\" TEMPLATE \"{template}\"");
