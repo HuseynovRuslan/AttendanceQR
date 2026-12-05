@@ -52,6 +52,9 @@ export async function importWithRetry<T>(load: () => Promise<T>, delays: readonl
 /** Scans under way: while any is, the page is not reloaded. */
 let scansUnderWay = 0
 
+/** Fired on the window when the last scan under way ends: a reload that waited for it may go now. */
+export const RELOADS_RELEASED = 'qrlog:reloads-released'
+
 /**
  * A scan has begun — between its poster and its answer, its selfie and position live only in memory. Returns the
  * release; calling it more than once releases once.
@@ -63,10 +66,24 @@ export function holdReloads(): () => void {
     if (released) return
     released = true
     scansUnderWay--
+    if (scansUnderWay === 0 && typeof window !== 'undefined') window.dispatchEvent(new Event(RELOADS_RELEASED))
   }
 }
 
+/**
+ * Would a reload now cut a scan off? «Bağla» does not cancel a scan past its poster (owner's decision, 04.12.2026): it
+ * goes on in the background, from whatever screen is showing.
+ */
+export function reloadsHeld(): boolean {
+  return scansUnderWay > 0
+}
+
 let reloadPage: () => void = () => window.location.reload()
+
+/** Reload the page now. The callers decide whether they may (reloadsHeld, mayReloadOnce). */
+export function reloadPageNow(): void {
+  reloadPage()
+}
 
 /** Tests only: what a reload does. */
 export function setReloadForTests(reload: (() => void) | null): void {
@@ -79,6 +96,10 @@ export function setReloadForTests(reload: (() => void) | null): void {
  */
 export function reloadOnceForChunks(storage?: Storage): boolean {
   if (scansUnderWay > 0) return false
+  // Not with no connection: a reload then fetches no newer build, and where the service worker does not answer for the
+  // page — the Android app's WebView is not confirmed to let it — it lands on the browser's error page instead of the
+  // app's own way out («Səhifəni yenilə», or the scanner's help). Kept for when the line is back.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
   const build = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
   if (!mayReloadOnce(RELOAD_KEY, build, storage)) return false
   reloadPage()

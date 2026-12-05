@@ -15,7 +15,7 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { companyDate, companyMonthStart, dayRules, firstName, initials, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
+import { closesLastNight, companyDate, companyMonthStart, dayRules, firstName, initials, openAfterQueuedExit, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
@@ -204,19 +204,28 @@ export function HomePage() {
     shiftEnd: profile ? profile.shiftEnd : kept?.shiftEnd,
     isFlexible: profile ? profile.isFlexible : kept?.isFlexible,
     records: [...(recordsHeard ? records : kept?.records ?? []), ...(latest ? [latest] : [])],
+    // /me/today answered (now, or earlier today and remembered): its word on «now» stands over rows the phone kept.
+    answered: latest !== undefined,
+    kept: !recordsHeard,
   }
   const rules = dayRules(facts, queued ?? [])
   // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
   // else a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
-  const today: TodayState = withPendingScans(
-    offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest),
-    queued ?? [], todayStr(), rules)
+  const base: TodayState = offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest)
+  const read = withPendingScans(base, queued ?? [], todayStr(), rules)
+  // A stretch finished on the phone, where the server would take the next scan — «Elastik» any time, last night's after
+  // noon — is shown as a day open for it, with the exit still waiting said on the card. It was a finished card with no
+  // button, for the rest of the day (review, BLOCKER).
+  const openAfterExit = openAfterQueuedExit(read, rules.flexible === true)
+  const today: TodayState = openAfterExit && read.kind === 'done'
+    ? { kind: 'none', ...(read.night ? {} : { again: 'second' as const }), ...(base.kind === 'none' && base.unknown ? { unknown: base.unknown } : {}) }
+    : read
+  const lastOut = openAfterExit && read.kind === 'done' ? read.checkOut : undefined
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
-  const night = rules.nightAt(new Date())
-  // Last night finished by an exit still on the phone: the server has it open until the exit is sent, and «çıxış
-  // etməyi unutmusunuz» over «çıxış telefonda gözləyir» is the screen arguing with itself (SF-2).
-  const nightDoneOnPhone = today.kind === 'done' && today.pending === true
-    && companyDate(new Date(today.checkIn)) < todayStr()
+  // Last night finished by an exit still on the phone: the server has it open until the exit is sent — no night card
+  // asking for that exit again, and no «çıxış etməyi unutmusunuz» over «çıxış telefonda gözləyir» (SF-2).
+  const nightClosedOnPhone = closesLastNight(base, queued ?? [], todayStr(), rules)
+  const night = nightClosedOnPhone ? null : rules.nightNow()
   const recent = records.slice(0, 3)
   // A worker with an open/assigned field visit has no QR poster to scan — don't bounce them to /scan.
   const hasActionableField = fieldVisits.some((v) => v.status === 'Assigned' || v.status === 'CheckedIn')
@@ -358,7 +367,7 @@ export function HomePage() {
       {/* Not while the night shift is still running: the "open day" the banner would complain about
           IS the shift they are standing in, and telling them they forgot to check out of it — above a
           card asking them to check out of it — is the screen arguing with itself. */}
-      {!night && !nightDoneOnPhone && <MissedCheckoutBanner />}
+      {!night && !nightClosedOnPhone && <MissedCheckoutBanner />}
 
       {/* Only for a worker who actually has field work today — renders nothing for everyone else. */}
       <FieldVisitCards visits={fieldVisits} onChanged={reloadFieldVisits} canFieldCheckIn={profile?.canFieldCheckIn} />
@@ -367,7 +376,7 @@ export function HomePage() {
         <div className="h-44 animate-pulse rounded-3xl bg-slate-100" />
       ) : (
         // The hours the night was read by — the profile's, or with no signal what the phone kept of them.
-        <ScanHero today={today} night={night} shiftEnd={facts.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={facts.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
+        <ScanHero today={today} night={night} lastOut={lastOut} shiftEnd={facts.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={facts.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
       )}
 
       <div>
@@ -414,9 +423,11 @@ function isOverdue(checkInIso: string, shiftEnd?: string | null): boolean {
  *  bottom bar. Context-aware: green "Giriş et" before check-in, blue "Çıxış et" while at work (red and
  *  insistent once the shift is over — a forgotten check-out reads as zero hours), a calm summary once
  *  the day is done. The whole card is the tap target. */
-function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan }: {
+function ScanHero({ today, night, lastOut, shiftEnd, qrless, flexible, asOf, why, onScan }: {
   today: TodayState
   night: Night | null
+  /** The exit that finished the last stretch, still on the phone — said on a card that is open for the next one. */
+  lastOut?: string
   shiftEnd?: string | null
   /** No poster at this branch — the same tap, but the words must not say "scan". */
   qrless?: boolean
@@ -471,6 +482,13 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
       📴 {why === 'offline' ? 'İnternet yoxdur' : 'Server cavab vermir'} · {fmtTime(new Date(asOf).toISOString())} məlumatı
     </div>
   )
+  // The last exit is still on the phone: the card is open for the next scan, and honest that the admin's board does not
+  // have that exit yet.
+  const lastOutLine = lastOut && (
+    <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold">
+      📴 Çıxış {fmtTime(lastOut)} · göndərilməyi gözləyir
+    </div>
+  )
 
   // No signal and nothing remembered. The one card that must not pretend to know the day.
   if (today.kind === 'none' && today.unknown) {
@@ -484,6 +502,7 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
         <div className="mt-1 text-sm opacity-90">
           Bugünkü qeydiniz yüklənmədi. Skan etsəniz, telefonda saxlanılacaq və sonra göndəriləcək.
         </div>
+        {lastOutLine}
         <span className="mt-4 inline-flex items-center gap-2 rounded-xl bg-white/20 px-4 py-2.5 text-base font-bold">
           {cta('Skan üçün toxunun', 'Toxunun')}
         </span>
@@ -504,6 +523,7 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
               ? flexible ? 'Yenidən işə başlayırsınızsa, giriş edin' : 'Növbənin ikinci hissəsi üçün giriş edin'
               : 'Hələ giriş etməmisiniz'}
         </div>
+        {lastOutLine}
         {staleLine}
         <span className="mt-4 inline-flex items-center gap-2 rounded-xl bg-white/20 px-4 py-2.5 text-base font-bold">
           {cta('Skan üçün toxunun', 'Üz və GPS ilə giriş')}
@@ -546,7 +566,7 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
       {/* A check-out still on the phone is not a finished day on the server yet: no tick for it (P0-3). */}
       <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
         {/* Last night's shift closed by a tap still on the phone (withPendingScans) began on an earlier day. */}
-        {companyDate(new Date(today.checkIn)) < todayStr() ? '🌙 Gecə növbəsi' : 'Bu gün'} · {today.pending ? 'çıxış telefonda gözləyir' : 'tamamlandı ✓'}
+        {today.night || companyDate(new Date(today.checkIn)) < todayStr() ? '🌙 Gecə növbəsi' : 'Bu gün'} · {today.pending ? 'çıxış telefonda gözləyir' : 'tamamlandı ✓'}
       </div>
       <div className="mt-1 text-2xl font-extrabold">
         {fmtTime(today.checkIn)} – {fmtTime(today.checkOut)}

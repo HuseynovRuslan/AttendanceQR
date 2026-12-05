@@ -1,8 +1,8 @@
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useAppUpdate } from './lib/useAppUpdate'
 import { mayReloadOnce } from './lib/staleBundle'
-import { lazyRoute } from './lib/chunkLoad'
+import { lazyRoute, RELOADS_RELEASED, reloadPageNow, reloadsHeld } from './lib/chunkLoad'
 import { loadScannerModule } from './lib/scannerModule'
 import { startOfflineSync } from './lib/offlineSync'
 import { ProtectedRoute } from './components/ProtectedRoute'
@@ -105,20 +105,30 @@ const OperatorLoginPage = lazyRoute(() => import('./pages/operator/OperatorLogin
 /** Reloads the app once a newer build exists. Silent by design: employees will not tap an "update"
  *  banner, and an installed PWA is otherwise stuck on whatever bundle it launched with. Never fires
  *  mid-scan or mid-activation, where a reload would throw away work in progress. */
-function AutoUpdater() {
+export function AutoUpdater() {
   const newBuildId = useAppUpdate()
   const { pathname } = useLocation()
+  // A scan closed with «Bağla» goes on in the background, its selfie and position only in memory until it is answered
+  // or kept on the phone — and «Bağla» leads here, to /home. The reload waits for it, and is asked again when it ends
+  // (Faza 1.1 review, NIT 3).
+  const [scanEnded, setScanEnded] = useState(0)
+  useEffect(() => {
+    const ended = () => setScanEnded((n) => n + 1)
+    window.addEventListener(RELOADS_RELEASED, ended)
+    return () => window.removeEventListener(RELOADS_RELEASED, ended)
+  }, [])
 
   useEffect(() => {
     if (!newBuildId) return
     if (pathname === '/scan' || pathname === '/activate') return
+    if (reloadsHeld()) return
 
     // Belt and braces: if a reload somehow served the same stale bundle again (a cached index.html
     // would do it), we would spin forever. One attempt per published build, per tab — the same key
     // and rule the scan page uses (lib/staleBundle).
     if (!mayReloadOnce('attendanceqr.reloadedFor', newBuildId)) return
-    window.location.reload()
-  }, [newBuildId, pathname])
+    reloadPageNow()
+  }, [newBuildId, pathname, scanEnded])
 
   return null
 }

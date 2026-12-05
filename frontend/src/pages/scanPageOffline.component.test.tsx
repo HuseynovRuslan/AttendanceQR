@@ -292,8 +292,10 @@ describe('«Elastik qrafik»: the long-session question was answered, then the l
     expect(screen.getByText(title)).toBeTruthy()
   })
 
-  it('«new» after a session the phone knew as open is an arrival, not «Çıxış telefonda saxlanıldı» (SF-1)', async () => {
+  it('«new» for a session begun today is kept, but the card does not promise an arrival the server will refuse (review SHOULD-FIX B)', async () => {
     // At work since 03:00 today by the server's word; the long-session question is answered «new», and the line drops.
+    // On the same day the server opens nothing for «new» (ForgottenCheckOutToday): the tap is kept — its time reaches
+    // the Problems screen when it is sent — and the card says what will happen.
     world.today = { status: 200, data: { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-03T23:00:00Z', checkOutAtUtc: null } }
     world.answers = [{ status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: '2026-12-03T23:00:00Z', hours: 13, sameDay: true } }]
     render(<MemoryRouter><ScanPage /></MemoryRouter>)
@@ -304,8 +306,10 @@ describe('«Elastik qrafik»: the long-session question was answered, then the l
     await steps(1000)
 
     expect(world.enqueued[0]).toMatchObject({ longSession: 'new' })
-    expect(screen.getByText('Giriş telefonda saxlanıldı')).toBeTruthy()
+    expect(screen.queryByText('Giriş telefonda saxlanıldı')).toBeNull()
     expect(screen.queryByText('Çıxış telefonda saxlanıldı')).toBeNull()
+    const card = screen.getByText('Skan telefonda saxlanıldı').closest('div.rounded-3xl') as HTMLElement
+    expect(card.textContent).toContain('rəhbəriniz çıxış vaxtını və gəlişinizi')
   })
 
   it('a scan nobody was asked about is saved without an answer', async () => {

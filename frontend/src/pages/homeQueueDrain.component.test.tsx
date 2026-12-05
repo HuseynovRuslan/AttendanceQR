@@ -190,11 +190,14 @@ describe('«Elastik qrafik»: a guard\'s fourteen-hour night, its exit taken wit
     expect(screen.queryByText(/çıxış telefonda gözləyir/)).toBeNull()
   })
 
-  it('answered «close» before it was queued: finished on the phone', async () => {
+  it('answered «close» before it was queued: the night is finished on the phone — and the next session can begin', async () => {
+    // «Elastik»: a finished session never finishes the day (the server's mayScanAgain), so the card stays a button
+    // (review, BLOCKER) and says the exit is still waiting.
     world.queue = exitAt({ longSession: 'close' })
     renderHome()
 
-    await screen.findByText(/Gecə növbəsi · çıxış telefonda gözləyir/)
+    const card = await screen.findByRole('button', { name: /Giriş et/ })
+    expect(card.textContent).toMatch(/08:00.*göndərilməyi gözləyir/)
     expect(screen.queryByText('Çıxış üçün skan et')).toBeNull()
   })
 })

@@ -26,13 +26,19 @@ describe("yesterday's arrival kept on the phone is last night's open shift", () 
     const exit = '2026-12-05T02:00:00.000Z' // 06:00
     const queued = [tap(ARRIVAL), tap(exit)]
     expect(withPendingScans({ kind: 'none' }, queued, '2026-12-05', dayRules(nightShift(), queued)))
-      .toEqual({ kind: 'done', checkIn: ARRIVAL, checkOut: exit, pending: true })
+      .toEqual({ kind: 'done', checkIn: ARRIVAL, checkOut: exit, pending: true, night: true })
   })
 
   it("yesterday's morning exit belongs to the night before: the evening arrival is still the one open", () => {
     const morning = '2026-12-04T02:10:00.000Z' // 06:10 on the 4th
     expect(dayRules(nightShift(), [tap(morning), tap(ARRIVAL)]).nightAt(AT_0230))
       .toEqual({ kind: 'night', checkIn: ARRIVAL, pending: true })
+  })
+
+  it('«Elastik qrafik»: all of yesterday on the phone — in 09:00, out 17:00, in 22:00 — the 22:00 session is last night (review NIT 1)', () => {
+    const flexible = nightShift({ isFlexible: true, shiftStart: null, shiftEnd: null })
+    const queued = [tap('2026-12-04T05:00:00.000Z'), tap('2026-12-04T13:00:00.000Z'), tap(ARRIVAL)]
+    expect(dayRules(flexible, queued).nightAt(AT_0230)).toEqual({ kind: 'night', checkIn: ARRIVAL, pending: true, flexible: true })
   })
 
   it('«Elastik qrafik»: a session, within its sixteen hours', () => {

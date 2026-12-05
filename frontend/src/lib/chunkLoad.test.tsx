@@ -86,6 +86,15 @@ describe('the one reload', () => {
     expect(reloads).toBe(1)
   })
 
+  it('not with no connection — a reload then fetches nothing newer, and outside the service worker it is an error page', () => {
+    const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    expect(reloadOnceForChunks()).toBe(false)
+    expect(reloads).toBe(0)
+    offline.mockRestore()
+    // The line back, the one reload is still there to be had.
+    expect(reloadOnceForChunks()).toBe(true)
+  })
+
   it('not at all where the guard cannot be kept — a private window must not reload in a loop', () => {
     const broken = { getItem: () => { throw new Error('denied') }, setItem: () => {} } as unknown as Storage
     expect(reloadOnceForChunks(broken)).toBe(false)
