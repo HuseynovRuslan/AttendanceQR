@@ -44,8 +44,9 @@ new_sandbox() {
 
   # The health probe answers from $T/health, one outcome per call (the last one repeats; none = ok), as curl's
   # "%{http_code} %{time_appconnect}" — the handshake took 0.01 s, except where it never finished (refused, cut,
-  # tlsstall) — and like curl exits 22 on a status >= 400 when asked to (-f). A POST to the alert webhook lands in
-  # $T/alerts. A probe is logged with the --resolve pin it was given.
+  # tlsstall) — and like curl exits 22 on a status >= 400 when asked to (-f). A POST to the alert webhook — its URL
+  # given as config on stdin (-K -), as alert.sh does — lands in $T/alerts, and its arguments in $T/alert-args. A
+  # probe is logged with the --resolve pin it was given.
   cat >"$T/bin/curl" <<EOF
 #!/usr/bin/env bash
 T="$T"
@@ -53,6 +54,7 @@ url="" data="" prev="" failing="" pin=""
 for a in "\$@"; do
   [[ "\$prev" == -d ]] && data=\$a
   [[ "\$prev" == --resolve ]] && pin=\$a
+  [[ "\$prev" == -K && "\$a" == - ]] && url=\$(sed -n 's/^url = "\(.*\)"\$/\1/p')
   case "\$a" in
     http://* | https://*) url=\$a ;;
     --fail | -f* | -[!-]*f*) failing=1 ;;
@@ -61,6 +63,7 @@ for a in "\$@"; do
 done
 if [[ "\$url" == "$HOOK" ]]; then
   printf '%s\n' "\$data" >>"\$T/alerts"
+  printf '%s\n' "\$*" >>"\$T/alert-args"
   exit 0
 fi
 echo "probe \$pin" >>"\$T/events"
@@ -196,6 +199,8 @@ run_watchdog() {
 restarts() { grep -c '^docker restart' "$T/events"; }
 probes() { grep -c '^probe' "$T/events"; }
 alerted() { grep -qF -- "$1" "$T/alerts"; }
+# An all-clear: green, never under the alarm's red.
+cleared() { grep -qF -- "✅ QRLog [test] $1" "$T/alerts"; }
 alerts_with() { grep -cF -- "$1" "$T/alerts"; }
 logged() { grep -qF -- "$1" "$T/app/backups/watchdog.log"; }
 state_has() { [[ -e "$T/app/backups/watchdog-state/$1" ]]; }
@@ -210,6 +215,21 @@ expect_eq "$(probes)" "1" "a healthy API takes one probe"
 expect_eq "$(restarts)" "0" "a healthy API is not restarted"
 [[ -s "$T/alerts" ]] && t_no "a healthy run sends nothing" || t_ok
 did "probe api.qrlog.az:443:127.0.0.1" && t_ok || t_no "the probe asks this machine's Caddy (--resolve), not DNS"
+
+# ─── the alert channel ───────────────────────────────────────────────────────────────────────────────
+# The webhook URL is a secret too: it reaches curl as config on stdin, never among its arguments (ps, /proc). An
+# alarm is red; its all-clear is green, without the red.
+new_sandbox
+echo 91 >"$T/disk"
+run_watchdog
+echo 42 >"$T/disk"
+at 12:01
+run_watchdog
+[[ -s "$T/alert-args" ]] && t_ok || t_no "the alarm and the all-clear went through the webhook"
+grep -qF "$HOOK" "$T/alert-args" && t_no "the webhook URL never appears in curl's arguments" || t_ok
+alerted "🔴 QRLog [test] disk at 91%" && t_ok || t_no "an alarm is sent red"
+cleared "disk back below 85% (now 42%)" && t_ok || t_no "an all-clear is sent green"
+grep -q "🔴.*✅" "$T/alerts" && t_no "an all-clear never carries the alarm's red" || t_ok
 
 # ─── one failure, or three in ten seconds, is not a verdict ──────────────────────────────────────────
 new_sandbox
@@ -240,7 +260,7 @@ state_has api.restarted-at && t_ok || t_no "the restart is remembered for the co
 state_has api.streak.down && t_no "a recovered API ends the failing streaks" || t_ok
 at 12:05; health ok
 run_watchdog
-alerted "✅ API healthy" && t_ok || t_no "the next healthy run sends the all-clear"
+cleared "API healthy" && t_ok || t_no "the next healthy run sends the all-clear"
 
 new_sandbox
 at 08:15; health 502
@@ -493,7 +513,7 @@ run_watchdog
 alerted "attendanceqr-backend-1 is running again" && t_no "30 s between two crashes is not 'running again'" || t_ok
 at 12:10; started_ago 400
 run_watchdog
-alerted "✅ attendanceqr-backend-1 is running again" && t_ok || t_no "a container that stayed up is 'running again'"
+cleared "attendanceqr-backend-1 is running again" && t_ok || t_no "a container that stayed up is 'running again'"
 
 new_sandbox
 state status-attendanceqr-db-1 restarting
@@ -574,7 +594,7 @@ expect_eq "$(alerts_with "has held its lock")" "1" "a stuck run is reported once
 flock_is 0
 at 12:02
 run_watchdog
-alerted "✅ watchdog: runs complete again" && t_ok || t_no "a run that gets the lock again gives the all-clear"
+cleared "watchdog: runs complete again" && t_ok || t_no "a run that gets the lock again gives the all-clear"
 expect_eq "$(probes)" "1" "the first run with the lock checks the API again"
 read -r since <"$T/app/backups/watchdog-state/lock.since"
 expect_eq "$since" "$(clock)" "a run that takes the lock writes down when it started"
@@ -620,7 +640,7 @@ expect_eq "$(probes)" "1" "the API is still probed while docker hangs"
 rm -f "$T/flags/HANG_inspect"
 at 12:01
 run_watchdog
-alerted "✅ docker answers again" && t_ok || t_no "a docker that answers again gives the all-clear"
+cleared "docker answers again" && t_ok || t_no "a docker that answers again gives the all-clear"
 
 new_sandbox
 health 502
@@ -648,11 +668,11 @@ expect_eq "$(grep -c '^docker exec' "$T/events")" "1" "the database is asked at 
 at 12:05; state db-checks "12|5|0"
 run_watchdog
 expect_eq "$(grep -c '^docker exec' "$T/events")" "2" "after 5 minutes the database is asked again"
-alerted "✅ Üz tanıma" && t_no "41% errors is not yet healthy again" || t_ok
+cleared "Üz tanıma" && t_no "41% errors is not yet healthy again" || t_ok
 expect_eq "$(alerts_with "Üz tanıma işləmir")" "1" "a face-match outage is not re-sent every check"
 at 12:10; state db-checks "12|2|0"
 run_watchdog
-alerted "✅ Üz tanıma yenidən işləyir: son 1 saatda 12 yoxlama, 2 xəta" && t_ok \
+cleared "Üz tanıma yenidən işləyir: son 1 saatda 12 yoxlama, 2 xəta" && t_ok \
   || t_no "below a fifth of errors, face matching is healthy again"
 
 new_sandbox
@@ -666,10 +686,10 @@ run_watchdog
 alerted "10 yoxlamanın 5-i xəta verib" && t_ok || t_no "exactly half failing is an outage"
 at 12:05; state db-checks "10|2|0"
 run_watchdog
-alerted "✅ Üz tanıma" && t_no "exactly a fifth is not below a fifth" || t_ok
+cleared "Üz tanıma" && t_no "exactly a fifth is not below a fifth" || t_ok
 at 12:10; state db-checks "10|1|0"
 run_watchdog
-alerted "✅ Üz tanıma" && t_ok || t_no "a tenth failing is healthy again"
+cleared "Üz tanıma" && t_ok || t_no "a tenth failing is healthy again"
 
 # The Azerbaijani ending follows the number's last word.
 for pair in "6|3:3-ü" "6|6:6-sı" "10|10:10-u" "80|40:40-ı" "100|100:100-ü" "20|20:20-si"; do
@@ -721,7 +741,7 @@ expect_eq "$(alerts_with "have failed for")" "1" "a failing check is not re-sent
 rm -f "$T/flags/DB_DOWN"
 at 13:10
 run_watchdog
-alerted "database checks answer again" && t_ok || t_no "the first check that works clears the alarm"
+cleared "database checks answer again" && t_ok || t_no "the first check that works clears the alarm"
 
 # ─── summary rebuilds the backend gave up on ─────────────────────────────────────────────────────────
 new_sandbox
@@ -735,7 +755,7 @@ run_watchdog
 expect_eq "$(alerts_with "keçmiş günün xülasəsi")" "1" "given-up rebuilds are not re-sent every check"
 at 12:10; state db-checks "0|0|0"
 run_watchdog
-alerted "✅ Yenidən hesablana bilməyən keçmiş gün qalmayıb" && t_ok || t_no "no given-up rebuild left is an all-clear"
+cleared "Yenidən hesablana bilməyən keçmiş gün qalmayıb" && t_ok || t_no "no given-up rebuild left is an all-clear"
 
 # ─── once a day, yesterday's AWS bill ───────────────────────────────────────────────────────────────
 new_sandbox

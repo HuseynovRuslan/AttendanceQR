@@ -187,6 +187,10 @@ Test the wiring in one command, rather than by breaking something:
 With neither set it is a **no-op that says so in the log** — an unconfigured alert channel must
 never be able to make the watchdog itself fail.
 
+The bot token and the webhook URL are secrets, so they reach curl as config on stdin (`-K -`), never
+among its arguments, which every user of the server can read in `ps`. Alarms start with 🔴, all-clears
+with ✅, the daily report with ℹ️.
+
 **Repetition is throttled.** A fault alerts on first sighting, then at most every 6 hours while it
 persists (`ALERT_REPEAT_HOURS`), and sends a ✅ line when it clears. Alerting every run would be 288
 messages a day for one broken container, and a channel people mute is worse than no channel.

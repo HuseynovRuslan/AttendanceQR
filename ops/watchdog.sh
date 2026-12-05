@@ -77,7 +77,7 @@ resolved() {
   [ -f "$stamp" ] || return 0
   rm -f "$stamp" || true
   fail "$*"
-  send_alert "✅ $*" || true
+  send_ok "$*" || true
 }
 
 # What must reach someone EVERY time rather than once per REPEAT_HOURS: each automatic restart, helped or not. The
