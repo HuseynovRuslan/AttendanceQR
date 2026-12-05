@@ -27,7 +27,7 @@ import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShap
 import { companyDate, dayRules, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
-import { holdReloads, reloadOnceForChunks } from '../lib/chunkLoad'
+import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '../lib/chunkLoad'
 import { loadScannerModule } from '../lib/scannerModule'
 import { knownDayFacts, knownToday, rememberCheckOut, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { DOUBLE_TAP_MS, isEarlyCheckOut } from '../lib/earlyCheckOut'
@@ -497,9 +497,12 @@ export function ScanPage() {
   useEffect(() => {
     if (!newBuildId) return
     if (phase !== 'scanning' || result || busyRef.current) return
+    // Nor while a scan this screen let go of with «Bağla» is still being sent: it is no longer this screen's, but a
+    // reload would cut it off all the same (review, NIT 3).
+    if (reloadsHeld()) return
     // Same key AutoUpdater uses, so the two can never reload for the same build twice.
     if (!mayReloadOnce('attendanceqr.reloadedFor', newBuildId)) return
-    window.location.reload()
+    reloadPageNow()
   }, [newBuildId, phase, result])
   // The branch decides whether there is a poster to scan at all, so the pre-check must know the
   // profile BEFORE it opens the QR camera — and the profile arrives on its own request. A promise
