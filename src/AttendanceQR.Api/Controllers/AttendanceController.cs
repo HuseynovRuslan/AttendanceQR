@@ -183,8 +183,12 @@ public class AttendanceController : ControllerBase
     /// would close or ask about (open at most <see cref="FlexibleScanRules.MaxSessionHours"/> hours) — the
     /// FlexibleScanAsync query, voided records excluded as there;</item>
     /// <item>a fixed shift: before noon, yesterday's own shift crossing into this morning, and yesterday's row open —
-    /// the night branch of the fixed-shift path, byte for byte.</item>
+    /// the night branch of the fixed-shift path, judged at the person's own branch.</item>
     /// </list>
+    /// One case can differ, and cannot be helped from here: this call does not know which poster will be scanned. For a
+    /// person with no shift of their own (the branch's hours apply), a poster at ANOTHER branch is judged by that branch's
+    /// hours, as the scan always has; the screen then skips the selfie the server's new check-in would have taken. The
+    /// record the server writes is the same as before (Faza 1.1 review, F3).
     /// Null otherwise; then the screen shows an ordinary «no scan yet» day, as it always has. Read-only: it only says
     /// what the scan will do, it decides nothing. Runs only when today has no row, so a day's normal answer costs nothing more.
     /// </summary>
@@ -815,20 +819,25 @@ public class AttendanceController : ControllerBase
             // same id, so if the other one was this very scan, the retry is answered by the ledger.
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
+        catch (Exception ex) when (DbWaits.IsPoolExhausted(ex))
+        {
+            // No free database connection for the transaction (a crowded 08:00): nothing has been written yet (Faza 1.1).
+            _logger.LogWarning(ex, "Scan: no free database connection; answered ScanBusy");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
         try
         {
             var answer = await ScanAsync(request, employeeId, ip);
             await _scanWork.CommitAsync();
             return answer;
         }
-        catch (Exception ex) when (IsLockOrConnectionWait(ex))
+        catch (Exception ex) when (DbWaits.IsLockTimeout(ex))
         {
-            // Faza 1.1, review N2: only the person's advisory lock used to become «busy». Any other wait the scan gives up
-            // on — a row lock past the 8 s lock_timeout, or no free database connection in the pool at a crowded 08:00 — was
-            // a 500, which the phone does not keep. Nothing is committed (the transaction is rolled back below), the phone
-            // keeps the tap and sends it again with the same id, and a scan that did commit after all is answered by the
-            // ledger.
-            _logger.LogWarning(ex, "Scan: gave up waiting for a lock or a database connection; answered ScanBusy");
+            // Faza 1.1, review N2: only the person's advisory lock used to become «busy». A row lock the scan gave up on
+            // past the 8 s lock_timeout was a 500, which the phone does not keep. Nothing is committed (the transaction is
+            // rolled back below), the phone keeps the tap and sends it again with the same id. A command timeout or any
+            // other failure stays a 500: a 503 holds the phone's whole queue back, so it is kept for the waits that pass.
+            _logger.LogWarning(ex, "Scan: gave up waiting for a row lock; answered ScanBusy");
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
         finally
@@ -836,20 +845,6 @@ public class AttendanceController : ControllerBase
             await _scanWork.DisposeAsync();
             _scanWork = null;
         }
-    }
-
-    /// <summary>A lock_timeout (55P03) anywhere in the chain, or Npgsql giving up on getting a connection (an
-    /// NpgsqlException over a TimeoutException: the pool is exhausted, or the server took too long to accept one).</summary>
-    internal static bool IsLockOrConnectionWait(Exception ex)
-    {
-        for (var e = ex; e is not null; e = e.InnerException)
-        {
-            if (e is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.LockNotAvailable })
-                return true;
-            if (e is Npgsql.NpgsqlException { InnerException: TimeoutException })
-                return true;
-        }
-        return false;
     }
 
     private async Task<IActionResult> ScanAsync(ScanRequest request, Guid employeeId, string? ip)
@@ -1520,7 +1515,9 @@ public class AttendanceController : ControllerBase
         {
             saved = await SaveCheckInAsync(record, ip);
         }
-        catch (DbUpdateException) when (notice is not null && _db.Entry(record).State == EntityState.Added)
+        catch (DbUpdateException ex) when (notice is not null && _db.Entry(record).State == EntityState.Added
+                                           // A lock wait is not the event's fault; retrying would wait it out twice (Faza 1.1, review N5).
+                                           && !DbWaits.IsLockTimeout(ex))
         {
             // The save failed outright with the notification event in the same commit. The event gets no say in
             // whether the person is checked in: once more without it, below — and if the check-in cannot be saved on
@@ -1936,9 +1933,10 @@ public class AttendanceController : ControllerBase
                 return answered;
             throw;
         }
-        catch (DbUpdateException ex) when (notice is not null)
+        catch (DbUpdateException ex) when (notice is not null && !DbWaits.IsLockTimeout(ex))
         {
             // The check-out must never depend on its notification: without the event the save is what it always was.
+            // (A lock wait is not the event's fault, and a retry would wait it out twice: it goes up as «busy».)
             _logger.LogWarning(ex, "Check-out {RecordId}: saved without its notification event", record.Id);
             _db.Entry(notice).State = EntityState.Detached;
             notice = null;

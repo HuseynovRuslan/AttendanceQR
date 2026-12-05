@@ -657,7 +657,11 @@ public partial class AuthController : ControllerBase
         // check-in flag uses — this is a real auth factor). A near-miss counts against the per-account cap.
         if (outcome.Status != FaceMatchStatus.Ok || outcome.Score < ForgotPinFaceThreshold)
         {
-            _cache.Set(faceLockKey, fails + 1, FaceVerifyLockWindow);
+            // An Error is AWS failing, not this face missing (Faza 1.1 review, N3): it is not charged against the person's
+            // attempts. With the face-match circuit an outage answers Error at once, and charging it would lock people out
+            // of «PIN-i unutdum» for half an hour after AWS is back. Nothing is given away: an Error never resets a PIN.
+            if (outcome.Status != FaceMatchStatus.Error)
+                _cache.Set(faceLockKey, fails + 1, FaceVerifyLockWindow);
             return Miss();
         }
         _cache.Remove(faceLockKey); // a genuine match clears the failure counter

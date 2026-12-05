@@ -10,8 +10,9 @@ namespace AttendanceQR.Infrastructure.Services;
 /// <item><see cref="OpenAfter"/> service failures in a row (not «no face in this photo», which is an answer) open it;</item>
 /// <item>while open, callers get «unknown» at once — no network, no wait — and record Error / don't-warn exactly as for a
 /// failed call;</item>
-/// <item>after the pause one call goes through: success closes it, failure opens it again with the pause doubled, up to
-/// <see cref="LongestPause"/>.</item>
+/// <item>after the pause ONE call goes through (the probe): success closes it, failure opens it again with the pause
+/// doubled, up to <see cref="LongestPause"/>; a probe whose caller gave up early tells nothing, and the circuit waits one
+/// more pause rather than hand the probe to the next caller in line (Faza 1.1 review, F2).</item>
 /// </list>
 /// One per process (a singleton): every scope's face-match service shares what AWS has been doing.
 /// </summary>
@@ -34,16 +35,21 @@ public sealed class FaceMatchCircuit(TimeProvider? clock = null)
         get { lock (_gate) return _failuresInARow >= OpenAfter; }
     }
 
-    /// <summary>May this caller call AWS now? Closed: yes. Open: only the one probe after the pause.</summary>
-    public bool TryEnter()
+    /// <summary>
+    /// May this caller call AWS now? Closed: yes. Open: only the one probe after the pause — <paramref name="probe"/> says
+    /// whether this caller holds it, and must be handed back to <see cref="Failed"/> or <see cref="Abandoned"/>.
+    /// </summary>
+    public bool TryEnter(out bool probe)
     {
         lock (_gate)
         {
+            probe = false;
             if (_failuresInARow < OpenAfter)
                 return true;
             if (_probeOut || _clock.GetUtcNow().UtcDateTime < _closedUntilUtc)
                 return false;
             _probeOut = true;
+            probe = true;
             return true;
         }
     }
@@ -62,26 +68,35 @@ public sealed class FaceMatchCircuit(TimeProvider? clock = null)
     }
 
     /// <summary>AWS failed. Says whether this failure opened the circuit (or re-opened it after a probe), and for how long.</summary>
-    public (bool Opened, TimeSpan Pause, int InARow) Failed()
+    public (bool Opened, TimeSpan Pause, int InARow) Failed(bool probe)
     {
         lock (_gate)
         {
-            var wasProbe = _probeOut;
-            _probeOut = false;
+            if (probe)
+                _probeOut = false;
             _failuresInARow++;
             if (_failuresInARow < OpenAfter)
                 return (false, TimeSpan.Zero, _failuresInARow);
-            if (wasProbe)
+            if (probe)
                 _pause = TimeSpan.FromTicks(Math.Min(_pause.Ticks * 2, LongestPause.Ticks));
             _closedUntilUtc = _clock.GetUtcNow().UtcDateTime + _pause;
-            return (_failuresInARow == OpenAfter || wasProbe, _pause, _failuresInARow);
+            return (_failuresInARow == OpenAfter || probe, _pause, _failuresInARow);
         }
     }
 
-    /// <summary>A call that did not get an answer either way (the caller gave up first): a probe slot is handed back.</summary>
-    public void Abandoned()
+    /// <summary>
+    /// A call that got no verdict either way — its caller gave up before AWS had been given its own time-out. A probe so
+    /// abandoned is handed back AND the circuit waits one more pause: passed straight on, every next caller in a hurry (a
+    /// QR-less scan's 6 s budget) would take it, wait, and give up in turn.
+    /// </summary>
+    public void Abandoned(bool probe)
     {
+        if (!probe)
+            return;
         lock (_gate)
+        {
             _probeOut = false;
+            _closedUntilUtc = _clock.GetUtcNow().UtcDateTime + _pause;
+        }
     }
 }
