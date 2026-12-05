@@ -32,6 +32,8 @@ HEALTH_URL=https://api.qrlog.az/health
 LOG_ARCHIVE=/var/log/qrlog/containers
 LOG_KEEP_DAYS=30
 LOG_KEEP_MB=1024
+# Never at the cost of the disk the database and the build need: below this much free where the logs go, they are left.
+LOG_MIN_FREE_MB=2048
 cd "$APP_DIR"
 
 # Tell the watchdog to keep its hands off while this runs.
@@ -88,15 +90,25 @@ start_containers() { app_compose up -d --no-build backend frontend; }
 # the container, the time and $1 — the commit they ran. Never fails the deploy and never holds it long: a log that
 # cannot be read in two minutes is left behind, and said so — a lost log is bad, a deploy stuck behind one is worse.
 # Called as `archive_logs … || true`, which also keeps `set -e` out of it. fd 9 (the deploy lock) stays here.
+#
+# Each log may take its two minutes, and the watchdog stops standing aside 20 minutes after the marker was last
+# touched — so the marker is touched again before every log.
 archive_logs() {
-  local ran=$1 stamp c out kept=0
+  local ran=$1 stamp c out kept=0 free
   shift
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   if ! (umask 077 && mkdir -p "$LOG_ARCHIVE" && chmod 0700 "$LOG_ARCHIVE"); then
     echo "  (the outgoing logs were NOT archived: $LOG_ARCHIVE cannot be created)"
     return 0
   fi
+  prune_log_archive
+  free=$(df -Pk "$LOG_ARCHIVE" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt $((LOG_MIN_FREE_MB * 1024)) ]; then
+    echo "  (the outgoing logs were NOT archived: only $((free / 1024)) MB free where they go, under ${LOG_MIN_FREE_MB} MB)"
+    return 0
+  fi
   for c in "$@"; do
+    touch "$DEPLOY_LOCK" 2>/dev/null || true
     out="$LOG_ARCHIVE/$c-$stamp-$ran.log.gz"
     if (umask 077 && timeout -k 10 120 docker logs --timestamps "$c" 2>&1 | gzip >"$out.part") 9<&- &&
       mv -f "$out.part" "$out"; then
@@ -106,6 +118,7 @@ archive_logs() {
       echo "  (the log of $c could not be archived)"
     fi
   done
+  touch "$DEPLOY_LOCK" 2>/dev/null || true
   prune_log_archive
   echo "  logs archived: $kept of $# ($LOG_ARCHIVE)"
 }
@@ -120,14 +133,17 @@ prune_log_archive() {
   return 0
 }
 
-# Would `up backend frontend` recreate the database too? Only when the release changed its compose config: compose
-# brings the services it starts up to date along with what it was asked for. Deploys do not recreate it otherwise
-# (checked 05.12.2026). Not known counts as yes — a spare archive costs kilobytes, a lost one is the evidence gone.
+# Would `up backend frontend` recreate the database too? Compose brings the services it starts up to date along with
+# what it was asked for, and recreates one whose config changed (the release's config hash against the running
+# container's label) or whose image did (the image its tag names now against the one it runs: someone pulled a newer
+# postgres:16-alpine). Deploys do not recreate it otherwise (checked 05.12.2026). Not known counts as yes — a spare
+# archive costs kilobytes, a lost one is the evidence gone.
 db_recreated() {
-  local want have
+  local want have="" ref="" ran="" now=""
   want=$(app_compose config --hash db 2>/dev/null | awk '$1 == "db" { print $2 }') || want=""
-  have=$(timeout 30 docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' attendanceqr-db-1 2>/dev/null 9<&-) || have=""
-  [ -z "$want" ] || [ -z "$have" ] || [ "$want" != "$have" ]
+  read -r have ref ran <<<"$(timeout 30 docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Config.Image}} {{.Image}}' attendanceqr-db-1 2>/dev/null 9<&-)" || true
+  if [ -n "$ref" ]; then now=$(timeout 30 docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null 9<&-) || now=""; fi
+  [ -z "$want" ] || [ -z "$have" ] || [ "$want" != "$have" ] || [ -z "$now" ] || [ "$now" != "$ran" ]
 }
 
 # The logs of everything the next start_containers replaces, which ran $1.

@@ -43,6 +43,8 @@ ALERT_HOST=${ALERT_HOST:-$(hostname -s 2>/dev/null || echo qrlog)}
 send_alert() { send_line "🔴" "$*"; }
 # A report rather than a warning — the watchdog's once-a-day face-match count: the same channel, without the red.
 send_info() { send_line "ℹ️" "$*"; }
+# An all-clear: what was failing works again. Without the red — «🔴 … ✅ …» read as one more alarm at a glance.
+send_ok() { send_line "✅" "$*"; }
 
 send_line() {
   local text="$1 QRLog [$ALERT_HOST] $2"
@@ -66,11 +68,17 @@ send_line() {
     # {"text": …} is what Slack, Discord (with /slack), Mattermost and most webhook receivers accept.
     # jq is not installed on this box, so the string is escaped by hand — quotes and backslashes only,
     # which is all these messages can contain.
-    local escaped
+    local escaped url
     escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    curl -fsS --max-time 15 -o /dev/null -X POST "$ALERT_WEBHOOK_URL" \
-      -H 'Content-Type: application/json' \
-      -d "{\"text\":\"${escaped}\"}" \
+    # The webhook URL is a secret as well — a Slack or Discord webhook needs nothing else to post — so it reaches curl
+    # the way the Telegram token does: as config on stdin, never as an argument. Backslashes and quotes are escaped
+    # for curl's config syntax.
+    url=${ALERT_WEBHOOK_URL//\\/\\\\}
+    url=${url//\"/\\\"}
+    printf 'url = "%s"\n' "$url" \
+      | curl -fsS --max-time 15 -o /dev/null -K - -X POST \
+          -H 'Content-Type: application/json' \
+          -d "{\"text\":\"${escaped}\"}" \
       && return 0
     echo "$(date -Is) alert: webhook send FAILED"
     return 1

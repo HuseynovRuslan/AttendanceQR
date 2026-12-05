@@ -41,9 +41,10 @@ services:
       dockerfile: src/AttendanceQR.Api/Dockerfile
     restart: unless-stopped
     # SIGTERM, then this long to finish before Docker kills it — on every deploy and every watchdog restart
-    # (ops/watchdog.sh passes the same 30 s). Docker's default is 10 s, a third of what .NET's host gives its own
-    # shutdown: in-flight requests and the background workers' current item were cut off past it.
-    stop_grace_period: 30s
+    # (ops/watchdog.sh passes the same 35 s). .NET's host gives its own shutdown 30 s (HostOptions.ShutdownTimeout);
+    # 35 lets that run out before the SIGKILL rather than race it. Docker's default is 10 s: in-flight requests and
+    # the background workers' current item were cut off past it.
+    stop_grace_period: 35s
     logging: *app-logging
     environment:
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
