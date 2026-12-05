@@ -82,6 +82,7 @@ vi.mock('html5-qrcode', () => ({
 }))
 
 import { rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
+import { dismissLeftScan, leftScanFor } from '../lib/leftScan'
 import { ScanPage } from './ScanPage'
 
 const steps = async (ms: number) => {
@@ -413,5 +414,105 @@ describe('an exit still on the phone does not end the next arrival (review BLOCK
     await steps(1500)
 
     expect(screen.getByText('Çıxış telefonda saxlanılıb')).toBeTruthy()
+  })
+})
+
+describe('«Elastik», a session past twelve hours, and cards that promise what the server will do (review SHOULD-FIX B)', () => {
+  const FLEX = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+  const FLEX_IN = '2026-12-04T14:00:00.000Z' // 18:00 on the 4th
+  const carried = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: FLEX_IN, checkOutAtUtc: null, carriedOver: true }
+  const at = (iso: string) => {
+    vi.setSystemTime(new Date(iso))
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+  }
+  beforeEach(() => {
+    dismissLeftScan()
+    world.profile = FLEX
+    world.camera = 'working'
+  })
+
+  describe('a) the tap that cannot reach the server is asked the question on the phone', () => {
+    beforeEach(() => {
+      at('2026-12-05T04:00:00Z') // 08:00 — fourteen hours in
+      world.today = { status: 200, data: carried }
+      world.line = 'down' // the scan itself finds no line
+    })
+
+    it('«close»: kept with its answer — the replay is taken, and the card says the exit', async () => {
+      render(<MemoryRouter><ScanPage /></MemoryRouter>)
+      await steps(1500)
+      fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+      await steps(1000)
+      expect(screen.getByText(/Sessiyanız 14 saatdır açıqdır/)).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Bəli, işi indi bitirirəm' }))
+      await steps(1000)
+
+      expect(world.enqueued).toEqual([expect.objectContaining({ longSession: 'close' })])
+      expect(screen.getByText('Çıxış telefonda saxlanıldı')).toBeTruthy()
+      expect(world.cameraAsks).toBe(0)
+    })
+
+    it('«new»: an arrival — its selfie is taken, and it is kept with its answer', async () => {
+      render(<MemoryRouter><ScanPage /></MemoryRouter>)
+      await steps(1500)
+      fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+      await steps(1000)
+      fireEvent.click(screen.getByRole('button', { name: 'Xeyr, çıxışı unutmuşam — indi gəlmişəm' }))
+      await steps(5000)
+
+      expect(world.cameraAsks).toBeGreaterThan(0)
+      expect(world.enqueued).toEqual([expect.objectContaining({ longSession: 'new', photoBase64: expect.stringMatching(/^data:image\/jpeg/) })])
+      expect(screen.getByText('Giriş telefonda saxlanıldı')).toBeTruthy()
+    })
+
+    it('closed instead of answered: nothing is kept that the server would refuse — and the home screen is told', async () => {
+      const view = render(<MemoryRouter><ScanPage /></MemoryRouter>)
+      await steps(1500)
+      fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+      await steps(1000)
+      view.unmount()
+      await steps(1000)
+
+      expect(world.enqueued).toEqual([])
+      expect(leftScanFor(SUB)).toMatchObject({ card: { title: 'Skan qeydə alınmadı' } })
+    })
+  })
+
+  describe('b) a session begun TODAY: «new» opens nothing — the server refuses it (ForgottenCheckOutToday)', () => {
+    const TODAY_IN = '2026-12-05T02:00:00.000Z' // 06:00 on the 5th
+    const today = { recordId: 'r2', attendanceDate: '2026-12-05', checkInAtUtc: TODAY_IN, checkOutAtUtc: null }
+    const asked = { status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: TODAY_IN, hours: 13.5, sameDay: true } }
+    beforeEach(() => {
+      at('2026-12-05T15:30:00Z') // 19:30
+      world.today = { status: 200, data: today }
+    })
+
+    it('online: the question says what «new» leads to, and no arrival selfie is taken for a scan that opens nothing', async () => {
+      world.answers = [asked, { status: 409, data: { error: 'ForgottenCheckOutToday', checkInAtUtc: TODAY_IN } }]
+      render(<MemoryRouter><ScanPage /></MemoryRouter>)
+      await steps(1500)
+      fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+      await steps(1000)
+      expect(screen.getByText(/rəhbəriniz çıxış vaxtını və gəlişinizi/)).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Xeyr, çıxışı unutmuşam — indi gəlmişəm' }))
+      await steps(3000)
+
+      expect(world.cameraAsks).toBe(0)
+      expect(world.scans[1]).toMatchObject({ longSession: 'new' })
+      expect(world.scans[1]).not.toHaveProperty('photoBase64')
+      expect(screen.getByText('Bu günün girişi açıq qalıb')).toBeTruthy()
+    })
+
+    it('a session from an earlier day says nothing of the kind — there «new» is an arrival (the control)', async () => {
+      at('2026-12-05T04:00:00Z')
+      world.today = { status: 200, data: carried }
+      world.answers = [{ status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: FLEX_IN, hours: 14, sameDay: false } }]
+      render(<MemoryRouter><ScanPage /></MemoryRouter>)
+      await steps(1500)
+      fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+      await steps(1000)
+
+      expect(screen.queryByText(/rəhbəriniz çıxış vaxtını və gəlişinizi/)).toBeNull()
+    })
   })
 })
