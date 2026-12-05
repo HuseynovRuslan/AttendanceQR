@@ -104,6 +104,41 @@ describe('what the night card needs, kept for a phone with no signal (Faza 1.1, 
     expect(knownDayFacts(null)).toBeNull()
   })
 
+  it("a check-out closing last night's carried answer leaves today's remembered word as «nothing yet» (re-review, SF-A)", () => {
+    // 05:00: the server carried last night over and the phone kept that as today's answer. 06:30: the drain delivered
+    // the 06:00 exit. Read at 09:00 with no signal, the kept answer still said «last night, open».
+    vi.setSystemTime(new Date('2026-09-18T01:00:00Z')) // 05:00
+    const carried = row('2026-09-17', '2026-09-17T18:00:00Z')
+    rememberToday('emp-1', { ...carried, carriedOver: true } as AttendanceRecord)
+    vi.setSystemTime(new Date('2026-09-18T02:30:00Z')) // 06:30
+    rememberCheckOut('emp-1', { recordId: 'r-2026-09-17', checkInAtUtc: '2026-09-17T18:00:00Z', checkOutAtUtc: '2026-09-18T02:00:00Z' })
+
+    expect(knownToday('emp-1')).toEqual({ record: null, atMs: Date.parse('2026-09-18T02:30:00Z') })
+  })
+
+  it("today's own session closed: closed in the remembered answer — and on «Elastik» open for the next session", () => {
+    rememberShift('emp-1', { isFlexible: true })
+    rememberToday('emp-1', row('2026-09-18', '2026-09-18T02:00:00Z'))
+    rememberCheckOut('emp-1', { recordId: 'r-2026-09-18', checkOutAtUtc: '2026-09-18T03:30:00Z' })
+
+    expect(knownToday('emp-1')?.record).toMatchObject({ checkOutAtUtc: '2026-09-18T03:30:00Z', mayScanAgain: true })
+  })
+
+  it('an «AlreadyRecorded» answer gives only a time: it closes the remembered open stretch begun before it', () => {
+    rememberToday('emp-1', { ...row('2026-09-17', '2026-09-17T18:00:00Z'), carriedOver: true } as AttendanceRecord)
+    rememberCheckOut('emp-1', { checkOutAtUtc: '2026-09-18T02:00:00Z' })
+
+    expect(knownToday('emp-1')?.record).toBeNull()
+  })
+
+  it('a check-out of another stretch leaves the remembered answer as it was — the control', () => {
+    const open = row('2026-09-18', '2026-09-18T02:00:00Z')
+    rememberToday('emp-1', open)
+    rememberCheckOut('emp-1', { recordId: 'r-other', checkInAtUtc: '2026-09-17T09:00:00Z', checkOutAtUtc: '2026-09-17T18:00:00Z' })
+
+    expect(knownToday('emp-1')?.record).toEqual(open)
+  })
+
   it('a corrupted value is nothing known, not a broken screen', () => {
     store.set('attendanceqr.dayFacts.emp-1', '{not json')
     expect(knownDayFacts('emp-1')).toBeNull()

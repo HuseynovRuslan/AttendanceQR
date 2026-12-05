@@ -125,32 +125,62 @@ export function rememberRecords(
   writeFacts(employeeId, { ...kept, records })
 }
 
+/** A check-out the server confirmed, as its answer gives it: by record and arrival, or (AlreadyRecorded) by time alone. */
+type CheckOutHeard = { recordId?: string; checkInAtUtc?: string; checkOutAtUtc?: string }
+
 /**
- * A check-out the server has just confirmed: the kept row it closed is closed on the phone too. Without it the night
- * a scan has just ended would still read as open the next time there is no signal.
+ * The stretch, among open ones, that this check-out closed: by the record or its arrival, when the answer names them.
+ * An «AlreadyRecorded» answer gives only the time it was recorded at — then it is the latest one begun before it.
  */
-export function rememberCheckOut(
-  employeeId: string | null | undefined,
-  out: { recordId?: string; checkInAtUtc?: string; checkOutAtUtc?: string },
-): void {
-  if (!employeeId || !out.checkOutAtUtc) return
-  const kept = readFacts(employeeId)
-  if (!kept) return
+function closedBy(open: AttendanceRecord[], out: CheckOutHeard & { checkOutAtUtc: string }): AttendanceRecord | undefined {
+  if (out.recordId || out.checkInAtUtc)
+    return open.find((r) => (!!out.recordId && r.recordId === out.recordId) || (!!out.checkInAtUtc && r.checkInAtUtc === out.checkInAtUtc))
   const outAt = Date.parse(out.checkOutAtUtc)
-  const open = kept.records.filter((r) => !r.checkOutAtUtc && r.checkInAtUtc)
-  // By the record or its arrival, when the answer names them. An «AlreadyRecorded» answer gives only the time it was
-  // recorded at: then the stretch it closed is the latest one begun before it.
-  const target = out.recordId || out.checkInAtUtc
-    ? open.find((r) => (!!out.recordId && r.recordId === out.recordId) || (!!out.checkInAtUtc && r.checkInAtUtc === out.checkInAtUtc))
-    : open
-      .filter((r) => Date.parse(r.checkInAtUtc!) < outAt)
-      .sort((a, b) => Date.parse(b.checkInAtUtc!) - Date.parse(a.checkInAtUtc!))[0]
-  if (!target) return
-  writeFacts(employeeId, {
-    ...kept,
-    // Closed, it is no longer a stretch the server carries over (N2).
-    records: kept.records.map((r) => (r === target ? { ...r, checkOutAtUtc: out.checkOutAtUtc ?? null, carriedOver: false } : r)),
-  })
+  return open
+    .filter((r) => Date.parse(r.checkInAtUtc!) < outAt)
+    .sort((a, b) => Date.parse(b.checkInAtUtc!) - Date.parse(a.checkInAtUtc!))[0]
+}
+
+/**
+ * A check-out the server has just confirmed — to a live scan, or to the drain: what the phone remembers is closed too.
+ * Without it the night a scan has just ended would still read as open the next time there is no signal.
+ *
+ * Both memories: the rows (for last night), and today's remembered answer from /me/today. That answer used to stay as it
+ * was — «last night, open», carried over at 05:00 — and won over the closed row: an «Elastik» worker whose 06:00 exit the
+ * drain had sent read «🌙 Gecə növbəsi · Çıxış et» at 09:00 with no signal, the new session took no selfie, and the
+ * server opened it with no photo (re-review, SF-A). It becomes what the server would answer now: for last night's
+ * stretch, «nothing today yet»; for today's own, closed — on «Elastik» open for the next session, as the server says.
+ */
+export function rememberCheckOut(employeeId: string | null | undefined, out: CheckOutHeard): void {
+  if (!employeeId || !out.checkOutAtUtc) return
+  const heard = { ...out, checkOutAtUtc: out.checkOutAtUtc }
+  const kept = readFacts(employeeId)
+  const target = kept && closedBy(kept.records.filter((r) => !r.checkOutAtUtc && r.checkInAtUtc), heard)
+  if (kept && target) {
+    writeFacts(employeeId, {
+      ...kept,
+      // Closed, it is no longer a stretch the server carries over (N2).
+      records: kept.records.map((r) => (r === target ? { ...r, checkOutAtUtc: heard.checkOutAtUtc, carriedOver: false } : r)),
+    })
+  }
+  closeRememberedToday(employeeId, heard, kept?.isFlexible === true)
+}
+
+function closeRememberedToday(employeeId: string, out: CheckOutHeard & { checkOutAtUtc: string }, flexible: boolean): void {
+  try {
+    const raw = localStorage.getItem(KEY + employeeId)
+    if (!raw) return
+    const v = JSON.parse(raw) as { date?: string; record?: AttendanceRecord | null; atMs?: number }
+    const answer = v.record
+    if (v.date !== companyDate() || !answer?.checkInAtUtc || answer.checkOutAtUtc || !closedBy([answer], out)) return
+    const record = answer.carriedOver
+      ? null
+      : { ...answer, checkOutAtUtc: out.checkOutAtUtc, ...(flexible ? { mayScanAgain: true } : {}) }
+    // As of now: the server's word on this close is the newest the phone has.
+    localStorage.setItem(KEY + employeeId, JSON.stringify({ ...v, record, atMs: Date.now() }))
+  } catch {
+    // Private mode or a full quota — the next answer from the server puts it right.
+  }
 }
 
 /** What the phone kept of this person's days, or null when it kept nothing. */

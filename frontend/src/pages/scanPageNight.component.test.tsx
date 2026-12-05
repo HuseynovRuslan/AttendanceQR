@@ -83,6 +83,7 @@ vi.mock('html5-qrcode', () => ({
 
 import { rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { dismissLeftScan, leftScanFor } from '../lib/leftScan'
+import { syncOfflineScans } from '../lib/offlineSync'
 import { ScanPage } from './ScanPage'
 
 const steps = async (ms: number) => {
@@ -514,5 +515,72 @@ describe('«Elastik», a session past twelve hours, and cards that promise what 
 
       expect(screen.queryByText(/rəhbəriniz çıxış vaxtını və gəlişinizi/)).toBeNull()
     })
+  })
+})
+describe("the remembered /me/today answer, once its night is closed (re-review, SF-A)", () => {
+  // «Elastik», in at 22:00 on the 4th. At 05:00 the app is opened online: the server carries the night over, and the
+  // phone remembers that answer as today's word.
+  const FLEX = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+  const IN_22 = '2026-12-04T18:00:00.000Z'
+  const EXIT = '2026-12-05T02:00:00.000Z' // 06:00
+  const carried = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: IN_22, checkOutAtUtc: null, carriedOver: true }
+  const at = (iso: string) => {
+    vi.setSystemTime(new Date(iso))
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+  }
+  beforeEach(() => {
+    world.profile = FLEX
+    at('2026-12-05T01:00:00Z') // 05:00
+    rememberShift(SUB, FLEX)
+    rememberToday(SUB, carried as never)
+    rememberRecords(SUB, [carried as never], 'merge')
+  })
+
+  it('the 06:00 exit sent by the drain: at 09:00 with no signal a new session is an arrival, with its selfie', async () => {
+    // 06:30: the drain delivers the exit saved offline at 06:00.
+    at('2026-12-05T02:30:00Z')
+    world.queued = [{
+      clientScanId: 'x1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: EXIT, queuedAtMs: Date.parse(EXIT), employeeId: SUB,
+    }]
+    world.answers = [{ status: 200, data: { action: 'CheckOut', recordId: 'r1', checkInAtUtc: IN_22, checkOutAtUtc: EXIT } }]
+    await act(async () => { await syncOfflineScans() })
+    world.queued = []
+    expect(world.scans).toHaveLength(1)
+
+    // 09:00, no signal: a new session.
+    at('2026-12-05T05:00:00Z')
+    world.today = 'offline'
+    world.line = 'down'
+    world.camera = 'working'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.cameraAsks).toBeGreaterThan(0)
+    expect(screen.getByText('Giriş telefonda saxlanıldı')).toBeTruthy()
+  })
+
+  it("an online check-out here, and the /me/today call after it failing: the same at 09:00", async () => {
+    world.today = { status: 200, data: carried }
+    world.answers = [{ status: 200, data: { action: 'CheckOut', recordId: 'r1', checkInAtUtc: IN_22, checkOutAtUtc: '2026-12-05T01:00:00Z', flexible: true } }]
+    const first = render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    world.today = 'offline' // the reload of today that follows the scan finds no line
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(3000)
+    expect(screen.getByText('Çıxışınız qeydə alındı')).toBeTruthy()
+    first.unmount()
+
+    at('2026-12-05T05:00:00Z') // 09:00
+    world.line = 'down'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
   })
 })

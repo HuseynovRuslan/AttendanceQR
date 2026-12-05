@@ -60,7 +60,7 @@ vi.mock('../components/PushEnablePrompt', () => ({ PushEnablePrompt: () => null 
 vi.mock('../components/PhotoWarningGate', () => ({ PhotoWarningGate: () => null }))
 vi.mock('../components/PresenceCheckCard', () => ({ PresenceCheckCard: () => null }))
 
-import { rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
+import { rememberCheckOut, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { HomePage } from './HomePage'
 
 const exitQueued = () => [{
@@ -195,6 +195,27 @@ describe("a night the phone kept, and the server's «nothing today» (review SHO
     renderHome()
 
     expect(await screen.findByText(/Gecə növbəsi/)).toBeTruthy()
+  })
+})
+
+describe('the remembered /me/today answer, once its night is closed (re-review, SF-A)', () => {
+  it('«Elastik»: carried over at 05:00, closed by the drain at 06:30 — at 09:00 with no signal, no night card', async () => {
+    const FLEX = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    const IN_22 = '2026-12-04T18:00:00.000Z'
+    const carried = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: IN_22, checkOutAtUtc: null, carriedOver: true }
+    vi.setSystemTime(new Date('2026-12-05T01:00:00Z')) // 05:00: the server's answer, remembered
+    rememberShift('e1', FLEX)
+    rememberToday('e1', carried as never)
+    rememberRecords('e1', [carried as never], 'merge')
+    vi.setSystemTime(new Date('2026-12-05T02:30:00Z')) // 06:30: the drain delivers the 06:00 exit (lib/offlineSync)
+    rememberCheckOut('e1', { recordId: 'r1', checkInAtUtc: IN_22, checkOutAtUtc: '2026-12-05T02:00:00.000Z' })
+    vi.setSystemTime(new Date('2026-12-05T05:00:00Z')) // 09:00
+    world.online = false
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+    renderHome()
+
+    await screen.findByText('Hələ giriş etməmisiniz')
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
   })
 })
 
