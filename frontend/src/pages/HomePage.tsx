@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getMyAttendance, getMyProfile, getMySummary, getMyToday, todayAnswered, whyUnreachable, type AttendanceRecord, type MyProfile } from '../api/attendance'
 import { rememberQrless } from '../lib/qrless'
@@ -15,25 +15,21 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { companyDate, firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type TodayState } from '../lib/att'
+import { companyDate, companyMonthStart, dayRules, firstName, initials, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
-import { knownToday, rememberToday } from '../lib/todayCache'
+import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { IconQr } from '../components/icons'
 import { PhotoWarningGate } from '../components/PhotoWarningGate'
 import { PresenceCheckCard } from '../components/PresenceCheckCard'
-
-/** First day of the current month as "yyyy-MM-dd", for the month-to-date summary query. */
-function firstOfMonthStr(): string {
-  const n = new Date()
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-01`
-}
 
 export function HomePage() {
   const navigate = useNavigate()
   const { employeeId } = useAuth()
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [records, setRecords] = useState<AttendanceRecord[]>([])
+  // The history came from the server on this load — otherwise last night is read from what the phone kept.
+  const [recordsHeard, setRecordsHeard] = useState(false)
   const [month, setMonth] = useState<{ workDays: number; hours: number } | null>(null)
   const [fieldVisits, setFieldVisits] = useState<MyFieldVisit[]>([])
   const [loading, setLoading] = useState(true)
@@ -82,7 +78,9 @@ export function HomePage() {
   }
 
   async function loadAll() {
-    const from = firstOfMonthStr()
+    // The month-to-date summary: the company's month, as `to` is the company's day — the phone's own calendar started
+    // the month on the previous one's last day on a phone not set to Baku time.
+    const from = companyMonthStart()
     const to = todayStr()
     // Field visits ride along in the same load so the auto-scan gate below knows about them before it
     // fires — but a field-endpoint failure must never break the whole home, hence the .catch fallback.
@@ -93,23 +91,39 @@ export function HomePage() {
       getMyFieldVisits().catch(() => ({ status: 0, data: [] as MyFieldVisit[] })),
       getMyToday().catch(() => ({ status: 0, data: undefined })),
     ])
-    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
-    if (todayAnswered(t.status)) rememberToday(employeeId, t.data ?? null)
     setFieldVisits(f.status === 200 && Array.isArray(f.data) ? f.data : [])
     if (p.status === 200 && p.data && 'fullName' in p.data) {
       setProfile(p.data)
       // The scan screen needs the branch fact even with no signal — kept on the phone, per person.
       rememberQrless(employeeId, p.data.qrlessCheckIn === true)
+      // And the hours, for the night card with no signal (SF-2).
+      rememberShift(employeeId, p.data)
     }
-    if (a.status === 200 && Array.isArray(a.data)) {
-      setRecords([...a.data].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
-    }
+    heardHistory(a)
+    heardToday(t)
     // Personal month-to-date — /summary is role-scoped, so take the caller's OWN row (the only row for
     // a plain employee), same as StatsPage does.
     if (s.status === 200 && s.data && 'rows' in s.data) {
       const mine = s.data.rows.find((r) => r.employeeId === employeeId)
       if (mine) setMonth({ workDays: mine.workDays, hours: Math.round(mine.totalWorkedHours) })
     }
+  }
+
+  /** The history from the server: shown, and its last two days kept on the phone for a load with no signal (SF-2). */
+  function heardHistory(a: { status: number; data: unknown }) {
+    if (a.status !== 200 || !Array.isArray(a.data)) return
+    const rows = a.data as AttendanceRecord[]
+    setRecords([...rows].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
+    setRecordsHeard(true)
+    rememberRecords(employeeId, rows, 'all')
+  }
+
+  /** /me/today's answer — after the history, so the newer word is the one kept. */
+  function heardToday(t: { status: number; data?: AttendanceRecord | null }) {
+    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
+    if (!todayAnswered(t.status)) return
+    rememberToday(employeeId, t.data ?? null)
+    if (t.data) rememberRecords(employeeId, [t.data], 'merge')
   }
 
   // Re-fetch after a check-in/out on the field card — no page-wide loading flip. The day comes too:
@@ -122,11 +136,8 @@ export function HomePage() {
       getMyToday().catch(() => ({ status: 0, data: undefined })),
     ])
     if (r.status === 200 && Array.isArray(r.data)) setFieldVisits(r.data)
-    if (a.status === 200 && Array.isArray(a.data)) {
-      setRecords([...a.data].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
-    }
-    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
-    if (todayAnswered(t.status)) rememberToday(employeeId, t.data ?? null)
+    heardHistory(a)
+    heardToday(t)
   }
 
   // A scan whose screen was closed before its card came up (lib/leftScan) lands while this screen is showing. Once it
@@ -146,7 +157,8 @@ export function HomePage() {
    * what the server knows told people their offline check-in had not happened — and they scanned
    * again, which the server later reads as a check-out. See withPendingScans.
    */
-  const [queued, setQueued] = useState<QueuedScan[]>([])
+  // Null until the phone's queue has been read once: until then nobody knows whether a scan is waiting (SF-3).
+  const [queued, setQueued] = useState<QueuedScan[] | null>(null)
   useEffect(() => {
     let alive = true
     // What the screen was last built from, to tell when a scan has LEFT the queue.
@@ -154,7 +166,8 @@ export function HomePage() {
     let latestRead = 0
     const refresh = () => {
       const read = ++latestRead
-      void scansFor(employeeId).then(async (q) => {
+      // A queue that cannot be read is shown as empty, as it always was — not left unread for good.
+      void scansFor(employeeId).catch(() => [] as QueuedScan[]).then(async (q) => {
         if (!alive || read !== latestRead) return
         // A scan left the queue — the drain sent it, or the server settled it otherwise. The day is read again, and
         // only then is the queue shown without it (audit 03.12.2026, P1-2). The day used to stay as it was: the
@@ -183,16 +196,27 @@ export function HomePage() {
   // who has been at work since eight in the evening that they have not checked in — see nightShiftState.
   // «Elastik qrafik» has no shift to read that from; its session rule says it instead (see flexibleSessionState).
   // Asked as of a moment: now for the card, and the moment a queued tap was taken for that tap (withPendingScans).
-  const nightAt = (at: Date) => profile?.isFlexible
-    ? flexibleSessionState(records, at)
-    : nightShiftState(records, profile?.shiftStart, profile?.shiftEnd, at)
-  // Offline with nothing remembered: unknown, and the queue is not read into it either — a queued tap
-  // could be a check-in or a check-out, and this is exactly the moment not to guess.
-  const today: TodayState = offline && latest === undefined
-    ? { kind: 'none', unknown: offline }
-    : withPendingScans(todayState(records, latest), queued, todayStr(), nightAt)
+  // From the server's word when it answered; with no signal, from what the phone kept of it (SF-2) — that is exactly
+  // when exits are queued, and the scan screen reads the same facts the same way (dayRules).
+  const kept = useMemo(() => knownDayFacts(employeeId), [employeeId, loading])
+  const facts: DayFacts = {
+    shiftStart: profile ? profile.shiftStart : kept?.shiftStart,
+    shiftEnd: profile ? profile.shiftEnd : kept?.shiftEnd,
+    isFlexible: profile ? profile.isFlexible : kept?.isFlexible,
+    records: [...(recordsHeard ? records : kept?.records ?? []), ...(latest ? [latest] : [])],
+  }
+  const rules = dayRules(facts, queued ?? [])
+  // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
+  // else a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
+  const today: TodayState = withPendingScans(
+    offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest),
+    queued ?? [], todayStr(), rules)
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
-  const night = nightAt(new Date())
+  const night = rules.nightAt(new Date())
+  // Last night finished by an exit still on the phone: the server has it open until the exit is sent, and «çıxış
+  // etməyi unutmusunuz» over «çıxış telefonda gözləyir» is the screen arguing with itself (SF-2).
+  const nightDoneOnPhone = today.kind === 'done' && today.pending === true
+    && companyDate(new Date(today.checkIn)) < todayStr()
   const recent = records.slice(0, 3)
   // A worker with an open/assigned field visit has no QR poster to scan — don't bounce them to /scan.
   const hasActionableField = fieldVisits.some((v) => v.status === 'Assigned' || v.status === 'CheckedIn')
@@ -211,9 +235,15 @@ export function HomePage() {
     return () => window.removeEventListener(REJECTS_CHANGED, refresh)
   }, [employeeId])
 
+  // How many scans wait on the phone; -1 until the queue has been read.
+  const waiting = queued === null ? -1 : queued.length
   useEffect(() => {
     // Nor for a day already partly worked — back from the field, they came to read the card.
     if (loading || today.kind !== 'none' || again || hasActionableField) return
+    // Nor while a scan waits on the phone, or before the phone has looked (SF-3). Whatever the card can make of it, the
+    // server has not heard it yet: last night's arrival kept from 22:00 read as «Hələ giriş etməmisiniz» at 02:30, and
+    // the tap made at the scanner this opened closed the night at 02:30.
+    if (waiting !== 0) return
     // A dropped offline scan produces exactly this state — no check-in today — and jumping straight
     // to the scanner would bury the banner that explains why. Let them read it first.
     if (hasRejects) return
@@ -223,7 +253,7 @@ export function HomePage() {
     if (sessionStorage.getItem('attendanceqr.autoScan')) return
     sessionStorage.setItem('attendanceqr.autoScan', '1')
     navigate('/scan')
-  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate, employeeId])
+  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate, employeeId, waiting])
 
   // Today is the employee's birthday? Compare day + month (any year) in the device's local date.
   const isBirthday = (() => {
@@ -328,7 +358,7 @@ export function HomePage() {
       {/* Not while the night shift is still running: the "open day" the banner would complain about
           IS the shift they are standing in, and telling them they forgot to check out of it — above a
           card asking them to check out of it — is the screen arguing with itself. */}
-      {!night && <MissedCheckoutBanner />}
+      {!night && !nightDoneOnPhone && <MissedCheckoutBanner />}
 
       {/* Only for a worker who actually has field work today — renders nothing for everyone else. */}
       <FieldVisitCards visits={fieldVisits} onChanged={reloadFieldVisits} canFieldCheckIn={profile?.canFieldCheckIn} />
@@ -336,7 +366,8 @@ export function HomePage() {
       {loading && !slow ? (
         <div className="h-44 animate-pulse rounded-3xl bg-slate-100" />
       ) : (
-        <ScanHero today={today} night={night} shiftEnd={profile?.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={profile?.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
+        // The hours the night was read by — the profile's, or with no signal what the phone kept of them.
+        <ScanHero today={today} night={night} shiftEnd={facts.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={facts.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
       )}
 
       <div>
@@ -385,7 +416,7 @@ function isOverdue(checkInIso: string, shiftEnd?: string | null): boolean {
  *  the day is done. The whole card is the tap target. */
 function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan }: {
   today: TodayState
-  night: { kind: 'night'; checkIn: string } | null
+  night: Night | null
   shiftEnd?: string | null
   /** No poster at this branch — the same tap, but the words must not say "scan". */
   qrless?: boolean
@@ -421,6 +452,12 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
           Dünən {flexible ? '' : 'axşam '}{fmtTime(night.checkIn)}-də giriş etmisiniz
           {over ? ' · çıxışı unutmayın!' : shiftEnd ? ` · Növbə bitir ${shiftEnd}` : ''}
         </div>
+        {/* The arrival itself is still on the phone (SF-3): the admin's board does not have this night yet. */}
+        {night.pending && (
+          <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold">
+            📴 Göndərilməyi gözləyir
+          </div>
+        )}
         <span className="mt-4 inline-flex items-center gap-2 rounded-xl bg-white/20 px-4 py-2.5 text-base font-bold">
           {cta('Çıxış üçün skan et', 'Çıxış üçün toxunun')}
         </span>

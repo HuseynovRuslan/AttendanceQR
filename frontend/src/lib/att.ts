@@ -14,24 +14,47 @@ import { DOUBLE_TAP_MS, EARLY_CHECKOUT_CONFIRM_MS } from './earlyCheckOut'
  * because day-shift staff are asleep then — the people awake at that hour are exactly the night
  * workers this file now has to get right.
  */
+// The two company-time formatters, built once and kept: they run for every row and every queued tap now, and a
+// formatter costs far more to build than to use.
+let dateFormat: Intl.DateTimeFormat | null = null
+let hourFormat: Intl.DateTimeFormat | null = null
+
 export function companyDate(now: Date = new Date()): string {
   // en-CA formats as YYYY-MM-DD, which is the shape the API uses.
-  return new Intl.DateTimeFormat('en-CA', { timeZone: COMPANY_TZ }).format(now)
+  dateFormat ??= new Intl.DateTimeFormat('en-CA', { timeZone: COMPANY_TZ })
+  return dateFormat.format(now)
 }
 
 export function todayStr(): string {
   return companyDate()
 }
 
+/**
+ * The first day of the company's month, "yyyy-MM-01" — `offsetMonths` months before or after the one `now` is in. The
+ * phone's own calendar put «Bu ay» on the last day of the previous month from 00:00 to 04:00 on the 1st on every
+ * phone set to UTC, and on any other phone not on Baku time for longer.
+ */
+export function companyMonthStart(now: Date = new Date(), offsetMonths = 0): string {
+  const [year, month] = companyDate(now).split('-').map(Number)
+  return new Date(Date.UTC(year!, month! - 1 + offsetMonths, 1)).toISOString().slice(0, 10)
+}
+
 /** The hour 0–23 in company time. Same clock the server checks its noon pivot against. */
 function companyHour(now: Date): number {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: COMPANY_TZ, hour: 'numeric', hour12: false })
-    .formatToParts(now)
+  hourFormat ??= new Intl.DateTimeFormat('en-GB', { timeZone: COMPANY_TZ, hour: 'numeric', hour12: false })
+  const parts = hourFormat.formatToParts(now)
   // Some engines render midnight as "24"; the modulo makes both spellings mean the same hour.
   return Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24
 }
 
-function dayBefore(dateStr: string): string {
+/** The company day of an instant — null when the time cannot be read. */
+function dayOf(iso: string): string | null {
+  const at = Date.parse(iso)
+  return Number.isFinite(at) ? companyDate(new Date(at)) : null
+}
+
+/** The calendar day before a "yyyy-MM-dd" date — text in, text out, no timezone involved. */
+export function dayBefore(dateStr: string): string {
   const d = new Date(`${dateStr}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() - 1)
   return d.toISOString().slice(0, 10)
@@ -76,7 +99,8 @@ export function todayState(records: AttendanceRecord[], latest?: AttendanceRecor
   const day = todayStr()
   const fieldDay = records.some((r) => r.attendanceDate === day && r.isFieldDay)
   const blocks = records.filter((r) => r.attendanceDate === day && !r.isFieldDay && r.checkInAtUtc)
-  const rows = latest?.attendanceDate === day && latest.checkInAtUtc ? [latest, ...blocks] : blocks
+  // Last night's stretch carried over by /me/today is not today's: it is read as last night (dayRules).
+  const rows = latest?.attendanceDate === day && latest.checkInAtUtc && !latest.carriedOver ? [latest, ...blocks] : blocks
 
   const open = rows.find((r) => !r.checkOutAtUtc)
   if (open) return { kind: 'in', checkIn: open.checkInAtUtc! }
@@ -96,9 +120,26 @@ export function todayState(records: AttendanceRecord[], latest?: AttendanceRecor
 export interface PendingScan {
   /** The phone's clock when the scan was taken — the time the server will record it at. */
   clientTimestampUtc: string
+  /** When it was put in the queue: after the live send that got no answer, so no earlier than that send ended. */
+  queuedAtMs?: number
   /** The employee answered «bəli, çıxıram» before it was queued (see lib/earlyCheckOut). */
   confirmEarlyCheckOut?: boolean
+  /** «Elastik qrafik»: the answer to «finishing the session you started at …?», given before it was queued. */
+  longSession?: 'close' | 'new'
 }
+
+/** Last night's stretch, still open as of some moment. */
+export interface Night {
+  kind: 'night'
+  checkIn: string
+  /** «Elastik qrafik»: a session, which a scan past twelve hours closes only with the person's answer. */
+  flexible?: boolean
+  /** Its arrival is a scan still on this phone — the server has not heard of the night yet (SF-3). */
+  pending?: boolean
+}
+
+/** Last night's stretch as it stands at a given moment — null when there is none a scan then would close. */
+export type NightAt = (at: Date) => Night | null
 
 /**
  * Will the server take this queued tap as the way OUT of a stretch that began at `checkIn`? Its own two
@@ -108,6 +149,97 @@ export interface PendingScan {
 function leaves(checkIn: string, tap: PendingScan): boolean {
   const gap = Date.parse(tap.clientTimestampUtc) - Date.parse(checkIn)
   return gap >= DOUBLE_TAP_MS && (gap >= EARLY_CHECKOUT_CONFIRM_MS || tap.confirmEarlyCheckOut === true)
+}
+
+const HOUR_MS = 3_600_000
+
+/**
+ * What the server will do with a queued tap against the stretch open since `checkIn`:
+ *  - 'out' — the tap closes it;
+ *  - 'new' — «Elastik qrafik» only: the stretch is left open as a forgotten check-out, and the tap opens a new session;
+ *  - null — nothing: a double tap, an early tap with no «bəli», a long session nobody answered about.
+ *
+ * A fixed shift is closed by any later tap the two rules of `leaves` allow. A flexible session past twelve hours is
+ * not: the server asks «close or new?» (FlexibleScanRules), an offline replay cannot be asked, and it is refused
+ * (ConfirmLongSession) unless the answer was given before the tap was queued. A guard in at 18:00 who taps out with
+ * no signal at 08:00 used to read «🌙 Gecə növbəsi · çıxış telefonda gözləyir» while the replay was being refused and
+ * the night stayed open; and with «new» the card called the night finished where the server opens a new session.
+ *
+ * `earlierDay`: the session was opened on an earlier company day than the tap's. Only then can «new» open another
+ * session — on the same day the server refuses it (ForgottenCheckOutToday), and past sixteen hours it opens one
+ * without asking.
+ */
+function tapEffect(checkIn: string, tap: PendingScan, session: { flexible: boolean; earlierDay: boolean }): 'out' | 'new' | null {
+  const gap = Date.parse(tap.clientTimestampUtc) - Date.parse(checkIn)
+  if (session.flexible && gap > FLEXIBLE_CONFIRM_AFTER_HOURS * HOUR_MS) {
+    if (session.earlierDay && gap > FLEXIBLE_MAX_SESSION_HOURS * HOUR_MS) return 'new'
+    if (tap.longSession === 'close') return 'out'
+    if (tap.longSession === 'new') return session.earlierDay ? 'new' : null
+    return null
+  }
+  return leaves(checkIn, tap) ? 'out' : null
+}
+
+/**
+ * The day once a stretch is open since `checkIn`: the first tap the server will take as its way out closes it. A tap
+ * that opens a new session (tapEffect 'new') leaves the old one open and becomes the stretch the later taps are read
+ * against.
+ */
+function fromOpen(
+  open: { kind: 'in'; checkIn: string; pending?: boolean },
+  taps: PendingScan[],
+  session: { flexible: boolean; earlierDay: boolean },
+): TodayState {
+  let day = open
+  let current = session
+  for (const tap of taps) {
+    // A tap before the arrival is the arrival itself, still queued behind a reply that came some other way.
+    if (tap.clientTimestampUtc <= day.checkIn) continue
+    const effect = tapEffect(day.checkIn, tap, current)
+    if (effect === 'out') return { kind: 'done', checkIn: day.checkIn, checkOut: tap.clientTimestampUtc, pending: true }
+    if (effect === 'new') {
+      day = { kind: 'in', checkIn: tap.clientTimestampUtc, pending: true }
+      current = { flexible: current.flexible, earlierDay: false }
+    }
+  }
+  return day
+}
+
+/** How queued taps are read — the facts beyond today's own state that decide what the server will make of them. */
+export interface PendingRules {
+  /** Last night's stretch as of a moment (nightShiftState / flexibleSessionState asked about that moment). Without
+   *  it a queued tap is only ever read against today. */
+  nightAt?: NightAt
+  /** «Elastik qrafik»: a session past twelve hours is closed only with the person's answer (tapEffect). */
+  flexible?: boolean
+  /** Every check-in and check-out the server holds that the phone knows of — see heardAlready. */
+  recorded?: readonly string[]
+}
+
+/**
+ * How long after a tap the server may have recorded it when the answer never came back: the live send's 20 s deadline,
+ * and a margin (SF-4).
+ */
+export const LOST_ANSWER_MS = 25_000
+/** A phone's clock may run a little ahead of the server's. */
+const CLOCK_SKEW_MS = 5_000
+
+/**
+ * Is this queued tap one the server already holds? The live send reached it and was recorded, the answer was lost on
+ * the way back, and the phone kept the tap under the same id (Faza 1.1, SF-4). The replay will be answered
+ * «AlreadyRecorded»; until then it is no new step. Read as one, a check-out at 17:00 on a day that takes another stretch
+ * («Elastik qrafik», a split shift — /me/today's mayScanAgain) became a NEW arrival: «İşdəsiniz · Giriş 17:00 · 📴 ·
+ * Çıxış et».
+ *
+ * The server stamps a live scan with its own clock when the request arrives: after the tap, by the time the queue took
+ * to go first and the send itself — 20 s at most — and, where a question was asked first, by the time it took to answer;
+ * never after the tap was put in the queue.
+ */
+function heardAlready(tap: PendingScan, recorded: readonly number[]): boolean {
+  if (recorded.length === 0) return false
+  const at = Date.parse(tap.clientTimestampUtc)
+  const until = Math.max(at + LOST_ANSWER_MS, (tap.queuedAtMs ?? -Infinity) + CLOCK_SKEW_MS)
+  return recorded.some((t) => t >= at - CLOCK_SKEW_MS && t <= until)
 }
 
 /**
@@ -137,10 +269,9 @@ export function withPendingScans(
   state: TodayState,
   pending: PendingScan[],
   today: string = todayStr(),
-  /** Last night's stretch still open AS OF a given moment (nightShiftState / flexibleSessionState asked about that
-   *  moment), or null. Home passes it; without it a queued tap is only ever read against today. */
-  nightAt?: (at: Date) => { kind: 'night'; checkIn: string } | null,
+  rules: PendingRules = {},
 ): TodayState {
+  const recorded = (rules.recorded ?? []).map((iso) => Date.parse(iso)).filter(Number.isFinite)
   const taps = pending
     // The tap's day as the COMPANY counts it — the day the server files an arrival under. Its UTC date is still the day
     // before for every tap between 00:00 and 04:00 in Baku, so a night worker's offline arrival dropped out of this
@@ -150,6 +281,8 @@ export function withPendingScans(
       const at = Date.parse(p.clientTimestampUtc)
       return Number.isFinite(at) && companyDate(new Date(at)) === today
     })
+    // A tap the server already holds, its answer lost on the way back, is no new step (SF-4).
+    .filter((p) => !heardAlready(p, recorded))
     .sort((a, b) => (a.clientTimestampUtc < b.clientTimestampUtc ? -1 : 1))
   if (taps.length === 0) return state
 
@@ -158,15 +291,29 @@ export function withPendingScans(
   // scan at the moment it was taken — so that moment is the one asked about here. Read against today alone, a 02:00
   // exit became «İşdəsiniz · Giriş 02:00» with «Çıxış et» under it, and the second tap that invited is one the server
   // books as a new arrival (Faza 1, audit P1-C: night shifts 00:00–04:00).
-  if (state.kind === 'none' && nightAt) {
-    const night = nightAt(new Date(taps[0]!.clientTimestampUtc))
+  if (state.kind === 'none' && rules.nightAt) {
+    const night = rules.nightAt(new Date(taps[0]!.clientTimestampUtc))
     if (night) {
-      // Only a tap the server will take as leaving it — not a double tap, an early one only with its «bəli». One step,
-      // as below: a later tap is not guessed into a new arrival.
-      const out = taps.find((t) => t.clientTimestampUtc > night.checkIn && leaves(night.checkIn, t))
-      return out ? { kind: 'done', checkIn: night.checkIn, checkOut: out.clientTimestampUtc, pending: true } : state
+      // Only a tap the server will take as leaving it — not a double tap, an early one only with its «bəli», a long
+      // flexible session only with its answer. A tap that opens a new session instead (an answer «new») leaves the
+      // night open and begins today.
+      const session = { flexible: night.flexible === true, earlierDay: true }
+      for (let i = 0; i < taps.length; i++) {
+        const tap = taps[i]!
+        if (tap.clientTimestampUtc <= night.checkIn) continue
+        const effect = tapEffect(night.checkIn, tap, session)
+        if (effect === 'out') return { kind: 'done', checkIn: night.checkIn, checkOut: tap.clientTimestampUtc, pending: true }
+        if (effect === 'new')
+          return fromOpen({ kind: 'in', checkIn: tap.clientTimestampUtc, pending: true }, taps.slice(i + 1), { flexible: true, earlierDay: false })
+      }
+      // Nothing the server will take: the night stays as it is, and so does its card.
+      return state
     }
   }
+
+  // Nothing known about today — no signal, and nothing remembered. Only last night could be read, above: anything else
+  // a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
+  if (state.kind === 'none' && state.unknown) return state
 
   // The first queued tap of a day with nothing on it is the check-in.
   let day: TodayState = state
@@ -181,9 +328,10 @@ export function withPendingScans(
     // stop at one step: a check-in AND a check-out both queued still read «İşdəsiniz · Çıxış et», and
     // the person who had just checked out was invited to do it again. A tap before the check-in is the
     // check-in itself, still queued behind a reply that arrived some other way — nothing to add.
-    const inAt = day.checkIn
-    const out = rest.find((t) => t.clientTimestampUtc > inAt && leaves(inAt, t))
-    return out ? { kind: 'done', checkIn: inAt, checkOut: out.clientTimestampUtc, pending: true } : day
+    return fromOpen(day, rest, {
+      flexible: rules.flexible === true,
+      earlierDay: (dayOf(day.checkIn) ?? today) < today,
+    })
   }
 
   return day
@@ -214,7 +362,7 @@ export function withPendingScans(
  *             the answer — every comparison is made in company time.
  */
 export function nightShiftState(
-  records: AttendanceRecord[],
+  records: readonly AttendanceRecord[],
   shiftStart: string | null | undefined,
   shiftEnd: string | null | undefined,
   now: Date = new Date(),
@@ -240,13 +388,19 @@ export function nightShiftState(
 export const FLEXIBLE_MAX_SESSION_HOURS = 16
 
 /**
+ * Up to this a scan closes an open flexible session without asking; past it the server asks «close or new?» — the
+ * server's FlexibleScanRules.ConfirmAfterHours.
+ */
+export const FLEXIBLE_CONFIRM_AFTER_HOURS = 12
+
+/**
  * «Elastik qrafik»: last night's session still running this morning. The same job nightShiftState does for a night
  * shift, for somebody who has no shift at all: in at 22:00, at 02:00 there is no row for today, and without this the
  * card would say «Giriş et · Hələ giriş etməmisiniz» to a person at work. The server's rule, not an approximation:
  * today has no row, yesterday's is open, and it was opened at most 16 hours ago.
  */
 export function flexibleSessionState(
-  records: AttendanceRecord[],
+  records: readonly AttendanceRecord[],
   now: Date = new Date(),
 ): { kind: 'night'; checkIn: string } | null {
   const today = companyDate(now)
@@ -256,4 +410,90 @@ export function flexibleSessionState(
   const openFor = now.getTime() - new Date(last.checkInAtUtc).getTime()
   if (openFor < 0 || openFor > FLEXIBLE_MAX_SESSION_HOURS * 3600_000) return null
   return { kind: 'night', checkIn: last.checkInAtUtc }
+}
+
+/** What the phone knows of a person's days — from the server just now, or kept on the phone (lib/todayCache). */
+export interface DayFacts {
+  shiftStart?: string | null
+  shiftEnd?: string | null
+  /** «Elastik qrafik». */
+  isFlexible?: boolean
+  /** Rows the server sent: the history, and /me/today's answer. Last night's open one is what matters here. */
+  records: readonly AttendanceRecord[]
+}
+
+/**
+ * How last night and the queued taps are read, from what the phone knows of the person's days.
+ *
+ * One builder, for the home card and the scan screen alike, so the two can never tell one person two things (Faza 1.1,
+ * SF-2). Each used to build its own: Home from the profile and the history it had just loaded — nothing at all when
+ * there was no signal, which is exactly when exits are queued — and the scan screen none. A 02:00 exit kept on the
+ * phone then read «İşdəsiniz · Giriş 02:00 · Çıxış et» on Home, and «Giriş: 02:00 (📴 telefonda) — hələ çıxış
+ * etməmisiniz» on the scan screen; on «Elastik» the second tap that invited opens a new session on the server.
+ */
+export function dayRules(facts: DayFacts | null, queued: readonly PendingScan[] = []): PendingRules & { nightAt: NightAt } {
+  const flexible = facts?.isFlexible === true
+  // The server's own word that last night is still open (/me/today, carriedOver — N2). It knows the night's real shift,
+  // a cover included, where the profile's hours are only the person's own.
+  const carried = facts?.records.find((r) => r.carriedOver === true && r.checkInAtUtc && !r.checkOutAtUtc)
+  const nightAt: NightAt = (at) => {
+    if (!facts) return null
+    if (carried?.checkInAtUtc && carriedHolds(carried, facts.records, flexible, at))
+      return flexible ? { kind: 'night', checkIn: carried.checkInAtUtc, flexible: true } : { kind: 'night', checkIn: carried.checkInAtUtc }
+    const onServer = flexible ? flexibleSessionState(facts.records, at) : nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
+    if (onServer) return flexible ? { ...onServer, flexible: true } : onServer
+    return queuedNight(facts, queued, flexible, at)
+  }
+  // What the server holds, for telling a queued tap it already has (SF-4). A field day's times are a field visit's.
+  const recorded = (facts?.records ?? [])
+    .filter((r) => !r.isFieldDay)
+    .flatMap((r) => [r.checkInAtUtc, r.checkOutAtUtc])
+    .filter((iso): iso is string => !!iso)
+  return { nightAt, flexible, recorded }
+}
+
+/**
+ * Last night's ARRIVAL, still on this phone (Faza 1.1, SF-3). Shift 22:00–06:00: the 22:00 arrival was taken with no
+ * signal, and the app is opened with one at 02:30. Home's requests answer before the drain has sent the arrival, so the
+ * server knows no night, and the tap was dropped as yesterday's: «Bu gün · Giriş et · Hələ giriş etməmisiniz», and the
+ * scanner opened by itself. The tap made there is sent after the arrival — and closes the night at 02:30.
+ *
+ * For an overnight shift before noon, or a flexible session within its sixteen hours: yesterday's queued taps that are
+ * later than everything the server holds are read as that day — and if they leave a stretch open, that is last night.
+ * A fixed shift's afternoon only: a morning tap of yesterday belongs to the night before it.
+ */
+function queuedNight(facts: DayFacts, queued: readonly PendingScan[], flexible: boolean, at: Date): Night | null {
+  const overnight = !!facts.shiftStart && !!facts.shiftEnd && facts.shiftEnd < facts.shiftStart
+  if (queued.length === 0 || (!flexible && (!overnight || companyHour(at) >= 12))) return null
+  const today = companyDate(at)
+  const yesterday = dayBefore(today)
+  // The server's own rows decide where it has any: today's, or an open stretch of yesterday's.
+  if (facts.records.some((r) => r.checkInAtUtc && (r.attendanceDate === today || (r.attendanceDate === yesterday && !r.checkOutAtUtc))))
+    return null
+  const heard = facts.records.reduce((latest, r) => Math.max(
+    latest, Date.parse(r.checkInAtUtc ?? '') || -Infinity, Date.parse(r.checkOutAtUtc ?? '') || -Infinity), -Infinity)
+  const taps = queued.filter((p) => {
+    const t = Date.parse(p.clientTimestampUtc)
+    return Number.isFinite(t) && t > heard && t <= at.getTime() && companyDate(new Date(t)) === yesterday
+      && (flexible || companyHour(new Date(t)) >= 12)
+  })
+  if (taps.length === 0) return null
+  const evening = withPendingScans({ kind: 'none' }, taps, yesterday, { flexible })
+  if (evening.kind !== 'in') return null
+  if (flexible && at.getTime() - Date.parse(evening.checkIn) > FLEXIBLE_MAX_SESSION_HOURS * HOUR_MS) return null
+  return { kind: 'night', checkIn: evening.checkIn, pending: true, ...(flexible ? { flexible: true } : {}) }
+}
+
+/**
+ * Does a stretch the server carried over still close with a scan at `at`? The server's rule for carrying it, asked
+ * again — because the phone may be reading an answer it kept hours ago: it is the previous company day's, today has no
+ * row of its own, and the scan would close it — before noon for a fixed shift, within sixteen hours for a flexible one.
+ */
+function carriedHolds(row: AttendanceRecord, records: readonly AttendanceRecord[], flexible: boolean, at: Date): boolean {
+  const today = companyDate(at)
+  if (row.attendanceDate !== dayBefore(today)) return false
+  if (records.some((r) => r.attendanceDate === today && r.checkInAtUtc && !r.carriedOver)) return false
+  const openFor = at.getTime() - Date.parse(row.checkInAtUtc!)
+  if (!(openFor >= 0)) return false
+  return flexible ? openFor <= FLEXIBLE_MAX_SESSION_HOURS * HOUR_MS : companyHour(at) < 12
 }

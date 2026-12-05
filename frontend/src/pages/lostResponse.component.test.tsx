@@ -21,6 +21,10 @@ const world = vi.hoisted(() => ({
   sent: [] as Record<string, unknown>[],
   rejects: 0,
   failures: 0,
+  /** What the server says the earlier send was recorded as, and when. */
+  recorded: { action: 'CheckIn', at: '2026-12-04T04:55:00.000Z' },
+  profile: null as unknown,
+  records: [] as unknown[],
 }))
 
 const SUB = 'e1'
@@ -36,7 +40,7 @@ vi.mock('../api/client', async (original) => ({
     world.sent.push(options?.body ?? {})
     return {
       status: 200,
-      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckIn', recordedAtUtc: ARRIVAL },
+      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: world.recorded.action, recordedAtUtc: world.recorded.at },
     }
   }),
 }))
@@ -44,9 +48,9 @@ vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
   getMyProfile: async () => ({
     status: 200,
-    data: { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: false, shiftStart: '09:00', shiftEnd: '18:00' },
+    data: world.profile ?? { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: false, shiftStart: '09:00', shiftEnd: '18:00' },
   }),
-  getMyAttendance: async () => ({ status: 200, data: [] }),
+  getMyAttendance: async () => ({ status: 200, data: world.records }),
   getMySummary: async () => ({ status: 200, data: { rows: [] } }),
   getMyToday: async () => world.today,
 }))
@@ -92,7 +96,10 @@ beforeEach(() => {
   // Only the clock is faked: the screen's own timers and the test's waits stay real.
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-04T05:30:00Z'))
-  Object.assign(world, { queue: [], archive: [], today: { status: 204, data: undefined }, sent: [], rejects: 0, failures: 0 })
+  Object.assign(world, {
+    queue: [], archive: [], today: { status: 204, data: undefined }, sent: [], rejects: 0, failures: 0,
+    recorded: { action: 'CheckIn', at: ARRIVAL }, profile: null, records: [],
+  })
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -138,5 +145,53 @@ describe('a scan the server recorded whose answer never reached the phone', () =
     // Nothing is left to send: a second pass asks the server nothing.
     await act(async () => { await syncOfflineScans() })
     expect(world.sent).toHaveLength(1)
+  })
+})
+
+describe('a check-out the server recorded, its answer lost, on a day that takes another stretch (Faza 1.1, SF-4)', () => {
+  // «Elastik qrafik»: in at 09:00, out at 17:00. The server recorded the exit at 17:00:04; the answer never came back,
+  // and the tap was kept under the same id. /me/today says the day takes another session (mayScanAgain), and Home loads
+  // before the drain has sent the tap: it read the queued exit as a NEW arrival — «İşdəsiniz · Giriş 17:00 · 📴».
+  const IN = '2026-12-04T05:00:00.000Z' // 09:00
+  const TAP = '2026-12-04T13:00:00.000Z' // 17:00:00 on the phone
+  const OUT = '2026-12-04T13:00:04.000Z' // 17:00:04 on the server
+  const day = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: IN, checkOutAtUtc: OUT }
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-04T13:05:00Z')) // 17:05
+    world.profile = { fullName: 'Test İşçi', role: 'Employee', qrlessCheckIn: false, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.records = [day]
+    world.today = { status: 200, data: { ...day, mayScanAgain: true } }
+    world.recorded = { action: 'CheckOut', at: OUT }
+    world.queue = [{
+      clientScanId: 'lost-2', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+      clientTimestampUtc: TAP, queuedAtMs: Date.parse('2026-12-04T13:00:20.000Z'), employeeId: SUB,
+    }]
+    // The card is what this is about.
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+  })
+
+  it('Home does not read the kept exit as a new arrival — the day still takes its next session', async () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/scan" element={<div>SKAN EKRANI</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('Yenidən işə başlayırsınızsa, giriş edin')
+    expect(screen.queryByText('İşdəsiniz')).toBeNull()
+    expect(screen.queryByText('Çıxış üçün skan et')).toBeNull()
+    expect(screen.queryByText('📴 Göndərilməyi gözləyir')).toBeNull()
+
+    // The drain confirms it: recorded as the check-out it was, under the same id, nothing refused.
+    await act(async () => { await syncOfflineScans() })
+    expect(world.sent).toEqual([expect.objectContaining({ clientScanId: 'lost-2', offline: true })])
+    expect(world.archive).toEqual([expect.objectContaining({ clientScanId: 'lost-2', outcome: 'sent', action: 'CheckOut' })])
+    expect(world.rejects).toBe(0)
+    await waitFor(() => expect(screen.getByText('Yenidən işə başlayırsınızsa, giriş edin')).toBeTruthy())
+    expect(screen.queryByText('İşdəsiniz')).toBeNull()
   })
 })

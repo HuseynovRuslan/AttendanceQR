@@ -77,7 +77,8 @@ describe('an IndexedDB open that never answers', () => {
     vi.useFakeTimers()
     const req = idb(null)
     const saved = enqueueScan(item).then(() => 'saved', (err: { name?: string }) => err.name)
-    await vi.advanceTimersByTimeAsync(OPEN_DB_MS)
+    // Saving a tap asks twice (below), so its caller gives up after the second wait.
+    await vi.advanceTimersByTimeAsync(2 * OPEN_DB_MS)
     expect(await saved).toBe('TimeoutError')
 
     const db = { close: vi.fn(), transaction: vi.fn() }
@@ -86,6 +87,47 @@ describe('an IndexedDB open that never answers', () => {
 
     expect(db.close).toHaveBeenCalledTimes(1)
     expect(db.transaction).not.toHaveBeenCalled()
+  })
+})
+
+describe('saving a tap when the open times out (Faza 1.1)', () => {
+  it('asks once more — an engine that hung on its first open usually answers the next — and the tap is saved', async () => {
+    vi.useFakeTimers()
+    const put = vi.fn()
+    const db = {
+      close: () => {},
+      transaction: () => {
+        const tx: Record<string, unknown> & { oncomplete?: () => void } = { objectStore: () => ({ put }) }
+        setTimeout(() => tx.oncomplete?.(), 0)
+        return tx
+      },
+    }
+    let opens = 0
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: FakeRequest = {}
+        // The first open never answers; the second does.
+        if (++opens > 1) setTimeout(() => { req.result = db; req.onsuccess?.() }, 0)
+        return req
+      },
+    })
+    const saved = enqueueScan(item).then(() => 'saved', (err: { name?: string }) => err.name)
+
+    await vi.advanceTimersByTimeAsync(OPEN_DB_MS + 10)
+    expect(await saved).toBe('saved')
+    expect(opens).toBe(2)
+    expect(put).toHaveBeenCalledWith(item)
+  })
+
+  it('a read is not asked twice: the queue-first check has a budget of its own to keep', async () => {
+    vi.useFakeTimers()
+    let opens = 0
+    vi.stubGlobal('indexedDB', { open: () => { opens++; return {} } })
+    const read = scansFor('e1').then(() => 'read', (err: { name?: string }) => err.name)
+
+    await vi.advanceTimersByTimeAsync(OPEN_DB_MS)
+    expect(await read).toBe('TimeoutError')
+    expect(opens).toBe(1)
   })
 })
 

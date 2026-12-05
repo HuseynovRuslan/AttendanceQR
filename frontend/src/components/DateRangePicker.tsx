@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { IconCalendar } from './icons'
 import { fmtDate } from '../lib/format'
-import { companyDate } from '../lib/att'
+import { companyDate, companyMonthStart, dayBefore } from '../lib/att'
 
 // Manual selection is capped at ~3 months so a report can't be pointed at the entire history by
 // accident (and the query stays fast). Presets below never exceed this on their own.
@@ -21,8 +21,10 @@ function daysAgo(n: number): Date {
 function buildPresets(): { key: string; label: string; from: string; to: string }[] {
   const today = new Date()
   const todayIso = toIso(today)
-  const startOfMonth = (offsetMonths: number) => toIso(new Date(today.getFullYear(), today.getMonth() + offsetMonths, 1))
-  const endOfLastMonth = toIso(new Date(today.getFullYear(), today.getMonth(), 0))
+  // The company's month, from the company's date — the phone's own calendar started «Bu ay» on the previous month's last
+  // day wherever the phone is not on Baku time (Faza 1.1).
+  const startOfMonth = (offsetMonths: number) => companyMonthStart(today, offsetMonths)
+  const endOfLastMonth = dayBefore(companyMonthStart(today))
   return [
     { key: 'today', label: 'Bu gün', from: todayIso, to: todayIso },
     { key: 'yesterday', label: 'Dünən', from: toIso(daysAgo(1)), to: toIso(daysAgo(1)) },

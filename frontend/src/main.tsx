@@ -9,6 +9,7 @@ import { registerServiceWorker } from './lib/registerSW'
 import { initNativePush } from './lib/push'
 import { applyLiteMode } from './lib/lite'
 import { startClientErrorReports } from './lib/clientErrors'
+import { startChunkRecovery } from './lib/chunkLoad'
 import { ErrorBoundary } from './components/ErrorBoundary'
 // Side-effect import: registers the beforeinstallprompt listener BEFORE React renders. The event
 // fires early and is never replayed, so a listener added later would miss it entirely.
@@ -35,6 +36,9 @@ initNativePush()
 
 // What nobody caught, sent to the server — anonymous, a few per load (lib/clientErrors, audit P1-5).
 startClientErrorReports()
+
+// A lazy chunk's stylesheet that would not load reloads the page once (lib/chunkLoad, N3).
+startChunkRecovery()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

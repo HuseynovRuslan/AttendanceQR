@@ -22,6 +22,8 @@ const world = vi.hoisted(() => ({
   answers: [] as { status: number; data: unknown }[],
   /** The body of every scan sent. */
   sent: [] as Record<string, unknown>[],
+  /** What /me/today answers. */
+  today: { status: 204, data: undefined } as { status: number; data: unknown },
 }))
 
 const SUB = 'e1'
@@ -41,7 +43,7 @@ vi.mock('../api/client', async (original) => ({
 }))
 vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
-  getMyToday: async () => ({ status: 204, data: undefined }),
+  getMyToday: async () => world.today,
   getMyDeviceStatus: async () => ({
     status: 200,
     data: { bound: true, revoked: false, deviceLabel: null, boundAtUtc: null, activeDeviceCount: 1, autoBindEnabled: true, location: BRANCH, locations: [BRANCH] },
@@ -87,7 +89,7 @@ const fix = { coords: { latitude: BRANCH.latitude, longitude: BRANCH.longitude, 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T08:00:00Z'))
-  Object.assign(world, { queued: [], enqueued: [], sounds: [], answers: [], sent: [] })
+  Object.assign(world, { queued: [], enqueued: [], sounds: [], answers: [], sent: [], today: { status: 204, data: undefined } })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
   localStorage.setItem('attendanceqr.pushGateDay', '2026-12-04')
@@ -156,6 +158,26 @@ describe('a scan the server could not be reached for', () => {
     expect(world.sent).toHaveLength(1)
     expect(world.sent[0].clientScanId).toEqual(expect.any(String))
     expect(world.enqueued).toEqual([expect.objectContaining({ clientScanId: world.sent[0].clientScanId })])
+  })
+})
+
+describe('a check-out the server recorded, its answer lost, on a day that takes another stretch (SF-4)', () => {
+  it('the kept exit is not read as a new arrival — the screen offers the next stretch', async () => {
+    // In at 09:00 Baku, out at 11:55:00 on the phone, recorded 11:55:04 by the server; the day takes another (mayScanAgain).
+    world.today = {
+      status: 200,
+      data: { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-04T05:00:00Z', checkOutAtUtc: '2026-12-04T07:55:04Z', mayScanAgain: true },
+    }
+    world.queued = [{
+      clientScanId: 'lost-3', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: '2026-12-04T07:55:00.000Z', queuedAtMs: Date.parse('2026-12-04T07:55:20.000Z'), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    expect(screen.queryByText(/hələ çıxış etməmisiniz/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
   })
 })
 
@@ -253,6 +275,37 @@ describe('«Elastik qrafik»: the long-session question was answered, then the l
     expect(world.sent[1]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
     expect(world.enqueued).toHaveLength(1)
     expect(world.enqueued[0]).toMatchObject({ clientScanId: world.sent[0].clientScanId, longSession: answer })
+  })
+
+  it.each([
+    ['close', 'Bəli, işi indi bitirirəm', 'Çıxış telefonda saxlanıldı'],
+    ['new', 'Xeyr, çıxışı unutmuşam — indi gəlmişəm', 'Giriş telefonda saxlanıldı'],
+  ])('the saved card says what the answer «%s» makes of the tap (SF-1)', async (_answer, button, title) => {
+    world.answers = [ASKED]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(1000)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await steps(1000)
+
+    expect(screen.getByText(title)).toBeTruthy()
+  })
+
+  it('«new» after a session the phone knew as open is an arrival, not «Çıxış telefonda saxlanıldı» (SF-1)', async () => {
+    // At work since 03:00 today by the server's word; the long-session question is answered «new», and the line drops.
+    world.today = { status: 200, data: { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-03T23:00:00Z', checkOutAtUtc: null } }
+    world.answers = [{ status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: '2026-12-03T23:00:00Z', hours: 13, sameDay: true } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(1000)
+    fireEvent.click(screen.getByRole('button', { name: 'Xeyr, çıxışı unutmuşam — indi gəlmişəm' }))
+    await steps(1000)
+
+    expect(world.enqueued[0]).toMatchObject({ longSession: 'new' })
+    expect(screen.getByText('Giriş telefonda saxlanıldı')).toBeTruthy()
+    expect(screen.queryByText('Çıxış telefonda saxlanıldı')).toBeNull()
   })
 
   it('a scan nobody was asked about is saved without an answer', async () => {

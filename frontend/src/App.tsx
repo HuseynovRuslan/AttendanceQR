@@ -1,7 +1,9 @@
-import { lazy, Suspense, useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useAppUpdate } from './lib/useAppUpdate'
 import { mayReloadOnce } from './lib/staleBundle'
+import { lazyRoute } from './lib/chunkLoad'
+import { loadScannerModule } from './lib/scannerModule'
 import { startOfflineSync } from './lib/offlineSync'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { AdminRoute, PanelPage } from './components/AdminRoute'
@@ -42,60 +44,63 @@ import { NotificationSettingsPage } from './pages/NotificationSettingsPage'
 // and jspdf, and the kiosk display is the only one that needs qrcode.react — none of which an
 // employee's phone has any use for. Splitting by route is what keeps those libraries out of their
 // download rather than merely off their screen.
-const KioskPage = lazy(() => import('./pages/KioskPage').then(m => ({ default: m.KioskPage })))
-const AdminLayout = lazy(() => import('./pages/admin/AdminLayout').then(m => ({ default: m.AdminLayout })))
-const DashboardPage = lazy(() => import('./pages/admin/DashboardPage').then(m => ({ default: m.DashboardPage })))
-const TodayPage = lazy(() => import('./pages/admin/TodayPage').then(m => ({ default: m.TodayPage })))
-const NotificationCenterPage = lazy(() => import('./pages/admin/NotificationCenterPage').then(m => ({ default: m.NotificationCenterPage })))
-const TasksPage = lazy(() => import('./pages/admin/TasksPage').then(m => ({ default: m.TasksPage })))
-const GroupBoardPage = lazy(() => import('./pages/hq/GroupBoardPage').then(m => ({ default: m.GroupBoardPage })))
-const PayrollPage = lazy(() => import('./pages/admin/PayrollPage').then(m => ({ default: m.PayrollPage })))
-const BillingPage = lazy(() => import('./pages/admin/BillingPage').then(m => ({ default: m.BillingPage })))
-const AnnouncementsPage = lazy(() => import('./pages/admin/AnnouncementsPage').then(m => ({ default: m.AnnouncementsPage })))
-const BirthdaysPage = lazy(() => import('./pages/admin/BirthdaysPage').then(m => ({ default: m.BirthdaysPage })))
-const VotePage = lazy(() => import('./pages/VotePage').then(m => ({ default: m.VotePage })))
+//
+// Through lazyRoute, not React.lazy: a route's file that does not load is asked for again twice, and then reloads
+// the page once — it used to be the error screen at once («Importing a module script failed», /field, N3).
+const KioskPage = lazyRoute(() => import('./pages/KioskPage').then(m => ({ default: m.KioskPage })))
+const AdminLayout = lazyRoute(() => import('./pages/admin/AdminLayout').then(m => ({ default: m.AdminLayout })))
+const DashboardPage = lazyRoute(() => import('./pages/admin/DashboardPage').then(m => ({ default: m.DashboardPage })))
+const TodayPage = lazyRoute(() => import('./pages/admin/TodayPage').then(m => ({ default: m.TodayPage })))
+const NotificationCenterPage = lazyRoute(() => import('./pages/admin/NotificationCenterPage').then(m => ({ default: m.NotificationCenterPage })))
+const TasksPage = lazyRoute(() => import('./pages/admin/TasksPage').then(m => ({ default: m.TasksPage })))
+const GroupBoardPage = lazyRoute(() => import('./pages/hq/GroupBoardPage').then(m => ({ default: m.GroupBoardPage })))
+const PayrollPage = lazyRoute(() => import('./pages/admin/PayrollPage').then(m => ({ default: m.PayrollPage })))
+const BillingPage = lazyRoute(() => import('./pages/admin/BillingPage').then(m => ({ default: m.BillingPage })))
+const AnnouncementsPage = lazyRoute(() => import('./pages/admin/AnnouncementsPage').then(m => ({ default: m.AnnouncementsPage })))
+const BirthdaysPage = lazyRoute(() => import('./pages/admin/BirthdaysPage').then(m => ({ default: m.BirthdaysPage })))
+const VotePage = lazyRoute(() => import('./pages/VotePage').then(m => ({ default: m.VotePage })))
 // Kitabxana 2.0 and PRIZMA are gone from QRLog — their camera screens, the link sign-ins (/kitabxana,
 // /signin/:app) and the scanner's Kitabxana QR — on the owner's word, 04.12.2026: «lazım deyil».
-const MyAreaPage = lazy(() => import('./pages/admin/MyAreaPage').then(m => ({ default: m.MyAreaPage })))
-const TabelPage = lazy(() => import('./pages/admin/TabelPage').then(m => ({ default: m.TabelPage })))
-const DailyReportPage = lazy(() => import('./pages/admin/DailyReportPage').then(m => ({ default: m.DailyReportPage })))
-const PositionsPage = lazy(() => import('./pages/admin/PositionsPage').then(m => ({ default: m.PositionsPage })))
-const AccessPage = lazy(() => import('./pages/admin/AccessPage').then(m => ({ default: m.AccessPage })))
+const MyAreaPage = lazyRoute(() => import('./pages/admin/MyAreaPage').then(m => ({ default: m.MyAreaPage })))
+const TabelPage = lazyRoute(() => import('./pages/admin/TabelPage').then(m => ({ default: m.TabelPage })))
+const DailyReportPage = lazyRoute(() => import('./pages/admin/DailyReportPage').then(m => ({ default: m.DailyReportPage })))
+const PositionsPage = lazyRoute(() => import('./pages/admin/PositionsPage').then(m => ({ default: m.PositionsPage })))
+const AccessPage = lazyRoute(() => import('./pages/admin/AccessPage').then(m => ({ default: m.AccessPage })))
 // Change requests — real screens on /api/approvals. Their chunk loads only when somebody opens them.
-const ApprovalCenterPage = lazy(() => import('./pages/admin/approvals/ApprovalCenterPage').then(m => ({ default: m.ApprovalCenterPage })))
-const OperatorDashboardPage = lazy(() => import('./pages/admin/approvals/OperatorDashboardPage').then(m => ({ default: m.OperatorDashboardPage })))
-const TimekeeperWorkspacePage = lazy(() => import('./pages/admin/approvals/TimekeeperWorkspacePage').then(m => ({ default: m.TimekeeperWorkspacePage })))
-const EquipmentPage = lazy(() => import('./pages/admin/EquipmentPage').then(m => ({ default: m.EquipmentPage })))
+const ApprovalCenterPage = lazyRoute(() => import('./pages/admin/approvals/ApprovalCenterPage').then(m => ({ default: m.ApprovalCenterPage })))
+const OperatorDashboardPage = lazyRoute(() => import('./pages/admin/approvals/OperatorDashboardPage').then(m => ({ default: m.OperatorDashboardPage })))
+const TimekeeperWorkspacePage = lazyRoute(() => import('./pages/admin/approvals/TimekeeperWorkspacePage').then(m => ({ default: m.TimekeeperWorkspacePage })))
+const EquipmentPage = lazyRoute(() => import('./pages/admin/EquipmentPage').then(m => ({ default: m.EquipmentPage })))
 // Design prototypes (demo data, nothing saved) exist only in a development build or one built with
 // VITE_PROTOTYPES=on. A production build folds this to `false`, and the prototype's chunk is not emitted at all.
 const PROTOTYPES = import.meta.env.DEV || import.meta.env.VITE_PROTOTYPES === 'on'
 const ApprovalsPrototype = PROTOTYPES
-  ? lazy(() => import('./pages/proto/approvals/ProtoApp').then(m => ({ default: m.ProtoApp })))
+  ? lazyRoute(() => import('./pages/proto/approvals/ProtoApp').then(m => ({ default: m.ProtoApp })))
   : null
-const SchedulesPage = lazy(() => import('./pages/admin/SchedulesPage').then(m => ({ default: m.SchedulesPage })))
-const VoteResultsPage = lazy(() => import('./pages/admin/VoteResultsPage').then(m => ({ default: m.VoteResultsPage })))
-const ReportsPage = lazy(() => import('./pages/admin/ReportsPage').then(m => ({ default: m.ReportsPage })))
-const LocationsPage = lazy(() => import('./pages/admin/LocationsPage').then(m => ({ default: m.LocationsPage })))
-const NonWorkingDaysPage = lazy(() => import('./pages/admin/NonWorkingDaysPage').then(m => ({ default: m.NonWorkingDaysPage })))
-const LeavesPage = lazy(() => import('./pages/admin/LeavesPage').then(m => ({ default: m.LeavesPage })))
-const PrintQrPage = lazy(() => import('./pages/admin/PrintQrPage').then(m => ({ default: m.PrintQrPage })))
-const EmployeesPage = lazy(() => import('./pages/admin/EmployeesPage').then(m => ({ default: m.EmployeesPage })))
-const EmployeeProfilePage = lazy(() => import('./pages/admin/EmployeeProfilePage').then(m => ({ default: m.EmployeeProfilePage })))
-const DeviceChangesPage = lazy(() => import('./pages/admin/DeviceChangesPage').then(m => ({ default: m.DeviceChangesPage })))
-const PinResetsPage = lazy(() => import('./pages/admin/PinResetsPage').then(m => ({ default: m.PinResetsPage })))
-const ProblemsPage = lazy(() => import('./pages/admin/ProblemsPage').then(m => ({ default: m.ProblemsPage })))
-const ShiftMismatchPage = lazy(() => import('./pages/admin/ShiftMismatchPage').then(m => ({ default: m.ShiftMismatchPage })))
-const GeofenceFitPage = lazy(() => import('./pages/admin/GeofenceFitPage').then(m => ({ default: m.GeofenceFitPage })))
-const OpenRecordsPage = lazy(() => import('./pages/admin/OpenRecordsPage').then(m => ({ default: m.OpenRecordsPage })))
-const SelfCorrectionsPage = lazy(() => import('./pages/admin/SelfCorrectionsPage').then(m => ({ default: m.SelfCorrectionsPage })))
-const BulkInvitePage = lazy(() => import('./pages/admin/BulkInvitePage').then(m => ({ default: m.BulkInvitePage })))
-const FieldVisitsAdminPage = lazy(() => import('./pages/admin/FieldVisitsAdminPage').then(m => ({ default: m.FieldVisitsAdminPage })))
-const FieldVisitsPage = lazy(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
+const SchedulesPage = lazyRoute(() => import('./pages/admin/SchedulesPage').then(m => ({ default: m.SchedulesPage })))
+const VoteResultsPage = lazyRoute(() => import('./pages/admin/VoteResultsPage').then(m => ({ default: m.VoteResultsPage })))
+const ReportsPage = lazyRoute(() => import('./pages/admin/ReportsPage').then(m => ({ default: m.ReportsPage })))
+const LocationsPage = lazyRoute(() => import('./pages/admin/LocationsPage').then(m => ({ default: m.LocationsPage })))
+const NonWorkingDaysPage = lazyRoute(() => import('./pages/admin/NonWorkingDaysPage').then(m => ({ default: m.NonWorkingDaysPage })))
+const LeavesPage = lazyRoute(() => import('./pages/admin/LeavesPage').then(m => ({ default: m.LeavesPage })))
+const PrintQrPage = lazyRoute(() => import('./pages/admin/PrintQrPage').then(m => ({ default: m.PrintQrPage })))
+const EmployeesPage = lazyRoute(() => import('./pages/admin/EmployeesPage').then(m => ({ default: m.EmployeesPage })))
+const EmployeeProfilePage = lazyRoute(() => import('./pages/admin/EmployeeProfilePage').then(m => ({ default: m.EmployeeProfilePage })))
+const DeviceChangesPage = lazyRoute(() => import('./pages/admin/DeviceChangesPage').then(m => ({ default: m.DeviceChangesPage })))
+const PinResetsPage = lazyRoute(() => import('./pages/admin/PinResetsPage').then(m => ({ default: m.PinResetsPage })))
+const ProblemsPage = lazyRoute(() => import('./pages/admin/ProblemsPage').then(m => ({ default: m.ProblemsPage })))
+const ShiftMismatchPage = lazyRoute(() => import('./pages/admin/ShiftMismatchPage').then(m => ({ default: m.ShiftMismatchPage })))
+const GeofenceFitPage = lazyRoute(() => import('./pages/admin/GeofenceFitPage').then(m => ({ default: m.GeofenceFitPage })))
+const OpenRecordsPage = lazyRoute(() => import('./pages/admin/OpenRecordsPage').then(m => ({ default: m.OpenRecordsPage })))
+const SelfCorrectionsPage = lazyRoute(() => import('./pages/admin/SelfCorrectionsPage').then(m => ({ default: m.SelfCorrectionsPage })))
+const BulkInvitePage = lazyRoute(() => import('./pages/admin/BulkInvitePage').then(m => ({ default: m.BulkInvitePage })))
+const FieldVisitsAdminPage = lazyRoute(() => import('./pages/admin/FieldVisitsAdminPage').then(m => ({ default: m.FieldVisitsAdminPage })))
+const FieldVisitsPage = lazyRoute(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
 // Şirkət qeydiyyatını yeni müştəri açır, işçi yox — ona görə işçinin telefonuna yüklənən əsas paketə düşmür.
-const RegisterPage = lazy(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })))
+const RegisterPage = lazyRoute(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })))
 // The operator console (admin.qrlog.az) is its own chunk — only that host ever loads it.
-const OperatorRoutes = lazy(() => import('./pages/operator/OperatorRoutes').then(m => ({ default: m.OperatorRoutes })))
-const OperatorLoginPage = lazy(() => import('./pages/operator/OperatorLoginPage').then(m => ({ default: m.OperatorLoginPage })))
+const OperatorRoutes = lazyRoute(() => import('./pages/operator/OperatorRoutes').then(m => ({ default: m.OperatorRoutes })))
+const OperatorLoginPage = lazyRoute(() => import('./pages/operator/OperatorLoginPage').then(m => ({ default: m.OperatorLoginPage })))
 
 /** Reloads the app once a newer build exists. Silent by design: employees will not tap an "update"
  *  banner, and an installed PWA is otherwise stuck on whatever bundle it launched with. Never fires
@@ -143,7 +148,8 @@ function OfflineSyncer() {
  *  once fetched, restoring the "available offline after first app load" guarantee. */
 function ScannerPrefetch() {
   useEffect(() => {
-    const warm = () => void import('html5-qrcode').catch(() => {})
+    // The scan screen's own loader (lib/scannerModule): the copy warmed here is the one its camera uses.
+    const warm = () => void loadScannerModule().catch(() => {})
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
       cancelIdleCallback?: (id: number) => void
