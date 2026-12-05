@@ -100,4 +100,93 @@ public class DurableQueuesPgTests
         Assert.Equal([Yesterday], summaries.Built);
         Assert.Equal(0, await fresh.PendingSummaryRebuilds.CountAsync());
     }
+
+    [PgFact]
+    public async Task A_rebuild_that_read_the_day_before_a_scan_committed_never_clears_that_scans_note()
+    {
+        // Faza 1.1, review S1. A late scan touches yesterday's note in its own transaction and has not committed yet; a
+        // rebuild starts meanwhile and reads the day without that scan's record. The rebuild must not clear the note the
+        // scan touched — it used to, deleting by key once the scan's lock let go, and the day lost its only durable reason
+        // to be rebuilt (a restart in the next seconds then left it stale).
+        await using var rig = await CreateAsync();
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning)
+                .Scan(rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Morning.AddDays(-1)))));
+
+        // The second late scan, mid-transaction: the note is touched, nothing is committed.
+        var touched = Morning.AddMinutes(30);
+        await using var scan = rig.Db();
+        await using var tx = await scan.Database.BeginTransactionAsync();
+        await scan.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "PendingSummaryRebuilds" SET "RequestedAtUtc" = {touched} WHERE "TenantId" = {TenantId} AND "Date" = {Yesterday}""");
+
+        await using var worker = rig.Db();
+        var run = PlanRebuilds.RunAsync(worker, new CountingSummaries(), [Yesterday], NullLogger.Instance, CancellationToken.None);
+        await WaitUntilWaitingOnALockAsync(rig, "DELETE FROM \"PendingSummaryRebuilds\"");
+        await tx.CommitAsync();
+        Assert.Equal((1, 0), await run);
+
+        await using var check = rig.Db();
+        var note = await check.PendingSummaryRebuilds.SingleAsync();
+        Assert.Equal(touched, note.RequestedAtUtc);
+    }
+
+    [PgFact]
+    public async Task A_rebuild_clears_the_note_it_saw_when_nothing_touched_it_meanwhile()
+    {
+        // The control for the test above: the compare-and-delete still clears an untouched note.
+        await using var rig = await CreateAsync();
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning)
+                .Scan(rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Morning.AddDays(-1)))));
+
+        await using var worker = rig.Db();
+        Assert.Equal((1, 0), await PlanRebuilds.RunAsync(worker, new CountingSummaries(), [Yesterday], NullLogger.Instance, CancellationToken.None));
+
+        await using var check = rig.Db();
+        Assert.Equal(0, await check.PendingSummaryRebuilds.CountAsync());
+    }
+
+    [PgFact]
+    public async Task A_late_scan_touches_the_note_but_keeps_its_attempt_count()
+    {
+        // Faza 1.1, review N6: the scan's upsert used to reset Attempts to 0, so a day whose rebuild always fails never
+        // reached the «GAVE UP» alarm as long as late scans kept landing on it.
+        await using var rig = await CreateAsync();
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning)
+                .Scan(rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Morning.AddDays(-1)))));
+        await using (var db = rig.Db())
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""UPDATE "PendingSummaryRebuilds" SET "Attempts" = 7 WHERE "TenantId" = {TenantId}""");
+
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning.AddHours(1), rig.OtherEmployeeId)
+                .Scan(rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Morning.AddDays(-1).AddMinutes(5), fingerprint: "device-fp-2"))));
+
+        await using var check = rig.Db();
+        var note = await check.PendingSummaryRebuilds.SingleAsync();
+        Assert.Equal(Morning.AddHours(1), note.RequestedAtUtc);
+        Assert.Equal(7, note.Attempts);
+    }
+
+    /// <summary>Waits until another connection of this test's database is blocked on a lock while running SQL that contains
+    /// <paramref name="sql"/> — so the test orders «the delete waits» before «the scan commits» instead of guessing a delay.</summary>
+    private static async Task WaitUntilWaitingOnALockAsync(PgScanRig rig, string sql)
+    {
+        await using var probe = rig.Db();
+        var like = "%" + sql + "%";
+        var until = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < until)
+        {
+            var waiting = await probe.Database.SqlQuery<int>($"""
+                SELECT count(*)::int AS "Value" FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE {like}
+                """).SingleAsync();
+            if (waiting > 0)
+                return;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException($"nothing ever waited on a lock while running {sql}");
+    }
 }

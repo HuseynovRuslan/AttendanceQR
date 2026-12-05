@@ -125,8 +125,16 @@ builder.Services.AddSingleton<IAmazonRekognition>(sp =>
     var creds = new BasicAWSCredentials(
         string.IsNullOrWhiteSpace(opts.AccessKey) ? "unset" : opts.AccessKey,
         string.IsNullOrWhiteSpace(opts.SecretKey) ? "unset" : opts.SecretKey);
-    return new AmazonRekognitionClient(creds, region);
+    // A bounded call and one retry (Faza 1.1): face matching is advisory and must never hold a scan or a worker up.
+    return new AmazonRekognitionClient(creds, new AmazonRekognitionConfig
+    {
+        RegionEndpoint = region,
+        Timeout = TimeSpan.FromSeconds(Math.Clamp(opts.TimeoutSeconds, 1, 30)),
+        MaxErrorRetry = Math.Clamp(opts.MaxErrorRetry, 0, 3),
+    });
 });
+// What AWS has been doing, shared by every request and the worker: an outage pauses the calls (FaceMatchCircuit).
+builder.Services.AddSingleton<FaceMatchCircuit>();
 builder.Services.AddScoped<IFaceMatchService, RekognitionFaceMatchService>();
 builder.Services.AddSingleton<IFaceMatchQueue, FaceMatchQueue>();
 // Check-in selfies upload out-of-band (bounded queue + worker) — a scan response never waits on R2.
@@ -557,7 +565,8 @@ using (var scope = app.Services.CreateScope())
             ActivatedAtUtc = DateTime.UtcNow
         });
         await db.SaveChangesAsync();
-        startupLogger.LogInformation("Bootstrapped first admin account: {Email}", adminEmail.Trim());
+        // No address in the log (Faza 1.1): logs are kept and shipped now, and an e-mail is personal data.
+        startupLogger.LogInformation("Bootstrapped the first admin account");
     }
 
     // Emergency admin PIN reset — for when the admin PIN is lost with no other recovery path

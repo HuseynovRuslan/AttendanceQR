@@ -53,13 +53,19 @@ public sealed class NotificationOutbox
     /// Adds the event to <paramref name="db"/>'s change (does not save). Returns it, or null when nobody in the company
     /// wants attendance notifications. The caller detaches it if its own save is abandoned.
     /// </summary>
+    /// <param name="guardLookup">How to run the one database read this may make (who wants notifications, asked at most
+    /// every 30 s per company). The scan passes its savepoint here (Faza 1.1, review N1): inside the scan's transaction a
+    /// read that fails ON THE SERVER aborts the whole transaction, and swallowing it here would only move the failure to
+    /// the check-in's own save — a check-in lost over a notification, against the rule that nothing optional blocks one.
+    /// Null runs the read as it is (every caller outside a scan transaction).</param>
     public async Task<NotificationEvent?> StageAsync(
-        AppDbContext db, string kind, AttendanceRecord record, DateTime occurredAtUtc, CancellationToken ct = default)
+        AppDbContext db, string kind, AttendanceRecord record, DateTime occurredAtUtc, CancellationToken ct = default,
+        Func<Func<Task>, Task<Exception?>>? guardLookup = null)
     {
         try
         {
             var tenantId = db.CurrentTenantId;
-            if (!await WantsAsync(db, tenantId, ct))
+            if (!await WantsAsync(db, tenantId, guardLookup, ct))
                 return null;
 
             var e = new NotificationEvent
@@ -84,13 +90,22 @@ public sealed class NotificationOutbox
     /// <summary>Tells the worker a company has fresh events — after the caller's save. Losing it costs one poll interval.</summary>
     public void Hint(Guid tenantId) => _hint?.Ready(tenantId);
 
-    private async Task<bool> WantsAsync(AppDbContext db, Guid tenantId, CancellationToken ct)
+    private async Task<bool> WantsAsync(
+        AppDbContext db, Guid tenantId, Func<Func<Task>, Task<Exception?>>? guardLookup, CancellationToken ct)
     {
         if (_cache.TryGetValue(Key(tenantId), out bool wants))
             return wants;
         var generation = Generation(_cache, tenantId);
-        wants = await db.NotificationPreferences.AsNoTracking()
+        async Task Ask() => wants = await db.NotificationPreferences.AsNoTracking()
             .AnyAsync(p => p.Category == NotificationTypes.CategoryAttendance && p.EnabledTypes != "", ct);
+        if (guardLookup is null)
+            await Ask();
+        else if (await guardLookup(Ask) is { } failed)
+        {
+            // The guard has already put the caller's transaction back as it was; this scan just stages no event.
+            _logger.LogWarning(failed, "Notification outbox: could not ask who wants notifications; no event this time");
+            return false;
+        }
         // Kept only if nobody changed their settings while the question was being asked.
         if (Generation(_cache, tenantId) == generation)
             _cache.Set(Key(tenantId), wants, WantsFor);
