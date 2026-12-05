@@ -191,6 +191,14 @@ public class AttendanceController : ControllerBase
     private async Task<AttendanceRecordDto?> CarriedOverAsync(Guid employeeId, DateOnly today, DateTime nowLocal, DateTime nowUtc)
     {
         var ct = HttpContext.RequestAborted;
+        // Cheap first (one indexed lookup): almost nobody has a stretch from the last two days still open, and with none
+        // there is nothing to carry. Measured on PostgreSQL: the shift resolution below costs nine statements, ~10 ms, on
+        // the scan screen's opening call — paid now only by the few who do have one open.
+        if (!await _db.AttendanceRecords.AnyAsync(r =>
+                r.EmployeeId == employeeId && r.CheckInAtUtc != null && r.CheckOutAtUtc == null
+                && r.AttendanceDate < today && r.AttendanceDate >= today.AddDays(-2), ct))
+            return null;
+
         var employee = await _db.Employees.AsNoTracking().FirstOrDefaultAsync(e => e.Id == employeeId, ct);
         if (employee is null) return null;
         var location = await _db.Locations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
