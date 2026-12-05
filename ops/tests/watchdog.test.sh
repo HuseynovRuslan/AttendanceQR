@@ -112,7 +112,8 @@ case "\$1" in
   exec)
     sql=\${*: -1}
     printf '%s\n' "\$sql" >>"\$T/sql"
-    [[ -e "\$T/flags/DB_DOWN" ]] && exit 2
+    printf '%s\n' "\${*:1:\$#-1}" >>"\$T/exec-args"
+    [[ -e "\$T/flags/DB_DOWN" ]] && { echo 'psql: error: connection to server failed' >&2; exit 2; }
     case "\$sql" in
       *PendingSummaryRebuilds*) answer "\$T/db-checks" "0|0|0" ;;
       *to_timestamp*) answer "\$T/db-daily" 0 ;;
@@ -643,8 +644,46 @@ done
 new_sandbox
 touch "$T/flags/DB_DOWN"
 run_watchdog
-logged "database checks: the query got no answer" && t_ok || t_no "a database that does not answer is logged"
-[[ -s "$T/alerts" ]] && t_no "no answer is not an all-clear or an alarm about face matching" || t_ok
+logged "database checks: the query (exit 2: psql: error: connection to server failed)" && t_ok \
+  || t_no "a query that fails is logged with psql's reason"
+[[ -s "$T/alerts" ]] && t_no "one failed check is not an all-clear or an alarm" || t_ok
+
+# Every query runs under the server's own limits, so psql ends inside the container by itself (S1).
+grep -qF -- "-e PGOPTIONS=-c statement_timeout=20s -c lock_timeout=5s" "$T/exec-args" && t_ok \
+  || t_no "the query has a server-side statement and lock timeout"
+grep -qF -- "-e PGCONNECT_TIMEOUT=10" "$T/exec-args" && t_ok || t_no "psql gives up connecting by itself"
+
+# A query that runs out of time is the database checks' trouble, never "docker is not answering" — which the next
+# run would clear again: an alarm and an all-clear every five minutes (S1).
+new_sandbox
+touch "$T/flags/HANG_exec"
+run_watchdog
+logged "database checks: the query (no answer in 60 s)" && t_ok || t_no "a query past its time is logged as such"
+alerted "docker is not answering" && t_no "a slow query is not a hung docker" || t_ok
+rm -f "$T/flags/HANG_exec"
+at 12:01
+run_watchdog
+alerted "docker answers again" && t_no "nothing flaps after a slow query" || t_ok
+
+# A check that keeps failing is an alarm after an hour, and the first one that works clears it (S4).
+new_sandbox
+touch "$T/flags/DB_DOWN"
+for clock in 12:00 12:30 12:55; do
+  at "$clock"
+  run_watchdog
+done
+alerted "database checks" && t_no "55 minutes of failing checks: not yet an alarm" || t_ok
+at 13:00
+run_watchdog
+alerted "database checks (face matching, given-up summary rebuilds) have failed for 60 min" && t_ok \
+  || t_no "an hour of failing checks is an alarm"
+at 13:05
+run_watchdog
+expect_eq "$(alerts_with "have failed for")" "1" "a failing check is not re-sent every five minutes"
+rm -f "$T/flags/DB_DOWN"
+at 13:10
+run_watchdog
+alerted "database checks answer again" && t_ok || t_no "the first check that works clears the alarm"
 
 # ─── summary rebuilds the backend gave up on ─────────────────────────────────────────────────────────
 new_sandbox
@@ -669,10 +708,14 @@ run_watchdog
 grep -q to_timestamp "$T/sql" && t_no "before 10:00 there is no daily line" || t_ok
 at 10:00
 run_watchdog
-alerted "ℹ️ QRLog [test] AWS üz tanıma: dünən 120 müqayisə ≈ \$0.12" && t_ok || t_no "the first run after 10:00 sends the daily line"
+alerted "AWS üz tanıma" && t_no "the daily line waits for the next database check, five minutes after the last" || t_ok
+at 10:04
+run_watchdog
+alerted "ℹ️ QRLog [test] AWS üz tanıma: dünən 120 müqayisə ≈ \$0.12" && t_ok \
+  || t_no "the first database check after 10:00 sends the daily line"
 grep -qF "to_timestamp($((DAY - 86400))) AND \"CheckInPhotoTakenAtUtc\" < to_timestamp($DAY)" "$T/sql" && t_ok \
   || t_no "the daily line counts yesterday, Baku midnight to midnight"
-at 10:05
+at 10:09
 run_watchdog
 expect_eq "$(alerts_with "AWS üz tanıma")" "1" "the daily line is sent once a day"
 at_day 1 10:00; state db-daily 7
@@ -686,7 +729,7 @@ at 10:00
 run_watchdog
 alerted "AWS üz tanıma" && t_no "no answer, no daily line" || t_ok
 rm -f "$T/flags/DB_DOWN"
-at 10:01
+at 10:05
 run_watchdog
 alerted "AWS üz tanıma: dünən 0 müqayisə ≈ \$0.00" && t_ok || t_no "the daily line waits for an answer, not for tomorrow"
 

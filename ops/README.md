@@ -146,8 +146,14 @@ switch monitoring off without a word.
   days with nobody told.
 - summary rebuilds past their 50th attempt → «N keçmiş günün xülasəsi yenidən hesablana bilmir — admin
   paneldə «Günləri yenidən hesabla» lazımdır»; cleared when none is left.
-- once a day, the first run after 10:00 Baku, an ℹ️ line: «AWS üz tanıma: dünən N müqayisə ≈ $X»
+- once a day, at the first check after 10:00 Baku, an ℹ️ line: «AWS üz tanıma: dünən N müqayisə ≈ $X»
   ($0.001 a comparison).
+
+The queries run under Postgres' own limits (20 s a statement, 5 s for a lock, 10 s to connect), so a
+slow one ends inside the database container instead of holding a connection there. A check that
+fails — psql's reason goes to `watchdog.log` — is retried every 5 minutes, and after **an hour** of
+failing it is an alarm of its own ("database checks … have failed"), cleared by the first that works:
+a migration that renames a column must not make them silently blind.
 
 The thresholds are seconds and minutes, not runs; streaks assume runs at most 5 minutes apart
 (`new-server/cron.attendanceqr.template` runs it every minute). `flock` keeps one run at a time (where

@@ -574,8 +574,29 @@ fi
 # ─── what only the database knows ───────────────────────────────────────────────────────────────────────────────
 # Asked through the database container's own psql: its environment names the user and the database, so nothing here
 # carries them. Only counts come back, and only counts go into a message — never a name, never an id.
+#
+# Under the server's own limits (review of Faza 1.1, S1): Postgres cancels the statement after 20 s and gives up on a
+# lock after 5 s, and psql gives up connecting after 10 s, so psql ends by itself inside the container — a `docker
+# exec` killed from outside leaves its psql running in there, holding a connection. The client's limit sits above all
+# three. A query's failure is the database checks' own (db-checks, below), never "docker is not answering": a slow
+# query is not a hung docker, and the next run, which skips the query, would call docker answered again — an alarm
+# and an all-clear every five minutes. Why it failed goes to the log (DB_TROUBLE), not into a message.
+DB_QUERY_LIMIT=60
+DB_QUERY_ERR="$STATE_DIR/db-query.err"
+DB_TROUBLE=""
 db_query() {
-  dk "$DOCKER_SLOW" exec "$DB" sh -c 'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "$1"' _ "$1"
+  local rc=0
+  DK_OUT=""
+  DB_TROUBLE=""
+  DK_OUT=$(limited "$DB_QUERY_LIMIT" docker exec -e PGCONNECT_TIMEOUT=10 \
+    -e PGOPTIONS='-c statement_timeout=20s -c lock_timeout=5s' "$DB" \
+    sh -c 'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "$1"' _ "$1" 2>"$DB_QUERY_ERR") || rc=$?
+  case "$rc" in
+    0) ;;
+    124 | 137) DB_TROUBLE="no answer in ${DB_QUERY_LIMIT} s" ;;
+    *) DB_TROUBLE="exit $rc: $(head -n 1 "$DB_QUERY_ERR" 2>/dev/null | cut -c1-160)" ;;
+  esac
+  return "$rc"
 }
 
 # Azerbaijani's possessive ending after a number, read off its last spoken word: «7-si», «6-sı», «3-ü», «10-u».
@@ -615,14 +636,39 @@ az_poss() {
 # line in its log, and nobody reads that.
 #
 # At most every DB_CHECK_MIN minutes: the answer cannot change faster than people check in.
+#
+# A check that keeps failing is an alarm of its own after DB_ALARM_MIN minutes (S4): a migration that renames a column
+# would otherwise leave these checks blind with nothing but a log line every five minutes — the very silence they
+# exist to end. Cleared by the first check that goes through.
 DB_CHECK_MIN=5
 DB_CHECKED_AT="$STATE_DIR/db-checks.at"
+DB_FAILING_SINCE="$STATE_DIR/db-checks.failing-since"
+DB_ALARM_MIN=60
 FACE_MIN_CHECKS=5
 DB_CHECKS_SQL='SELECT count(*) FILTER (WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)),
        count(*) FILTER (WHERE "FaceMatchStatus" = 6),
        (SELECT count(*) FROM "PendingSummaryRebuilds" WHERE "Attempts" >= 50)
   FROM "AttendanceRecords"
  WHERE "CheckInPhotoTakenAtUtc" >= now() - make_interval(mins => 60)'
+
+db_checks_failed() {
+  local t since
+  t=$(now)
+  since=$(read_epoch "$DB_FAILING_SINCE")
+  if [ -z "$since" ] || [ "$since" -gt "$t" ]; then
+    since=$t
+    echo "$t" >"$DB_FAILING_SINCE" || true
+  fi
+  fail "database checks: $1 — failing for $(( (t - since + 30) / 60 )) min, tried again in ${DB_CHECK_MIN} min"
+  if [ $((t - since)) -ge $((DB_ALARM_MIN * 60)) ]; then
+    problem db-checks "database checks (face matching, given-up summary rebuilds) have failed for $(( (t - since + 30) / 60 )) min — nothing watches them until they work; the reason is in watchdog.log — needs a human"
+  fi
+}
+db_checks_ok() {
+  rm -f "$DB_FAILING_SINCE" || true
+  resolved db-checks "database checks answer again"
+}
+
 db_checks() {
   local t last attempted="" errors="" gaveup=""
   t=$(now)
@@ -631,12 +677,12 @@ db_checks() {
   if [ -n "$DOCKER_HUNG" ]; then return 0; fi
   echo "$t" >"$DB_CHECKED_AT" || true
   if ! db_query "$DB_CHECKS_SQL"; then
-    fail "database checks: the query got no answer (docker exec … psql) — tried again in ${DB_CHECK_MIN} min"
+    db_checks_failed "the query ($DB_TROUBLE)"
     return 0
   fi
   IFS='|' read -r attempted errors gaveup <<<"$DK_OUT" || true
   if ! [[ "$attempted" =~ ^[0-9]+$ && "$errors" =~ ^[0-9]+$ && "$gaveup" =~ ^[0-9]+$ ]]; then
-    fail "database checks: the answer was not three counts — skipped"
+    db_checks_failed "the answer was not three counts"
     return 0
   fi
 
@@ -653,11 +699,18 @@ db_checks() {
   else
     resolved summary-rebuild-gave-up "Yenidən hesablana bilməyən keçmiş gün qalmayıb"
   fi
+
+  if face_daily; then
+    db_checks_ok
+  else
+    db_checks_failed "the daily count ($DB_TROUBLE)"
+  fi
 }
 
-# Once a day, the first run after 10:00 Baku: yesterday's compared faces and what AWS charges for them, $0.001 a
-# comparison (one CompareFaces image each) — the bill, seen before it arrives. One line, sent once: the day it was
-# sent for is kept as that day's Baku midnight. Not sent until the database answered; the next run asks again.
+# Once a day, at the first database check after 10:00 Baku: yesterday's compared faces and what AWS charges for them,
+# $0.001 a comparison (one CompareFaces image each) — the bill, seen before it arrives. One line, sent once: the day
+# it was sent for is kept as that day's Baku midnight. Not sent until the database answered; the next check asks
+# again. Fails (status 1) only when the query did.
 FACE_DAILY_AT="$STATE_DIR/face-match.daily"
 face_daily() {
   local minute t midnight sql n cents line
@@ -666,18 +719,14 @@ face_daily() {
   t=$(now)
   midnight=$((t - (t + 14400) % 86400)) # Baku is UTC+4 all year — baku_minute has just checked this machine agrees
   if [ "$(read_epoch "$FACE_DAILY_AT")" = "$midnight" ]; then return 0; fi
-  if [ -n "$DOCKER_HUNG" ]; then return 0; fi
   printf -v sql 'SELECT count(*) FROM "AttendanceRecords" WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)
    AND "CheckInPhotoTakenAtUtc" >= to_timestamp(%d) AND "CheckInPhotoTakenAtUtc" < to_timestamp(%d)' \
     $((midnight - 86400)) "$midnight"
-  if ! db_query "$sql"; then
-    fail "daily face-match line: the query got no answer — asked again next run"
-    return 0
-  fi
+  if ! db_query "$sql"; then return 1; fi
   n=$DK_OUT
   if ! [[ "$n" =~ ^[0-9]+$ ]]; then
-    fail "daily face-match line: the answer was not a count — skipped"
-    return 0
+    DB_TROUBLE="the answer was not a count"
+    return 1
   fi
   echo "$midnight" >"$FACE_DAILY_AT" || true
   cents=$(( (n + 5) / 10 ))
@@ -687,7 +736,6 @@ face_daily() {
 }
 
 db_checks
-face_daily
 
 if [ -z "$DOCKER_HUNG" ]; then
   resolved docker-hung "docker answers again"
