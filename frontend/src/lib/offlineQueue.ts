@@ -147,8 +147,22 @@ function aborted(tx: IDBTransaction, reject: (reason: unknown) => void): void {
   tx.onabort = () => reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'))
 }
 
+/**
+ * The database, for SAVING a tap: an open that timed out is asked for once more (Faza 1.1). The tap is in memory only,
+ * and the alternative is the red «Şəbəkə xətası» card — an engine whose first open after launch hung (OPEN_DB_MS)
+ * usually answers the next one.
+ */
+async function openDbToSave(): Promise<IDBDatabase> {
+  try {
+    return await openDb()
+  } catch (err) {
+    if ((err as { name?: unknown } | null)?.name !== 'TimeoutError') throw err
+    return openDb()
+  }
+}
+
 export async function enqueueScan(item: QueuedScan): Promise<void> {
-  const db = await openDb()
+  const db = await openDbToSave()
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite')
     tx.objectStore(STORE).put(item)
