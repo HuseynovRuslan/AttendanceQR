@@ -11,9 +11,6 @@ namespace AttendanceQR.Api.Controllers;
 // it is audited; reading the feature catalogue is not.
 public partial class SuperAdminController
 {
-    private static readonly HashSet<string> KnownPlans =
-        new(StringComparer.OrdinalIgnoreCase) { "Start", "Biznes", "Korporativ", "Enterprise" };
-
     // GET /api/super/features — the togglable feature catalogue (key + Azerbaijani label) so the panel
     // renders the right switches without hard-coding a list that could drift from the backend.
     [HttpGet("features")]
@@ -38,9 +35,15 @@ public partial class SuperAdminController
         if (tenant is null)
             return NotFound(new { error = "TenantNotFound" });
 
-        var plan = string.IsNullOrWhiteSpace(request.Plan) ? null : request.Plan.Trim();
-        if (plan is not null && !KnownPlans.Contains(plan))
-            return BadRequest(new { error = "PlanInvalid" });
+        // The plan is the billing package (Pricing.Packages) — it prices the company — so only a known one is
+        // stored, and under its own spelling, whatever case it was sent in.
+        string? plan = null;
+        if (!string.IsNullOrWhiteSpace(request.Plan))
+        {
+            if (Pricing.FindPackage(request.Plan) is not { } package)
+                return BadRequest(new { error = "PlanInvalid" });
+            plan = package.Name;
+        }
         // numeric(10,2), as the invoice amount: a price with nine digits before the point is a typo. Refused before
         // anything on the (tracked) tenant is touched, so nothing of the plan change is half-applied.
         if (request.MonthlyPriceOverride is decimal typed and >= 0m

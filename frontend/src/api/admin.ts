@@ -1760,7 +1760,16 @@ export interface BillingRow {
   tenantId: string
   slug: string
   displayName: string
+  /** The chosen package (one of BillingResponse.packages) — it prices the company; null = none chosen. */
   plan: string | null
+  /** The package the head-count falls into — what prices the company while `plan` is null. */
+  autoPackage: string
+  /** Live breakdown on the current package: what a period not yet marked is priced at. */
+  ratePerEmployee: number
+  locationCount: number
+  locationFee: number
+  /** What a month not yet marked costs today — on a settled month after a change, the price from next month on. */
+  liveAmount: number
   /** false = a churned tenant still shown because it has a settled invoice for this period. */
   isActive: boolean
   employeeCount: number
@@ -1777,7 +1786,30 @@ export interface BillingResponse {
   year: number
   month: number
   totals: { billed: number; collected: number; outstanding: number; paidCount: number; totalCount: number }
+  /** The packages a company can be put on (qrlog.az's four + «Xüsusi»), straight from the backend's Pricing. */
+  packages: BillingPackage[]
   rows: BillingRow[]
+}
+
+export interface BillingPackage {
+  name: string
+  ratePerEmployee: number
+  /** AZN per active branch per month — 0 on a package that charges none. */
+  locationFee: number
+}
+
+/**
+ * How a company is priced. `{ plan }` — a package by name, or null for «Avtomatik» (the head-count's package);
+ * either one REMOVES a fixed price, so the bill is calculated. `{ fixedPrice }` — «Fərdi qiymət», typed by hand.
+ */
+export type BillingPricingChoice = { plan: string | null } | { fixedPrice: number }
+
+/** PUT /api/super/tenants/{id}/billing/package — set how a company is priced (see BillingPricingChoice). */
+export function setBillingPackage(id: string, choice: BillingPricingChoice) {
+  return apiRequest<{ tenantId: string; plan: string | null; monthlyPriceOverride: number | null } | { error: string }>(
+    `/api/super/tenants/${id}/billing/package`,
+    { method: 'PUT', body: choice },
+  )
 }
 
 /** GET /api/super/billing — every active company's bill for a month + totals. */

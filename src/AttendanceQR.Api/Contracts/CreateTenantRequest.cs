@@ -85,6 +85,12 @@ public record BillingMarkRequest(
     decimal? Amount = null,
     string? Note = null);
 
+/// <summary>How a company is priced, as picked on «Ödənişlər». Either a typed <c>FixedPrice</c> (AZN a month — the
+/// «Fərdi qiymət» choice; the package stays as it is), or a <c>Plan</c>: one of <c>Pricing.Packages</c> by name, or
+/// null/blank for «Avtomatik» (the head-count's package). Choosing a plan removes a fixed price, so the bill is the
+/// package's.</summary>
+public record BillingPackageRequest(string? Plan = null, decimal? FixedPrice = null);
+
 /// <summary>Broadcast a platform-wide announcement to every company's employees.
 /// <c>ScheduledForUtc</c> null = live immediately.</summary>
 public record GlobalAnnouncementRequest(

@@ -107,7 +107,9 @@ export function BillingPage() {
             <div className="muted" style={{ fontSize: 12, marginTop: 6, lineHeight: 1.6 }}>
               {data.employees} işçi × {azn(m.ratePerEmployee)} = {azn(m.employeeTotal)}
               <br />
-              {data.locations} filial × {azn(m.locationFee)} = {azn(m.locationTotal)}
+              {m.locationFee === 0
+                ? <>{data.locations} filial — paketinizdə pulsuzdur</>
+                : <>{data.locations} filial × {azn(m.locationFee)} = {azn(m.locationTotal)}</>}
             </div>
           )}
         </div>
