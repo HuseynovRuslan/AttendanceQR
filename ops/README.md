@@ -234,6 +234,22 @@ the database.
     /opt/attendanceqr/backups/backup.log
     /opt/attendanceqr/backups/restore-test.log
     /opt/attendanceqr/backups/watchdog.log
+    /var/log/qrlog/containers/    the containers' own logs, as each deploy replaced them
+
+Docker deletes a container's log with the container, and every deploy recreates the backend — on
+05.12.2026 that took the log of two morning 500s with it. So `deploy-prod.sh` copies the outgoing
+containers' logs out first: backend and frontend before it starts the release (and again before a
+rollback replaces the failed release), caddy before a Caddyfile change recreates it, the database only
+when a release changes its compose config — deploys do not recreate it otherwise. One gzip each, with
+Docker's timestamps, named `<container>-<UTC time>-<commit they ran>.log.gz`; directory 0700, files
+0600, root's. Kept 30 days and at most 1 GB in all (the newest always) — the deploy prunes, and so does
+the weekly `prune.sh`. A log that cannot be archived is said so in the deploy's output and never fails
+the deploy. After a failed deploy, the failed release's log is here, not in `docker logs`:
+
+    zcat /var/log/qrlog/containers/attendanceqr-backend-1-*-<commit>.log.gz | less
+
+Docker itself keeps at most 5 × 20 MB of backend, frontend and caddy's current log (`logging:` in
+`docker-compose.prod.yml`).
 
 ## Restoring for real
 
@@ -274,7 +290,11 @@ Then open https://test.qrlog.az and check the change. Log in with the seeded adm
 
 ## Then production
 
-    docker compose -f docker-compose.prod.yml up -d --build backend frontend
+    sudo ops/deploy-prod.sh
+
+— or the approved GitHub release, which runs the same script (see the release rule below). Never a
+`docker compose … up` by hand: it skips the scan-peak window, the safety backup, the containers'
+ceilings and the log archive, and recreates the backend with its log gone.
 
 ## What staging deliberately cannot do
 
