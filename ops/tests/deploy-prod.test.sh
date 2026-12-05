@@ -21,6 +21,7 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 real_date=$(command -v date)
 real_flock=$(command -v flock || true)
+real_df=$(command -v df)
 sandboxes=()
 trap 'rm -rf "${sandboxes[@]}"' EXIT
 
@@ -31,8 +32,10 @@ new_sandbox() {
   mkdir -p "$T/bin" "$T/flags" "$T/state"
   : >"$T/events"
 
-  # docker logs answers with what the container runs (the commit, or caddy's Caddyfile); the database's compose
-  # config hash is h1 both running and in the release unless $T/db-hash-running / $T/db-hash-new say otherwise.
+  # docker logs answers with what the container runs (the commit, or caddy's Caddyfile), notes whether the watchdog
+  # marker was fresh, and then ages it 30 minutes — so a deploy that does not touch it again shows. The database's
+  # compose config hash is h1 both running and in the release, and the image it runs (sha256:a) is still what its tag
+  # names, unless $T/db-hash-running, $T/db-hash-new or $T/db-image-now say otherwise.
   cat >"$T/bin/docker" <<EOF
 #!/usr/bin/env bash
 T="$T"
@@ -43,6 +46,8 @@ case "\$1" in
     grep -q INVALID "\$f" && exit 1
     exit 0 ;;
   logs)
+    if [[ -n "\$(find "\$T/app/backups/.deploying" -mmin -1 2>/dev/null)" ]]; then echo fresh >>"\$T/marker"; else echo stale >>"\$T/marker"; fi
+    touch -d '30 minutes ago' "\$T/app/backups/.deploying" 2>/dev/null
     [[ -e "\$T/flags/LOGS_FAIL" ]] && { echo "Error: no logs" >&2; exit 1; }
     case "\${*: -1}" in
       attendanceqr-caddy-1) echo "2026-12-05T08:00:00Z caddy serving \$(cat "\$T/caddy-running")" ;;
@@ -51,7 +56,10 @@ case "\$1" in
     esac
     exit 0 ;;
   inspect)
-    cat "\$T/db-hash-running" 2>/dev/null || echo h1
+    echo "\$(cat "\$T/db-hash-running" 2>/dev/null || echo h1) postgres:16-alpine sha256:a"
+    exit 0 ;;
+  image)
+    cat "\$T/db-image-now" 2>/dev/null || echo sha256:a
     exit 0 ;;
   compose)
     shift; [[ "\$1" == -f ]] && shift 2
@@ -98,6 +106,15 @@ esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/sleep"
   [[ -n "$real_flock" ]] || printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/flock"
+  # df says what it really sees, unless $T/free-kb says how little is free.
+  cat >"$T/bin/df" <<EOF
+#!/usr/bin/env bash
+if [[ -f "$T/free-kb" ]]; then
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfs 100000000 99000000 %s 99%% /\n' "\$(cat "$T/free-kb")"
+  exit 0
+fi
+exec "$real_df" "\$@"
+EOF
   chmod +x "$T/bin/"*
 
   sed -e "s#^APP_DIR=/opt/attendanceqr\$#APP_DIR=$T/app#" \
@@ -310,6 +327,8 @@ expect_eq "$(archives attendanceqr-db-1)" "0" "the database is not recreated, so
 a=$(first_line "docker logs --timestamps attendanceqr-backend-1"); b=$(first_line "^started")
 [[ -n "$a" && -n "$b" && "$a" -lt "$b" ]] && t_ok || t_no "the logs are archived before the containers are recreated"
 grep -q "docker logs --timestamps" "$T/events" && t_ok || t_no "the archive keeps Docker's timestamps"
+expect_eq "$(grep -c fresh "$T/marker")" "2" "the watchdog's marker is touched again before each log"
+grep -q stale "$T/marker" && t_no "no log is read under a marker the watchdog would already ignore" || t_ok
 find "$T/logs" -name '*.part' | grep -q . && t_no "no partial archive is left behind" || t_ok
 if modes_work; then
   expect_eq "$(stat -c %a "$T/logs")" "700" "the archive directory is root's alone"
@@ -367,6 +386,23 @@ echo h2 >"$T/db-hash-new"
 change app.txt v2; C2=$(commit_push "v2 changes the database's compose config")
 expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a release that changes the database's config deploys"
 [[ -n "$(archive_of attendanceqr-db-1 "$C1")" ]] && t_ok || t_no "a database the start will recreate has its log archived first"
+
+# …or when its tag now names a newer image than the one it runs (someone pulled postgres:16-alpine): compose
+# recreates it for that too.
+new_sandbox
+echo sha256:b >"$T/db-image-now"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a deploy after a newer database image was pulled succeeds"
+[[ -n "$(archive_of attendanceqr-db-1 "$C1")" ]] && t_ok || t_no "a database whose image changed has its log archived first"
+
+# Never at the cost of the disk: under 2 GB free where the logs go, they are left, and the deploy goes on.
+new_sandbox
+echo 1048576 >"$T/free-kb"
+change app.txt v2; C2=$(commit_push "v2")
+expect_eq "$(run_deploy EXPECTED_SHA="$C2")" "0" "a disk short of space does not fail the deploy"
+expect_on "$C2" "a disk short of space"
+out_has "the outgoing logs were NOT archived: only 1024 MB free" && t_ok || t_no "the archive steps aside on a full disk, and says so"
+expect_eq "$(archives attendanceqr-backend-1)" "0" "nothing is archived on a disk short of space"
 
 # Retention: 30 days, then a size cap; the newest stays.
 new_sandbox
