@@ -258,6 +258,10 @@ export function withPendingScans(
     }
   }
 
+  // Nothing known about today — no signal, and nothing remembered. Only last night could be read, above: anything else
+  // a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
+  if (state.kind === 'none' && state.unknown) return state
+
   // The first queued tap of a day with nothing on it is the check-in.
   let day: TodayState = state
   let rest = taps
@@ -305,7 +309,7 @@ export function withPendingScans(
  *             the answer — every comparison is made in company time.
  */
 export function nightShiftState(
-  records: AttendanceRecord[],
+  records: readonly AttendanceRecord[],
   shiftStart: string | null | undefined,
   shiftEnd: string | null | undefined,
   now: Date = new Date(),
@@ -343,7 +347,7 @@ export const FLEXIBLE_CONFIRM_AFTER_HOURS = 12
  * today has no row, yesterday's is open, and it was opened at most 16 hours ago.
  */
 export function flexibleSessionState(
-  records: AttendanceRecord[],
+  records: readonly AttendanceRecord[],
   now: Date = new Date(),
 ): { kind: 'night'; checkIn: string } | null {
   const today = companyDate(now)
@@ -353,4 +357,34 @@ export function flexibleSessionState(
   const openFor = now.getTime() - new Date(last.checkInAtUtc).getTime()
   if (openFor < 0 || openFor > FLEXIBLE_MAX_SESSION_HOURS * 3600_000) return null
   return { kind: 'night', checkIn: last.checkInAtUtc }
+}
+
+/** What the phone knows of a person's days — from the server just now, or kept on the phone (lib/todayCache). */
+export interface DayFacts {
+  shiftStart?: string | null
+  shiftEnd?: string | null
+  /** «Elastik qrafik». */
+  isFlexible?: boolean
+  /** Rows the server sent: the history, and /me/today's answer. Last night's open one is what matters here. */
+  records: readonly AttendanceRecord[]
+}
+
+/**
+ * How last night and the queued taps are read, from what the phone knows of the person's days.
+ *
+ * One builder, for the home card and the scan screen alike, so the two can never tell one person two things (Faza 1.1,
+ * SF-2). Each used to build its own: Home from the profile and the history it had just loaded — nothing at all when
+ * there was no signal, which is exactly when exits are queued — and the scan screen none. A 02:00 exit kept on the
+ * phone then read «İşdəsiniz · Giriş 02:00 · Çıxış et» on Home, and «Giriş: 02:00 (📴 telefonda) — hələ çıxış
+ * etməmisiniz» on the scan screen; on «Elastik» the second tap that invited opens a new session on the server.
+ */
+export function dayRules(facts: DayFacts | null): PendingRules & { nightAt: NightAt } {
+  const flexible = facts?.isFlexible === true
+  const nightAt: NightAt = (at) => {
+    if (!facts) return null
+    if (!flexible) return nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
+    const session = flexibleSessionState(facts.records, at)
+    return session && { ...session, flexible: true }
+  }
+  return { nightAt, flexible }
 }

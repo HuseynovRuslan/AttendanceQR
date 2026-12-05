@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getMyAttendance, getMyProfile, getMySummary, getMyToday, todayAnswered, whyUnreachable, type AttendanceRecord, type MyProfile } from '../api/attendance'
 import { rememberQrless } from '../lib/qrless'
@@ -15,10 +15,10 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { companyDate, firstName, flexibleSessionState, initials, nightShiftState, todayState, todayStr, withPendingScans, type Night, type TodayState } from '../lib/att'
+import { companyDate, dayRules, firstName, initials, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
-import { knownToday, rememberToday } from '../lib/todayCache'
+import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { IconQr } from '../components/icons'
 import { PhotoWarningGate } from '../components/PhotoWarningGate'
 import { PresenceCheckCard } from '../components/PresenceCheckCard'
@@ -34,6 +34,8 @@ export function HomePage() {
   const { employeeId } = useAuth()
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [records, setRecords] = useState<AttendanceRecord[]>([])
+  // The history came from the server on this load — otherwise last night is read from what the phone kept.
+  const [recordsHeard, setRecordsHeard] = useState(false)
   const [month, setMonth] = useState<{ workDays: number; hours: number } | null>(null)
   const [fieldVisits, setFieldVisits] = useState<MyFieldVisit[]>([])
   const [loading, setLoading] = useState(true)
@@ -93,23 +95,39 @@ export function HomePage() {
       getMyFieldVisits().catch(() => ({ status: 0, data: [] as MyFieldVisit[] })),
       getMyToday().catch(() => ({ status: 0, data: undefined })),
     ])
-    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
-    if (todayAnswered(t.status)) rememberToday(employeeId, t.data ?? null)
     setFieldVisits(f.status === 200 && Array.isArray(f.data) ? f.data : [])
     if (p.status === 200 && p.data && 'fullName' in p.data) {
       setProfile(p.data)
       // The scan screen needs the branch fact even with no signal — kept on the phone, per person.
       rememberQrless(employeeId, p.data.qrlessCheckIn === true)
+      // And the hours, for the night card with no signal (SF-2).
+      rememberShift(employeeId, p.data)
     }
-    if (a.status === 200 && Array.isArray(a.data)) {
-      setRecords([...a.data].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
-    }
+    heardHistory(a)
+    heardToday(t)
     // Personal month-to-date — /summary is role-scoped, so take the caller's OWN row (the only row for
     // a plain employee), same as StatsPage does.
     if (s.status === 200 && s.data && 'rows' in s.data) {
       const mine = s.data.rows.find((r) => r.employeeId === employeeId)
       if (mine) setMonth({ workDays: mine.workDays, hours: Math.round(mine.totalWorkedHours) })
     }
+  }
+
+  /** The history from the server: shown, and its last two days kept on the phone for a load with no signal (SF-2). */
+  function heardHistory(a: { status: number; data: unknown }) {
+    if (a.status !== 200 || !Array.isArray(a.data)) return
+    const rows = a.data as AttendanceRecord[]
+    setRecords([...rows].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
+    setRecordsHeard(true)
+    rememberRecords(employeeId, rows, 'all')
+  }
+
+  /** /me/today's answer — after the history, so the newer word is the one kept. */
+  function heardToday(t: { status: number; data?: AttendanceRecord | null }) {
+    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
+    if (!todayAnswered(t.status)) return
+    rememberToday(employeeId, t.data ?? null)
+    if (t.data) rememberRecords(employeeId, [t.data], 'merge')
   }
 
   // Re-fetch after a check-in/out on the field card — no page-wide loading flip. The day comes too:
@@ -122,11 +140,8 @@ export function HomePage() {
       getMyToday().catch(() => ({ status: 0, data: undefined })),
     ])
     if (r.status === 200 && Array.isArray(r.data)) setFieldVisits(r.data)
-    if (a.status === 200 && Array.isArray(a.data)) {
-      setRecords([...a.data].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
-    }
-    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
-    if (todayAnswered(t.status)) rememberToday(employeeId, t.data ?? null)
+    heardHistory(a)
+    heardToday(t)
   }
 
   // A scan whose screen was closed before its card came up (lib/leftScan) lands while this screen is showing. Once it
@@ -183,18 +198,27 @@ export function HomePage() {
   // who has been at work since eight in the evening that they have not checked in — see nightShiftState.
   // «Elastik qrafik» has no shift to read that from; its session rule says it instead (see flexibleSessionState).
   // Asked as of a moment: now for the card, and the moment a queued tap was taken for that tap (withPendingScans).
-  const nightAt = (at: Date): Night | null => {
-    if (!profile?.isFlexible) return nightShiftState(records, profile?.shiftStart, profile?.shiftEnd, at)
-    const session = flexibleSessionState(records, at)
-    return session && { ...session, flexible: true }
+  // From the server's word when it answered; with no signal, from what the phone kept of it (SF-2) — that is exactly
+  // when exits are queued, and the scan screen reads the same facts the same way (dayRules).
+  const kept = useMemo(() => knownDayFacts(employeeId), [employeeId, loading])
+  const facts: DayFacts = {
+    shiftStart: profile ? profile.shiftStart : kept?.shiftStart,
+    shiftEnd: profile ? profile.shiftEnd : kept?.shiftEnd,
+    isFlexible: profile ? profile.isFlexible : kept?.isFlexible,
+    records: [...(recordsHeard ? records : kept?.records ?? []), ...(latest ? [latest] : [])],
   }
-  // Offline with nothing remembered: unknown, and the queue is not read into it either — a queued tap
-  // could be a check-in or a check-out, and this is exactly the moment not to guess.
-  const today: TodayState = offline && latest === undefined
-    ? { kind: 'none', unknown: offline }
-    : withPendingScans(todayState(records, latest), queued, todayStr(), { nightAt, flexible: profile?.isFlexible === true })
+  const rules = dayRules(facts)
+  // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
+  // else a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
+  const today: TodayState = withPendingScans(
+    offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest),
+    queued, todayStr(), rules)
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
-  const night = nightAt(new Date())
+  const night = rules.nightAt(new Date())
+  // Last night finished by an exit still on the phone: the server has it open until the exit is sent, and «çıxış
+  // etməyi unutmusunuz» over «çıxış telefonda gözləyir» is the screen arguing with itself (SF-2).
+  const nightDoneOnPhone = today.kind === 'done' && today.pending === true
+    && companyDate(new Date(today.checkIn)) < todayStr()
   const recent = records.slice(0, 3)
   // A worker with an open/assigned field visit has no QR poster to scan — don't bounce them to /scan.
   const hasActionableField = fieldVisits.some((v) => v.status === 'Assigned' || v.status === 'CheckedIn')
@@ -330,7 +354,7 @@ export function HomePage() {
       {/* Not while the night shift is still running: the "open day" the banner would complain about
           IS the shift they are standing in, and telling them they forgot to check out of it — above a
           card asking them to check out of it — is the screen arguing with itself. */}
-      {!night && <MissedCheckoutBanner />}
+      {!night && !nightDoneOnPhone && <MissedCheckoutBanner />}
 
       {/* Only for a worker who actually has field work today — renders nothing for everyone else. */}
       <FieldVisitCards visits={fieldVisits} onChanged={reloadFieldVisits} canFieldCheckIn={profile?.canFieldCheckIn} />
