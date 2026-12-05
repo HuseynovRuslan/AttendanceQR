@@ -15,12 +15,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  */
 const world = vi.hoisted(() => ({
   queued: [] as unknown[],
-  today: { status: 204, data: undefined } as { status: number; data: unknown },
+  /** What /me/today answers — 'offline' throws, as a request with no line does. */
+  today: { status: 204, data: undefined } as { status: number; data: unknown } | 'offline',
   scans: [] as Record<string, unknown>[],
   /** What the server answers to each scan, in order; after that, a check-out. */
   answers: [] as { status: number; data: unknown }[],
   /** Front-camera requests — a check-out makes none. */
   cameraAsks: 0,
+  /** Whether a front camera opens and shows a picture, or there is none on this phone. */
+  camera: 'none' as 'none' | 'working',
   profile: {} as Record<string, unknown>,
 }))
 
@@ -46,7 +49,10 @@ vi.mock('../api/client', async (original) => ({
 }))
 vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
-  getMyToday: async () => world.today,
+  getMyToday: async () => {
+    if (world.today === 'offline') throw new TypeError('Failed to fetch')
+    return world.today
+  },
   getMyDeviceStatus: async () => ({
     status: 200,
     data: { bound: true, revoked: false, deviceLabel: null, boundAtUtc: null, activeDeviceCount: 1, autoBindEnabled: true, location: BRANCH, locations: [BRANCH] },
@@ -70,7 +76,7 @@ vi.mock('html5-qrcode', () => ({
   },
 }))
 
-import { rememberRecords, rememberShift } from '../lib/todayCache'
+import { rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { ScanPage } from './ScanPage'
 
 const steps = async (ms: number) => {
@@ -87,7 +93,7 @@ function keptByHome(profile = NIGHT_WORKER, checkIn = NIGHT_IN) {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T22:10:00Z')) // 02:10 on the 5th in Baku
-  Object.assign(world, { queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, profile: NIGHT_WORKER })
+  Object.assign(world, { queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, camera: 'none', profile: NIGHT_WORKER })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
   // The notification gate's once-a-day mark (lib/push keys it by the UTC date).
@@ -107,8 +113,26 @@ beforeEach(() => {
   })
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => { world.cameraAsks++; throw new DOMException('no camera here', 'NotFoundError') } },
+    value: {
+      getUserMedia: async () => {
+        world.cameraAsks++
+        if (world.camera === 'none') throw new DOMException('no camera here', 'NotFoundError')
+        const track = { readyState: 'live', stop() { this.readyState = 'ended' } }
+        return { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream
+      },
+    },
   })
+  // A front camera that shows a picture, when there is one, and a canvas that encodes it.
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => {})
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+    configurable: true,
+    get() { return (this as { srcObject?: unknown }).srcObject ? 640 : 0 },
+  })
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 480 })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({ drawImage: () => {} }) as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done: BlobCallback) => done(new Blob(['jpeg'], { type: 'image/jpeg' })))
+  // Past the first three check-ins: no «İndi şəkil çəkiləcək» card.
+  localStorage.setItem(`attendanceqr.selfieIntro.${SUB}`, '3')
 })
 afterEach(() => {
   cleanup()
@@ -163,5 +187,92 @@ describe('last night still open, and a server that does not say so (SF-2, N2)', 
     await steps(3000)
 
     expect(world.cameraAsks).toBeGreaterThan(0)
+  })
+})
+
+describe('/me/today carries last night over (N2)', () => {
+  const CARRIED = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: NIGHT_IN, checkOutAtUtc: null, carriedOver: true }
+  const COVER = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }
+
+  it('a night covered on a day worker\'s profile: said as last night\'s shift, and its check-out takes no selfie', async () => {
+    // Nothing kept on the phone, and the person's own hours are a day shift: only the server's word says «night».
+    world.profile = COVER
+    world.today = { status: 200, data: CARRIED }
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText(/🌙 Gecə növbəsi · Giriş:/).textContent).toMatch(/20:00 \(dünən\).*hələ çıxış etməmisiniz/)
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(3000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.scans[0]).not.toHaveProperty('photoBase64')
+    expect(world.cameraAsks).toBe(0)
+  })
+
+  it('kept on the phone since 05:00 and read after noon with no signal: no longer a check-out — the arrival gets its selfie', async () => {
+    vi.setSystemTime(new Date('2026-12-05T01:00:00Z')) // 05:00: the server carried the night over, and the phone kept it
+    rememberShift(SUB, COVER)
+    rememberToday(SUB, CARRIED as never)
+    rememberRecords(SUB, [CARRIED as never], 'merge')
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    world.profile = COVER
+    world.today = 'offline'
+    world.answers = [{ status: 200, data: { action: 'CheckIn', recordId: 'r2', checkInAtUtc: '2026-12-05T09:00:00Z' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(3000)
+
+    expect(world.cameraAsks).toBeGreaterThan(0)
+  })
+
+  it('«Elastik», fourteen hours in: the server still asks — «new» makes it an arrival, and the arrival gets its selfie', async () => {
+    vi.setSystemTime(new Date('2026-12-05T04:00:00Z')) // 08:00, in since 18:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    const flexIn = '2026-12-04T14:00:00.000Z'
+    world.camera = 'working'
+    world.profile = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.today = { status: 200, data: { ...CARRIED, checkInAtUtc: flexIn } }
+    world.answers = [
+      { status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: flexIn, hours: 14, sameDay: false } },
+      { status: 200, data: { action: 'CheckIn', recordId: 'r2', checkInAtUtc: '2026-12-05T04:00:00Z' } },
+    ]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(1000)
+    expect(world.cameraAsks).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Xeyr, çıxışı unutmuşam — indi gəlmişəm' }))
+    await steps(5000)
+
+    expect(world.scans).toHaveLength(2)
+    expect(world.scans[0]).not.toHaveProperty('photoBase64')
+    expect(world.scans[1]).toMatchObject({ clientScanId: world.scans[0]!.clientScanId, longSession: 'new' })
+    expect(String(world.scans[1]!.photoBase64)).toMatch(/^data:image\/jpeg/)
+    expect(screen.getByText('Giriş qeydə alındı')).toBeTruthy()
+  })
+
+  it('«close» stays a check-out with no selfie — the control', async () => {
+    vi.setSystemTime(new Date('2026-12-05T04:00:00Z'))
+    const flexIn = '2026-12-04T14:00:00.000Z'
+    world.camera = 'working'
+    world.profile = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.today = { status: 200, data: { ...CARRIED, checkInAtUtc: flexIn } }
+    world.answers = [{ status: 409, data: { error: 'ConfirmLongSession', checkInAtUtc: flexIn, hours: 14, sameDay: false } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(1000)
+    fireEvent.click(screen.getByRole('button', { name: 'Bəli, işi indi bitirirəm' }))
+    await steps(3000)
+
+    expect(world.scans).toHaveLength(2)
+    expect(world.scans[1]).toMatchObject({ longSession: 'close' })
+    expect(world.scans[1]).not.toHaveProperty('photoBase64')
+    expect(world.cameraAsks).toBe(0)
   })
 })

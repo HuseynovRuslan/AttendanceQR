@@ -82,7 +82,8 @@ export function todayState(records: AttendanceRecord[], latest?: AttendanceRecor
   const day = todayStr()
   const fieldDay = records.some((r) => r.attendanceDate === day && r.isFieldDay)
   const blocks = records.filter((r) => r.attendanceDate === day && !r.isFieldDay && r.checkInAtUtc)
-  const rows = latest?.attendanceDate === day && latest.checkInAtUtc ? [latest, ...blocks] : blocks
+  // Last night's stretch carried over by /me/today is not today's: it is read as last night (dayRules).
+  const rows = latest?.attendanceDate === day && latest.checkInAtUtc && !latest.carriedOver ? [latest, ...blocks] : blocks
 
   const open = rows.find((r) => !r.checkOutAtUtc)
   if (open) return { kind: 'in', checkIn: open.checkInAtUtc! }
@@ -380,11 +381,30 @@ export interface DayFacts {
  */
 export function dayRules(facts: DayFacts | null): PendingRules & { nightAt: NightAt } {
   const flexible = facts?.isFlexible === true
+  // The server's own word that last night is still open (/me/today, carriedOver — N2). It knows the night's real shift,
+  // a cover included, where the profile's hours are only the person's own.
+  const carried = facts?.records.find((r) => r.carriedOver === true && r.checkInAtUtc && !r.checkOutAtUtc)
   const nightAt: NightAt = (at) => {
     if (!facts) return null
+    if (carried?.checkInAtUtc && carriedHolds(carried, facts.records, flexible, at))
+      return flexible ? { kind: 'night', checkIn: carried.checkInAtUtc, flexible: true } : { kind: 'night', checkIn: carried.checkInAtUtc }
     if (!flexible) return nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
     const session = flexibleSessionState(facts.records, at)
     return session && { ...session, flexible: true }
   }
   return { nightAt, flexible }
+}
+
+/**
+ * Does a stretch the server carried over still close with a scan at `at`? The server's rule for carrying it, asked
+ * again — because the phone may be reading an answer it kept hours ago: it is the previous company day's, today has no
+ * row of its own, and the scan would close it — before noon for a fixed shift, within sixteen hours for a flexible one.
+ */
+function carriedHolds(row: AttendanceRecord, records: readonly AttendanceRecord[], flexible: boolean, at: Date): boolean {
+  const today = companyDate(at)
+  if (row.attendanceDate !== dayBefore(today)) return false
+  if (records.some((r) => r.attendanceDate === today && r.checkInAtUtc && !r.carriedOver)) return false
+  const openFor = at.getTime() - Date.parse(row.checkInAtUtc!)
+  if (!(openFor >= 0)) return false
+  return flexible ? openFor <= FLEXIBLE_MAX_SESSION_HOURS * HOUR_MS : companyHour(at) < 12
 }

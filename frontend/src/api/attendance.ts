@@ -33,6 +33,13 @@ export interface AttendanceRecord {
    *  it — back at the centre after a field visit, or a split shift's second window. The server's
    *  answer; the phone must not decide «finished» on its own (it used to, and hid the button). */
   mayScanAgain?: boolean
+  /**
+   * Only on /me/today: today has no row of its own, and this is the PREVIOUS company day's stretch, still open, which a
+   * scan now would close — a fixed overnight shift before noon, or a flexible session open up to sixteen hours. Its
+   * `attendanceDate` is that day and `checkOutAtUtc` is null. A scan now is its check-out, not an arrival: no selfie
+   * (Faza 1.1, N2). Absent or false in every other case; an older server never sends it.
+   */
+  carriedOver?: boolean
 }
 
 /** GET /api/attendance/me — this employee's full check-in/out history, newest first. Self-scoped
@@ -41,8 +48,9 @@ export function getMyAttendance() {
   return apiRequest<AttendanceRecord[]>('/api/attendance/me')
 }
 
-/** GET /api/attendance/me/today — just today's record (null if none yet). Cheap, single indexed row;
- *  the Scan page waits on this before opening the camera, so it must not pull the whole history. */
+/** GET /api/attendance/me/today — just today's record (null if none yet), or last night's stretch still open
+ *  (`carriedOver`). Cheap, single indexed row; the Scan page waits on this before opening the camera, so it must not
+ *  pull the whole history. */
 export function getMyToday() {
   return apiRequest<AttendanceRecord | null>('/api/attendance/me/today')
 }

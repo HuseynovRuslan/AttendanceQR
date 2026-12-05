@@ -997,42 +997,47 @@ export function ScanPage() {
    * that has not arrived is as optional as it gets. Guessing "at work" costs at most a selfie nobody
    * needed; guessing "finished" costs a day's pay.
    */
-  function withQueued(info: TodayInfo, queued: QueuedScan[]): TodayInfo {
+  function withQueued(info: TodayInfo, queued: QueuedScan[], record: AttendanceRecord | null = null): TodayInfo {
     if (info.kind === 'loading' || info.kind === 'completed') return info
     // The home card's reading of the queue and of last night — the same facts, read by the same rules (dayRules) — so
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against
     // today alone: a 02:00 exit kept on the phone became «Giriş: 02:00 (📴 telefonda) — hələ çıxış etməmisiniz», and on
     // «Elastik» the second tap that invites opens a new session on the server.
-    const rules = dayRules(dayFacts())
-    const state: TodayState = info.kind === 'in-progress'
+    const rules = dayRules(dayFacts(record))
+    // Last night's stretch is not today's: as on Home, it is read as last night (nightAt) — which also asks again
+    // whether it still closes now, for an answer the phone kept from this morning.
+    const state: TodayState = info.kind === 'in-progress' && !info.night
       ? { kind: 'in', checkIn: info.checkInAtUtc }
       // Unknown stays unknown but for last night's way out: anything else a queued tap could be either.
-      : { kind: 'none', ...(info.unknown ? { unknown: info.unknown } : {}), ...(info.again ? { again: 'second' as const } : {}) }
+      : { kind: 'none', ...(info.kind === 'none' && info.unknown ? { unknown: info.unknown } : {}), ...(info.kind === 'none' && info.again ? { again: 'second' as const } : {}) }
     const day = withPendingScans(state, queued, todayStr(), rules)
     if (day.kind === 'done')
       return { kind: 'completed', checkInAtUtc: day.checkIn, checkOutAtUtc: day.checkOut, pending: true }
     if (day.kind === 'in' && day.pending)
       return { kind: 'in-progress', checkInAtUtc: day.checkIn, pending: true }
+    if (day.kind === 'in') return info
     // Nothing of today's, and last night's stretch still open now: this scan is its check-out, as Home's night card
     // says — not an arrival with a selfie (N2).
-    const night = info.kind === 'none' && !info.again ? rules.nightAt(new Date()) : null
+    const night = day.kind === 'none' && !day.again ? rules.nightAt(new Date()) : null
     if (night) return { kind: 'in-progress', checkInAtUtc: night.checkIn, night: true }
-    return info
+    // A night that no longer closes (kept since this morning, and it is past noon now): today has nothing yet.
+    return info.kind === 'in-progress' ? { kind: 'none' } : info
   }
 
   /**
    * What the phone knows of this person's days: what it kept (lib/todayCache — Home's last word, and this screen's), with
-   * the profile this screen has just loaded in front of it.
+   * the profile this screen has just loaded and the server's answer about today in front of it.
    */
-  function dayFacts(): DayFacts | null {
+  function dayFacts(record: AttendanceRecord | null = null): DayFacts | null {
     const kept = knownDayFacts(decodeJwt(getToken() ?? '')?.sub ?? null)
     const me = profileRef.current
-    if (!kept && !me) return null
+    if (!kept && !me && !record) return null
+    const rows = kept?.records ?? []
     return {
       shiftStart: me ? me.shiftStart : kept?.shiftStart,
       shiftEnd: me ? me.shiftEnd : kept?.shiftEnd,
       isFlexible: me ? me.isFlexible : kept?.isFlexible,
-      records: kept?.records ?? [],
+      records: record ? [...rows.filter((r) => !(r.attendanceDate === record.attendanceDate && r.checkInAtUtc === record.checkInAtUtc)), record] : rows,
     }
   }
 
@@ -1043,12 +1048,16 @@ export function ScanPage() {
     // misattribution the queue's own employeeId stamp exists to prevent.
     const me = decodeJwt(getToken() ?? '')?.sub ?? null
     const queued = await scansFor(me).catch(() => [] as QueuedScan[])
-    const settle = (info: TodayInfo, asOf: number | null = null) => {
+    // The server's answer about today, or that there was none to be had. The answer goes on to withQueued as well: it may
+    // be last night's row, carried over (N2), and the rules read last night from it.
+    const settle = (heard: AttendanceRecord | null | { unknown: 'offline' | 'server' }, asOf: number | null = null) => {
+      const answer = heard && 'unknown' in heard ? null : heard
+      const info: TodayInfo = heard && 'unknown' in heard ? { kind: 'none', unknown: heard.unknown } : recordToTodayInfo(answer ?? undefined)
       // The day as it was when the screen opened: the one read again after the scan already contains it.
       if (!timingHas('today')) timingNote('day', info.kind === 'none' && info.again ? 'again' : info.kind)
       timingMark('today')
       setTodayAsOf(asOf)
-      setToday(withQueued(info, queued))
+      setToday(withQueued(info, queued, answer))
     }
     // Home asks the server about today and, with no check-in yet, comes straight here. That answer is
     // a moment old; asking the same question again was a whole round trip before the checks could
@@ -1059,7 +1068,7 @@ export function ScanPage() {
       const known = knownToday(me)
       const age = known ? Date.now() - known.atMs : -1
       if (known && age >= 0 && age < FRESH_TODAY_MS) {
-        settle(recordToTodayInfo(known.record ?? undefined))
+        settle(known.record)
         return
       }
     }
@@ -1069,8 +1078,8 @@ export function ScanPage() {
     const fallback = () => {
       timingNote('todayFallback', true)
       const known = knownToday(me)
-      if (known) settle(recordToTodayInfo(known.record ?? undefined), known.atMs)
-      else settle({ kind: 'none', unknown: whyUnreachable() })
+      if (known) settle(known.record, known.atMs)
+      else settle({ unknown: whyUnreachable() })
     }
     try {
       // Bounded: a request that never settles used to leave `today` on 'loading' forever, and the
@@ -1097,7 +1106,7 @@ export function ScanPage() {
               heardToday(me, late.data ?? null)
               if (!mountedRef.current || flowRef.current || scanDoneRef.current) return
               setTodayAsOf(null)
-              setToday(withQueued(recordToTodayInfo(late.data ?? undefined), queued))
+              setToday(withQueued(recordToTodayInfo(late.data ?? undefined), queued, late.data ?? null))
             })
             .catch(() => { /* the phone's answer stands */ })
         }
@@ -1110,7 +1119,7 @@ export function ScanPage() {
         return
       }
       heardToday(me, data ?? null)
-      settle(recordToTodayInfo(data ?? undefined))
+      settle(data ?? null)
     } catch {
       fallback()
     }
@@ -1525,6 +1534,21 @@ export function ScanPage() {
   }
 
   /**
+   * The selfie for a scan that turned out to be an arrival after it began as a check-out: «Elastik qrafik», answered
+   * «new» to the long-session question. The same capture a check-in has — skipped for somebody exempt, and never for a
+   * closed screen — and, like it, never a reason for the scan not to go: null when there is none.
+   */
+  async function arrivalSelfie(): Promise<string | null> {
+    if (profileRef.current?.photoRequired === false || !mountedRef.current) return null
+    photoRef.current = 'wanted'
+    setPhase('photo')
+    const photo = await captureSelfie(openSelfieCamera())
+    photoRef.current = photo ? 'taken' : mountedRef.current ? 'failed' : 'wanted'
+    if (!photo) timingNote('noPhoto', noPhotoRef.current ?? 'error')
+    return photo
+  }
+
+  /**
    * «Elastik qrafik»: «finishing the session you started at 18:00?» — resolves with the answer. Asked only when the
    * session has run long (FlexibleScanRules.ConfirmAfterHours); the server decides that, never the phone.
    * Null when the screen was closed instead: only the person can say which it was, so nothing is sent.
@@ -1876,6 +1900,9 @@ export function ScanPage() {
             })
             return
           }
+          // «new» makes this scan an arrival, and an arrival carries its selfie. Last night's session is a check-out by
+          // the phone's reading (N2), so none was taken — it is taken now, before the scan goes back with the answer.
+          if (longSession === 'new' && !photoBase64) photoBase64 = await arrivalSelfie()
           setPhase('processing')
           continue
         }
@@ -2490,6 +2517,10 @@ function TodayBanner({ today, asOf }: { today: TodayInfo; asOf: number | null })
 
 function recordToTodayInfo(record: AttendanceRecord | undefined): TodayInfo {
   if (!record?.checkInAtUtc) return { kind: 'none' }
+  // Last night's stretch, still open, which /me/today carries over because a scan now closes it (N2). This scan is its
+  // check-out: no selfie, no «İndi şəkil çəkiləcək». It used to be invisible here — /me/today said only «nothing today»
+  // — and a night worker checking out in the morning was photographed as if arriving: 48 times on 05.12, 00:00–09:00.
+  if (record.carriedOver && !record.checkOutAtUtc) return { kind: 'in-progress', checkInAtUtc: record.checkInAtUtc, night: true }
   if (!record.checkOutAtUtc) return { kind: 'in-progress', checkInAtUtc: record.checkInAtUtc }
   // Closed, but the server would open another stretch now — back at the centre after a field visit,
   // or a split shift's second window. Reading this as «completed» kept the camera shut on exactly the

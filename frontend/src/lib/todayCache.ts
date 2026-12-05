@@ -141,7 +141,8 @@ export function rememberCheckOut(
   if (!kept.records.some(closes)) return
   writeFacts(employeeId, {
     ...kept,
-    records: kept.records.map((r) => (closes(r) ? { ...r, checkOutAtUtc: out.checkOutAtUtc ?? null } : r)),
+    // Closed, it is no longer a stretch the server carries over (N2).
+    records: kept.records.map((r) => (closes(r) ? { ...r, checkOutAtUtc: out.checkOutAtUtc ?? null, carriedOver: false } : r)),
   })
 }
 

@@ -19,6 +19,7 @@ const world = vi.hoisted(() => ({
   queue: [] as unknown[],
   records: [] as unknown[],
   today: { status: 204, data: undefined } as { status: number; data: unknown },
+  profile: null as unknown,
 }))
 
 const offline = async () => { throw new TypeError('Failed to fetch') }
@@ -26,7 +27,7 @@ const offline = async () => { throw new TypeError('Failed to fetch') }
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'e1' }) }))
 vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
-  getMyProfile: async () => (world.online ? { status: 200, data: NIGHT_WORKER } : offline()),
+  getMyProfile: async () => (world.online ? { status: 200, data: world.profile ?? NIGHT_WORKER } : offline()),
   getMyAttendance: async () => (world.online ? { status: 200, data: world.records } : offline()),
   getMySummary: async () => (world.online ? { status: 200, data: { rows: [] } } : offline()),
   getMyToday: async () => (world.online ? world.today : offline()),
@@ -77,7 +78,7 @@ function keptFromLastTime() {
 beforeEach(() => {
   // Only the clock is faked: the screen's own timers and the test's waits stay real.
   vi.useFakeTimers({ toFake: ['Date'] })
-  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined } })
+  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined }, profile: null })
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -135,5 +136,22 @@ describe('after noon, the night\'s exit (05:50) still on the phone', () => {
     renderHome()
 
     expect(await screen.findByText('ÇIXIŞ UNUDULUB')).toBeTruthy()
+  })
+})
+
+describe('/me/today carries last night over (N2)', () => {
+  it('a night covered by a day worker is shown as the night it is — only the server knew it was one', async () => {
+    // Own hours 09:00–18:00, a night covered 22:00–06:00: the profile cannot say «night», the server's answer does.
+    vi.setSystemTime(new Date('2026-12-05T02:00:00Z')) // 06:00 on the 5th
+    const coverIn = '2026-12-04T18:00:00.000Z'
+    world.profile = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }
+    world.records = [{ recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: coverIn, checkOutAtUtc: null }]
+    world.today = { status: 200, data: { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: coverIn, checkOutAtUtc: null, carriedOver: true } }
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+    renderHome()
+
+    await screen.findByText(/Gecə növbəsi/)
+    expect(screen.getByText('Çıxış üçün skan et')).toBeTruthy()
+    expect(screen.queryByText('Hələ giriş etməmisiniz')).toBeNull()
   })
 })
