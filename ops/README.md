@@ -142,8 +142,9 @@ then. So from the moment the backend stops answering to the restart:
 
 and then about 50 s more until it answers again: the stop grace, and the ~20 s start.
 
-A restart is `docker restart` — SIGTERM, then 30 s (the backend's `stop_grace_period`) to finish what it
-is doing — never a kill or a removal. The cooldown starts only once the restart went through: a restart
+A restart is `docker restart` — SIGTERM, then 35 s (the backend's `stop_grace_period`, past .NET's own
+30 s shutdown timeout) to finish what it is doing — never a kill or a removal. The cooldown starts only
+once the restart went through: a restart
 command that fails is reported as such, and the next run tries again. Every restart is reported, helped
 or not; after one it waits up to ~2 min for `/health` before reporting "STILL DOWN".
 

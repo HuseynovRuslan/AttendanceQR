@@ -302,7 +302,7 @@ PROBE_TIMEOUT=10    # above Caddy's 8 s lb_try_duration, so a dead backend reads
 DECIDE_AFTER=60     # seconds a failure must have lasted before anything is done about it
 PEAK_OUTAGE_MIN=4
 COOLDOWN_MIN=15
-STOP_GRACE=30       # docker restart -t — the backend's stop_grace_period in docker-compose.prod.yml
+STOP_GRACE=35       # docker restart -t — the backend's stop_grace_period in docker-compose.prod.yml
 STREAK_GAP_MIN=5    # runs come every minute; sightings further apart are not one streak — runs were skipped (a
                     # deploy), and nobody saw what happened in between
 RESTARTED_AT="$STATE_DIR/api.restarted-at"   # epoch of the last automatic restart that went through

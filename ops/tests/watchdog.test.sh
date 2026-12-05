@@ -254,7 +254,7 @@ at 12:01; health 502 502 502 ok
 run_watchdog
 expect_eq "$(restarts)" "1" "a minute of 502s restarts the backend"
 expect_eq "$(probes)" "7" "three probes a run, then one after the restart"
-did "docker restart -t 30 attendanceqr-backend-1" && t_ok || t_no "the restart is docker restart with a 30 s stop grace"
+did "docker restart -t 35 attendanceqr-backend-1" && t_ok || t_no "the restart is docker restart with a 35 s stop grace"
 alerted "backend restarted and recovered" && t_ok || t_no "a restart that worked is reported"
 state_has api.restarted-at && t_ok || t_no "the restart is remembered for the cooldown"
 state_has api.streak.down && t_no "a recovered API ends the failing streaks" || t_ok
