@@ -26,6 +26,8 @@ public sealed class SummaryRebuildWorker : BackgroundService
     private readonly ISummaryRebuildQueue _queue;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SummaryRebuildWorker> _logger;
+    // When each company's «gave up» line was last written; only this worker's own loop touches it.
+    private readonly Dictionary<Guid, DateTime> _givenUpLogged = new();
 
     public SummaryRebuildWorker(ISummaryRebuildQueue queue, IServiceScopeFactory scopeFactory, ILogger<SummaryRebuildWorker> logger)
     {
@@ -55,12 +57,17 @@ public sealed class SummaryRebuildWorker : BackgroundService
             {
                 try
                 {
+                    // Through PlanRebuilds since Faza 1: the scan now also leaves a durable note for its day (so a restart
+                    // cannot lose the request), and a rebuild that holds is what clears it. One that fails keeps the note
+                    // and counts the attempt; the sweep below tries it again.
                     using var scope = _scopeFactory.CreateScope();
                     scope.ServiceProvider.GetRequiredService<ITenantContext>().Resolve(tenantId);
-                    var count = await scope.ServiceProvider.GetRequiredService<IDailySummaryService>()
-                        .GenerateForDateAsync(date, stoppingToken);
-                    _logger.LogInformation("SummaryRebuild: {Date} rebuilt for tenant {Tenant} ({Count} rows) after a late scan",
-                        date, tenantId, count);
+                    var (rebuilt, pending) = await PlanRebuilds.RunAsync(
+                        scope.ServiceProvider.GetRequiredService<AppDbContext>(),
+                        scope.ServiceProvider.GetRequiredService<IDailySummaryService>(),
+                        [date], _logger, stoppingToken);
+                    _logger.LogInformation("SummaryRebuild: {Date} for tenant {Tenant} after a late scan: {Rebuilt} rebuilt, {Pending} still waiting",
+                        date, tenantId, rebuilt, pending);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -86,6 +93,16 @@ public sealed class SummaryRebuildWorker : BackgroundService
                 using var scope = _scopeFactory.CreateScope();
                 scope.ServiceProvider.GetRequiredService<ITenantContext>().Resolve(tenantId);
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                // A note past its fiftieth attempt is no longer tried — say so loudly, at most once an hour per company: a
+                // day whose summary cannot be rebuilt is one the tabel and the payroll read wrong (Faza 1, monitoring).
+                var givenUp = await db.PendingSummaryRebuilds.CountAsync(r => r.Attempts >= 50, ct);
+                if (givenUp > 0
+                    && (!_givenUpLogged.TryGetValue(tenantId, out var last) || DateTime.UtcNow - last > TimeSpan.FromHours(1)))
+                {
+                    _givenUpLogged[tenantId] = DateTime.UtcNow;
+                    _logger.LogError("SummaryRebuild: GAVE UP on {Count} stale days for tenant {Tenant} after 50 attempts — rebuild them by hand («Günləri yenidən hesabla»)",
+                        givenUp, tenantId);
+                }
                 var dates = await PlanRebuilds.WaitingAsync(db, PlanNoteAge, ct);
                 if (dates.Count == 0)
                     continue;

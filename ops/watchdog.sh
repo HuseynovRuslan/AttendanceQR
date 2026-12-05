@@ -34,9 +34,26 @@ mkdir -p "$STATE_DIR"
 # switch the watchdog off for good. That is the failure this guard must not introduce — a monitor
 # that can be silenced permanently by an unrelated crash is worse than one that restarts too eagerly.
 DEPLOY_LOCK="$APP_DIR/backups/.deploying"
-if [ -f "$DEPLOY_LOCK" ] && [ -n "$(find "$DEPLOY_LOCK" -mmin -20 2>/dev/null)" ]; then
+deploying() { [ -f "$DEPLOY_LOCK" ] && [ -n "$(find "$DEPLOY_LOCK" -mmin -20 2>/dev/null)" ]; }
+if deploying; then
   echo "$(date -Is) deploy in progress — skipping this run"
   exit 0
+fi
+
+# One run at a time. A run that restarts the backend takes minutes — the probes, the restart, the wait for it to
+# answer — and cron starts one every 1–5 minutes, so without this a second run would judge, and restart, a backend
+# the first one is still bringing up. The lock goes with the process: a killed run leaves nothing to clean up.
+# flock is util-linux (deploy-prod.sh relies on it too). Where it is missing the run goes ahead unlocked and says
+# so — a watchdog that switches itself off over a missing tool is the worse failure, and the restart cooldown
+# below still stops a second restart.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE_DIR/.lock"
+  if ! flock -n 9; then
+    echo "$(date -Is) the previous run is still going — skipping this one"
+    exit 0
+  fi
+else
+  echo "$(date -Is) no flock here — this run is not kept from overlapping another"
 fi
 
 # shellcheck source=/dev/null
@@ -71,21 +88,202 @@ resolved() {
   send_alert "✅ $*" || true
 }
 
-# The API, as a user meets it.
-if ! curl -fsS --max-time 10 "$HEALTH_URL" >/dev/null 2>&1; then
-  fail "API not answering — restarting backend"
-  docker restart attendanceqr-backend-1 >/dev/null 2>&1 || fail "restart failed"
-  sleep 20
-  if curl -fsS --max-time 10 "$HEALTH_URL" >/dev/null 2>&1; then
+# The API, as a user meets it — and when to restart the backend over it.
+#
+# A restart is not free. It wipes what the backend holds in memory (login lockouts, the face-match queue, the
+# summary-rebuild queue) and takes the API away for its startup, ~20 s with the R2 check — longer than Caddy's
+# 8 s retry, so in a scan peak a restart is itself an outage. It used to follow ONE failed probe, which made a
+# backend that was merely busy at 08:00 the one most likely to be restarted at 08:00. Now (ops/README.md):
+#
+#   down  — the container is not running (the container check below starts it), or PROBES probes in a row get a
+#           5xx or a refused/reset connection: restarted, at any hour. It answers nobody; nothing more to lose.
+#   slow  — PROBES probes in a row get no answer within PROBE_TIMEOUT while the container runs: restarted outside
+#           the scan peaks (07:00–09:30, 17:00–19:00 Asia/Baku). Inside them a human is told and the backend is
+#           left to work until it has failed for PEAK_OUTAGE_MIN minutes — by then it is an outage, not a busy spell.
+#   other — DNS, TLS, an unexpected status: reported, never restarted. A restart cannot fix any of them.
+#
+# Never restarted: within COOLDOWN_MIN minutes of the watchdog's own last restart (failing again that soon is not
+# something a restart fixes — a human is asked instead), a backend that started less than STARTUP_GRACE seconds
+# ago (Docker's own restart after a crash, a hand-run `compose up`: starting, not stuck), and during a deploy.
+BACKEND=attendanceqr-backend-1
+PROBES=3            # failed probes in a row before the API counts as failing; one answer in time clears it
+PROBE_GAP=5         # seconds between them
+PROBE_TIMEOUT=10    # above Caddy's 8 s lb_try_duration, so a dead backend reads as a 502, not as "slow"
+PEAK_OUTAGE_MIN=10
+COOLDOWN_MIN=15
+STARTUP_GRACE=180   # seconds — the ~3 minutes deploy-prod.sh gives a starting backend
+STREAK_GAP_MIN=15   # two failing runs further apart than this are not one outage: nobody saw the gap
+RESTARTED_AT="$STATE_DIR/api.restarted-at"     # epoch of the last automatic restart
+FAILING_SINCE="$STATE_DIR/api.failing-since"   # "<first> <last>" epochs of the failing streak
+PROBE_CLASS=""
+PROBE_DETAIL=""
+FAILING_MIN=0
+
+now() { date +%s; }
+# Minutes from epoch $1 to epoch $2, to the nearest one: runs land on cron minutes, give or take a second.
+minutes_between() { echo $(( ($2 - $1 + 30) / 60 )); }
+# A stored epoch, or nothing.
+read_epoch() {
+  local v=""
+  [ -f "$1" ] && v=$(cat "$1" 2>/dev/null)
+  [[ "$v" =~ ^[0-9]+$ ]] && echo "$v"
+  return 0
+}
+
+# The Asia/Baku minute of the day from ONE date call, or nothing when this machine cannot tell Baku time — without
+# tzdata, TZ=Asia/Baku silently answers in UTC, four hours off. The same rule as deploy-prod.sh.
+baku_minute() {
+  local h m zone
+  read -r h m zone <<<"$(TZ=Asia/Baku date '+%H %M %z')"
+  [ "$zone" = "+0400" ] || return 0
+  echo $((10#$h * 60 + 10#$m))
+}
+# 07:00–09:30 and 17:00–19:00 — or an unknown time, which counts as a peak: the careful answer for a backend that
+# is only slow is to leave it alone.
+in_peak() {
+  local m
+  m=$(baku_minute)
+  if [ -z "$m" ]; then
+    fail "this server cannot tell Baku time — counting it as a scan peak"
+    return 0
+  fi
+  { [ "$m" -ge 420 ] && [ "$m" -lt 570 ]; } || { [ "$m" -ge 1020 ] && [ "$m" -lt 1140 ]; }
+}
+
+# One request → PROBE_CLASS and PROBE_DETAIL (for the log):
+#   ok    2xx
+#   slow  curl timed out (28): the request got in and nothing came back in time
+#   down  a 5xx — Caddy's 502 once its retry gives up, /health's own 503 when it cannot reach the database — or a
+#         connection refused (7) or cut (52, 56)
+#   other anything else: could not resolve the name, TLS, a 4xx
+probe() {
+  local code rc=0
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$PROBE_TIMEOUT" "$HEALTH_URL" 2>/dev/null) || rc=$?
+  PROBE_DETAIL="curl exit $rc, HTTP ${code:-000}"
+  case "$rc:$code" in
+    0:2??) PROBE_CLASS=ok ;;
+    28:*) PROBE_CLASS=slow ;;
+    0:5?? | 7:* | 52:* | 56:*) PROBE_CLASS=down ;;
+    *) PROBE_CLASS=other ;;
+  esac
+}
+
+# Up to PROBES probes, PROBE_GAP seconds apart; the first answer in time ends it. The last failure is the verdict.
+api_answers() {
+  local i
+  for ((i = 1; i <= PROBES; i++)); do
+    probe
+    [ "$PROBE_CLASS" = ok ] && return 0
+    fail "API probe $i/$PROBES: $PROBE_CLASS ($PROBE_DETAIL)"
+    if [ "$i" -lt "$PROBES" ]; then sleep "$PROBE_GAP"; fi
+  done
+  return 1
+}
+
+# After a restart: the backend needs its startup, and until it listens every probe sits out Caddy's 8 s retry.
+api_recovers() {
+  local i
+  for ((i = 1; i <= 6; i++)); do
+    sleep 10
+    probe
+    [ "$PROBE_CLASS" = ok ] && return 0
+  done
+  return 1
+}
+
+# The failing streak across runs → FAILING_MIN. A sighting more than STREAK_GAP_MIN after the previous one starts
+# a new streak: the watchdog stood down for a deploy, or did not run, and nobody saw what happened in between.
+note_failing() {
+  local t=$1 first="" last=""
+  if [ -f "$FAILING_SINCE" ]; then read -r first last <"$FAILING_SINCE" || true; fi
+  if ! [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ ]] || [ "$first" -gt "$t" ] ||
+    [ "$(minutes_between "$last" "$t")" -gt "$STREAK_GAP_MIN" ]; then
+    first=$t
+  fi
+  printf '%s %s\n' "$first" "$t" >"$FAILING_SINCE" || true
+  FAILING_MIN=$(minutes_between "$first" "$t")
+}
+
+# Seconds since the backend container started, or nothing when Docker does not say. (GNU date reads Docker's
+# RFC 3339 time; an empty one would read as today's midnight, hence the guard.)
+up_seconds() {
+  local started epoch
+  started=$(docker inspect -f '{{.State.StartedAt}}' "$BACKEND" 2>/dev/null) || return 0
+  [ -n "$started" ] || return 0
+  epoch=$(date -d "$started" +%s 2>/dev/null) || return 0
+  [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$1" ] && echo $(($1 - epoch))
+  return 0
+}
+
+# Every probe of this run failed: decide whether a restart can help, and whether now is the time for it.
+api_failing() {
+  local t class=$PROBE_CLASS restarted since up
+  t=$(now)
+  note_failing "$t"
+
+  if [ "$class" = other ]; then
+    problem api-unreachable "API probe failing ($PROBE_DETAIL) — DNS, TLS or routing, which a backend restart cannot fix — needs a human"
+    return 0
+  fi
+
+  restarted=$(read_epoch "$RESTARTED_AT")
+  if [ -n "$restarted" ] && [ "$restarted" -le "$t" ]; then
+    since=$(minutes_between "$restarted" "$t")
+    if [ "$since" -lt "$COOLDOWN_MIN" ]; then
+      problem api-down "API failing again ($class) ${since} min after an automatic restart — no second restart within ${COOLDOWN_MIN} min — needs a human"
+      return 0
+    fi
+  fi
+
+  up=$(up_seconds "$t")
+  if [ -n "$up" ] && [ "$up" -lt "$STARTUP_GRACE" ]; then
+    if [ $((FAILING_MIN * 60)) -lt "$STARTUP_GRACE" ]; then
+      fail "API not answering ($class), but $BACKEND started ${up}s ago — still starting; leaving it"
+    else
+      # Down for longer than a start takes, yet always "just started": it is crash-looping, and restarting it on
+      # top of Docker's own restarts changes nothing.
+      problem api-down "API not answering for ${FAILING_MIN} min and $BACKEND keeps starting over (last ${up}s ago) — crash loop? docker logs $BACKEND — needs a human"
+    fi
+    return 0
+  fi
+
+  if [ "$class" = slow ] && in_peak && [ "$FAILING_MIN" -lt "$PEAK_OUTAGE_MIN" ]; then
+    problem api-slow "API slow: no answer within ${PROBE_TIMEOUT}s on $PROBES probes in a row, backend running — left alone during the scan peak; restarted if it lasts ${PEAK_OUTAGE_MIN} min"
+    return 0
+  fi
+
+  # The probes take most of a minute; a deploy that began meanwhile must not have its backend restarted under it.
+  if deploying; then
+    fail "a deploy began during this run — leaving the backend to it"
+    return 0
+  fi
+
+  fail "API not answering ($class: $PROBE_DETAIL; failing for ${FAILING_MIN} min) — restarting backend"
+  echo "$t" >"$RESTARTED_AT" || true
+  docker restart "$BACKEND" >/dev/null 2>&1 || fail "restart failed"
+  if api_recovers; then
+    rm -f "$FAILING_SINCE" || true
     # Still worth telling someone: the API went down and something had to restart it. A self-healing
     # event that nobody hears about is how a daily crash goes unnoticed for a month.
-    problem api-restarted "API was not answering — backend restarted and recovered"
+    problem api-restarted "API was not answering ($class) — backend restarted and recovered"
   else
     problem api-down "API STILL DOWN after a restart — needs a human"
   fi
-else
+}
+
+backend_state=$(docker inspect -f '{{.State.Status}}' "$BACKEND" 2>/dev/null || echo missing)
+if [ "$backend_state" != running ]; then
+  # Down beyond doubt, and nothing left to lose: the container check below starts it, in this same run.
+  note_failing "$(now)"
+  fail "API: $BACKEND is $backend_state — the container check below starts it"
+elif api_answers; then
+  rm -f "$FAILING_SINCE" || true
   resolved api-down "API is answering again"
   resolved api-restarted "API healthy"
+  resolved api-slow "API answers in time again"
+  resolved api-unreachable "API is reachable again"
+else
+  api_failing
 fi
 
 # Any container that stopped and did not come back.

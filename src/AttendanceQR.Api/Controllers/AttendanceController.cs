@@ -714,6 +714,16 @@ public class AttendanceController : ControllerBase
     /// </summary>
     private (int? Accuracy, bool? Mock) _place;
 
+    /// <summary>
+    /// This scan's transaction, and the lock on the person scanning (Faza 1, 04.12.2026 — see <see cref="ScanUnitOfWork"/>).
+    /// Open from the moment the scan knows who is scanning until the record is saved, or until the answer when no record
+    /// is saved. A field for the same reason <see cref="_place"/> is one: it describes this one request.
+    /// </summary>
+    private ScanUnitOfWork? _scanWork;
+
+    /// <summary>The scan's idempotency key and a digest of what it asked for (Faza 1, audit P2-d; see ProcessedScan).</summary>
+    private (Guid? Id, string Hash) _ledger;
+
     // The photo is 2 MB at most once decoded (DecodeImage's check) — under 2.8 MB as base64 in JSON. Anything bigger is
     // refused before it is read into memory, not after (audit 03.12.2026, P2-6). A real selfie is 40–100 KB.
     [HttpPost("scan")]
@@ -728,6 +738,40 @@ public class AttendanceController : ControllerBase
 
         // Identity comes from the authenticated JWT ("sub" claim), never from the body.
         var employeeId = User.EmployeeId();
+
+        // From here on, one scan of this person at a time, and what it decides written in one transaction (Faza 1,
+        // 04.12.2026 — ScanUnitOfWork). A scan that throws writes nothing: the phone's «Serverdə xəta» is then the truth.
+        _ledger = (request.ClientScanId, LedgerHash(request));
+        try
+        {
+            _scanWork = await ScanUnitOfWork.BeginAsync(_db, employeeId, HttpContext.RequestAborted);
+        }
+        catch (ScanBusyException)
+        {
+            // Another scan of this person is still being written. 503 is what the phone keeps and sends again — with the
+            // same id, so if the other one was this very scan, the retry is answered by the ledger.
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
+        try
+        {
+            var answer = await ScanAsync(request, employeeId, ip);
+            await _scanWork.CommitAsync();
+            return answer;
+        }
+        finally
+        {
+            await _scanWork.DisposeAsync();
+            _scanWork = null;
+        }
+    }
+
+    private async Task<IActionResult> ScanAsync(ScanRequest request, Guid employeeId, string? ip)
+    {
+        // A scan this server has already recorded is answered with what it did, before anything else is looked at —
+        // its kiosk code may have expired since, the person may have moved branch, and none of that changes a scan that
+        // was recorded (Faza 1, audit P2-d). Under the lock above, so two sends of one scan cannot both be new.
+        if (await LedgerAnswerAsync(employeeId, ip) is { } recorded)
+            return recorded;
 
         // 1. WHERE this scan is for. Normally the QR says: it is signed, it names the branch, and it
         //    carries the version an admin bumps to revoke a poster. A branch with no poster
@@ -781,14 +825,7 @@ public class AttendanceController : ControllerBase
             return Unauthorized(new { error = "EmployeeNotFoundOrInactive" });
         }
 
-        // Idempotency: a replayed offline scan (re-sent from the queue, or a scan whose response was
-        // lost) carries the same client id it was first sent with. If we've already processed it, don't
-        // create a second check-in/out — tell the client it's already recorded so it drops the queue item.
-        if (request.ClientScanId is Guid seenScanId
-            && await _db.ProcessedScans.AnyAsync(p => p.ClientScanId == seenScanId))
-        {
-            return Ok(new { action = "AlreadyRecorded", alreadyProcessed = true });
-        }
+        // (Idempotency — a replay of a scan already recorded — is answered first thing in ScanAsync.)
 
         // 4. Geofence — must be within the location's radius (token carries the LocationId).
         //    Checked BEFORE the device on purpose: an unrecognised device may only be adopted once we
@@ -1384,6 +1421,11 @@ public class AttendanceController : ControllerBase
         // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it.
         var notice = _outbox is null ? null
             : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc);
+        // The idempotency row and the audit line ride in the record's own commit — all three, or none (Faza 1, audit P2-b
+        // and P2-c). They were commits of their own after it: when one of them failed, an arrival that WAS saved was
+        // answered «Serverdə xəta», or stood without the row that tells its replay it is a replay.
+        var ledger = StageLedger(clientScanId, employee.Id, "CheckIn", record, nowUtc);
+        var line = StageAudit(employee.Id, AuditEventType.CheckInSuccess, qrless ? "Qrless" : null, ip);
 
         bool saved;
         try
@@ -1415,15 +1457,15 @@ public class AttendanceController : ControllerBase
             _db.Entry(record).State = EntityState.Detached;
             if (notice is not null)
                 _db.Entry(notice).State = EntityState.Detached;
+            Detach(ledger);
+            Detach(line);
+            // What the database refused may be the scan id rather than the day: another request recorded this very scan.
+            // The ledger answers that one, with what it did.
+            if (await LedgerAnswerAsync(employee.Id, ip) is { } recorded)
+                return recorded;
             await WriteAuditAsync(employee.Id, AuditEventType.CheckInRejected, "DuplicateCheckIn", ip);
             return Conflict(new { error = "DuplicateCheckIn" });
         }
-        if (notice is not null)
-            _outbox!.Hint(_db.CurrentTenantId);
-
-        // Mark this scan processed so a replay of the same offline queue item doesn't check in twice.
-        await RecordProcessedScanAsync(clientScanId, employee.Id);
-        RebuildIfPast(today);
 
         // Photo audit — strictly best-effort and AFTER the check-in has been committed, so a storage
         // failure can never block or roll back attendance. The photo is persisted to the DURABLE
@@ -1437,33 +1479,57 @@ public class AttendanceController : ControllerBase
         // loaded the record milliseconds after the scan, long before the verdict, and seeded the reference from a
         // ceiling or a crowd anyway.
         var holdForFaceCheck = qrless && _faceMatch.Enabled && string.IsNullOrEmpty(employee.ReferencePhotoKey);
+        // Queued inside the scan's transaction, on a savepoint of its own: committed with the check-in — never a recorded
+        // arrival whose accepted selfie was lost between two commits — and when the insert fails, only that savepoint is
+        // rolled back and the arrival is committed without it.
         var pendingPhoto = await TryQueueCheckInPhotoAsync(employee, record, photoBase64, holdForFaceCheck);
         var photoAccepted = pendingPhoto is not null;
 
-        // With no poster there was no walk to a fixed point, so the selfie is the only anchor left —
-        // and an anchor nobody sees does not hold. On a QR-less check-in the face is compared NOW and
-        // the verdict goes back to the screen the person is looking at. It is still not a gate: a
-        // mismatch is recorded and flagged red for the manager, through the same board flag and
-        // warning tools any other flag gets, because a hard block turns one bad photograph into a lost
-        // day of pay. The background worker re-runs the same comparison after the upload; one
-        // duplicate Rekognition call for the handful of people this applies to is the price of keeping
-        // a single code path for the stored verdict.
+        // Last before the commit: the note's row is locked from its upsert to the commit, and every scan on the same past
+        // day — a crew's offline replays at 08:00 — queues on that lock, so it is held for the commit and nothing else.
+        await NoteStaleDayAsync(today);
+
+        // Saved. From here on nothing can change the answer: what follows either succeeds or is left out of it.
+        await CommitScanWorkAsync();
+        if (notice is not null)
+            _outbox!.Hint(_db.CurrentTenantId);
+        // The worker has no request to resolve a tenant from, so hand it the one this record was just written under —
+        // after the commit, so it never looks for a row it cannot see yet. Losing the hint costs one poll, nothing more.
+        if (pendingPhoto is not null && !holdForFaceCheck)
+            _photoQueue.HintReady(new PhotoUploadHint(_db.CurrentTenantId, pendingPhoto.Id));
+
         FaceMatchStatus? faceVerdict = null;
         int? faceScore = null;
-        if (qrless)
-            (faceVerdict, faceScore) = await CompareFaceNowAsync(employee, record, photoAccepted ? photoBase64 : null);
-        if (holdForFaceCheck && pendingPhoto is not null)
-            await ReleaseHeldPhotoAsync(pendingPhoto);
+        int? openDays = null;
+        try
+        {
+            // With no poster there was no walk to a fixed point, so the selfie is the only anchor left —
+            // and an anchor nobody sees does not hold. On a QR-less check-in the face is compared NOW and
+            // the verdict goes back to the screen the person is looking at. It is still not a gate: a
+            // mismatch is recorded and flagged red for the manager, through the same board flag and
+            // warning tools any other flag gets, because a hard block turns one bad photograph into a lost
+            // day of pay. The background worker re-runs the same comparison after the upload; one
+            // duplicate Rekognition call for the handful of people this applies to is the price of keeping
+            // a single code path for the stored verdict.
+            if (qrless)
+                (faceVerdict, faceScore) = await CompareFaceNowAsync(employee, record, photoAccepted ? photoBase64 : null);
+            if (holdForFaceCheck && pendingPhoto is not null)
+                await ReleaseHeldPhotoAsync(pendingPhoto);
 
-        // "Qrless" in the audit row is what distinguishes this check-in later — no poster was read.
-        await WriteAuditAsync(employee.Id, AuditEventType.CheckInSuccess, qrless ? "Qrless" : null, ip);
-
-        // How many PAST days this employee left open (checked in, never out). Those days count as zero
-        // hours, so the check-in card can show the running cost — the nudge that breaks the habit
-        // without auto-closing anything or asking for a reason.
-        var openDays = await _db.AttendanceRecords.CountAsync(r =>
-            r.EmployeeId == employee.Id && r.AttendanceDate < today
-            && r.CheckInAtUtc != null && r.CheckOutAtUtc == null);
+            // How many PAST days this employee left open (checked in, never out). Those days count as zero
+            // hours, so the check-in card can show the running cost — the nudge that breaks the habit
+            // without auto-closing anything or asking for a reason.
+            openDays = await _db.AttendanceRecords.CountAsync(r =>
+                r.EmployeeId == employee.Id && r.AttendanceDate < today
+                && r.CheckInAtUtc != null && r.CheckOutAtUtc == null);
+        }
+        catch (Exception ex)
+        {
+            // The arrival is committed. A count or a verdict that could not be had is left out of the card; it is never
+            // turned into an error for an arrival that was recorded (Faza 1, audit P2-c). The face verdict is still
+            // decided — by FaceMatchWorker, after the upload.
+            _logger.LogWarning(ex, "Check-in {RecordId} is saved; an after-step failed and was left out of the answer", record.Id);
+        }
 
         return Ok(new
         {
@@ -1678,11 +1744,7 @@ public class AttendanceController : ControllerBase
             await _db.SaveChangesAsync();
             _photoQueue.MarkEnqueued();
             _photoQueue.PendingDelta(+1);
-
-            // The worker has no request to resolve a tenant from, so hand it the one this record was
-            // just written under. Losing the hint costs one poll interval, nothing more.
-            if (!hold)
-                _photoQueue.HintReady(new PhotoUploadHint(_db.CurrentTenantId, pending.Id));
+            // The worker is told by the caller once the scan's transaction is committed (CheckInAsync).
             return pending;
         }
         catch (Exception ex)
@@ -1750,6 +1812,9 @@ public class AttendanceController : ControllerBase
         // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it.
         var notice = _outbox is null ? null
             : await _outbox.StageAsync(_db, NotificationEventKinds.CheckOut, record, nowUtc);
+        // With the check-out, in its commit: the idempotency row and the audit line (Faza 1 — see CheckInAsync).
+        StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
+        StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
         try
         {
             await _db.SaveChangesAsync();
@@ -1762,12 +1827,14 @@ public class AttendanceController : ControllerBase
             notice = null;
             await _db.SaveChangesAsync();
         }
+
+        await NoteStaleDayAsync(record.AttendanceDate);
+
+        // Saved: nothing after this changes the answer.
+        await CommitScanWorkAsync();
         if (notice is not null)
             _outbox!.Hint(_db.CurrentTenantId);
-        await RecordProcessedScanAsync(clientScanId, employee.Id);
-        RebuildIfPast(record.AttendanceDate);
 
-        await WriteAuditAsync(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
         return Ok(new
         {
             action = "CheckOut",
@@ -1789,32 +1856,134 @@ public class AttendanceController : ControllerBase
     /// A scan landed on a day that is already summarised — an offline one sent late, or a night's
     /// check-out in the morning. Ask for that day's stored summary to be rebuilt, or the tabel and the
     /// payroll keep reading it as it was at 00:30. See <see cref="ISummaryRebuildQueue"/>.
+    ///
+    /// Durable since Faza 1 (04.12.2026, audit P2-h). The request lived only in memory, and a deploy or a restart in
+    /// the seconds before its rebuild lost it: the day stayed Qayıb with the record on the books. It is now ALSO a
+    /// <see cref="PendingSummaryRebuild"/> note, written in the scan's own transaction — the same note a plan change
+    /// leaves, which SummaryRebuildWorker sweeps until the day is rebuilt. On a savepoint of its own: a note that cannot
+    /// be written never costs the scan (the in-memory request still rebuilds the day). An existing note is touched, so a
+    /// rebuild that began before this scan does not clear it (PlanRebuilds.RunAsync).
     /// </summary>
-    private void RebuildIfPast(DateOnly date)
+    private async Task NoteStaleDayAsync(DateOnly date)
     {
-        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
-        if (date < localToday)
-            _summaryRebuild?.Request(_db.CurrentTenantId, date);
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
+        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone));
+        if (date >= localToday)
+            return;
+        var tenantId = _db.CurrentTenantId;
+
+        Exception? failed;
+        if (_db.Database.IsNpgsql())
+        {
+            Task Upsert() => _db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "PendingSummaryRebuilds" ("Id", "TenantId", "Date", "RequestedAtUtc", "Attempts")
+                VALUES ({Guid.NewGuid()}, {tenantId}, {date}, {nowUtc}, 0)
+                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc", "Attempts" = 0
+                """);
+            failed = _scanWork is { } work
+                ? await work.TryOnSavepointAsync("stale_day", Upsert)
+                : await GuardedAsync(Upsert);
+        }
+        else
+        {
+            failed = await GuardedAsync(async () =>
+            {
+                var note = await _db.PendingSummaryRebuilds.FirstOrDefaultAsync(r => r.Date == date);
+                if (note is null)
+                    _db.PendingSummaryRebuilds.Add(new PendingSummaryRebuild { Date = date, RequestedAtUtc = nowUtc });
+                else
+                    (note.RequestedAtUtc, note.Attempts) = (nowUtc, 0);
+                await _db.SaveChangesAsync();
+            });
+        }
+        if (failed is not null)
+            _logger.LogWarning(failed, "Stale day {Date}: the durable note could not be written; the in-memory request still rebuilds it", date);
+
+        _summaryRebuild?.Request(tenantId, date);
     }
 
-    // Records the idempotency marker for a scan that carried a client id. Best-effort and isolated from
-    // the check-in/out it follows: on a unique-index race (the same offline item sent twice at once) the
-    // duplicate is detached and swallowed, since the record it protects is already committed.
-    private async Task RecordProcessedScanAsync(Guid? clientScanId, Guid employeeId)
+    private static async Task<Exception?> GuardedAsync(Func<Task> work)
     {
-        if (clientScanId is not Guid id)
-            return;
-
-        var entry = _db.ProcessedScans.Add(new ProcessedScan { ClientScanId = id, EmployeeId = employeeId });
         try
         {
-            await _db.SaveChangesAsync();
+            await work();
+            return null;
         }
-        catch (DbUpdateException)
+        catch (Exception ex)
         {
-            entry.State = EntityState.Detached;
+            return ex;
         }
     }
+
+    /// <summary>
+    /// The answer for a scan id this server has already recorded: what the first send did — «AlreadyRecorded» with its
+    /// action and time, so a phone whose answer was lost learns what happened — or, when the id comes back with another
+    /// person or another scan, a refusal by name («ClientScanIdConflict»), never «recorded» for a tap that recorded
+    /// nothing of theirs. Null when the id is new, or the scan carries none. The lookup is the company's own: the ledger
+    /// is tenant-filtered like everything else (Faza 1, audit P2-d).
+    /// </summary>
+    private async Task<IActionResult?> LedgerAnswerAsync(Guid employeeId, string? ip)
+    {
+        if (_ledger.Id is not Guid id)
+            return null;
+        var row = await _db.ProcessedScans.AsNoTracking().FirstOrDefaultAsync(p => p.ClientScanId == id);
+        if (row is null)
+            return null;
+        // A row written before 04.12.2026 carries no digest: it is answered by the person alone, as it always was.
+        if (row.EmployeeId != employeeId || (row.RequestHash is not null && row.RequestHash != _ledger.Hash))
+        {
+            await WriteAuditAsync(employeeId, AuditEventType.CheckInRejected, "ClientScanIdConflict", ip);
+            return Conflict(new { error = "ClientScanIdConflict" });
+        }
+        return Ok(new
+        {
+            action = "AlreadyRecorded",
+            alreadyProcessed = true,
+            recordedAction = row.RecordedAction,
+            recordedAtUtc = row.RecordedAtUtc,
+        });
+    }
+
+    /// <summary>What a scan asked for, as the ledger compares it: the poster's code and the device. Not the position or the
+    /// photo — a replay sends those again exactly as they were, and they say nothing about WHICH scan this is.</summary>
+    private static string LedgerHash(ScanRequest request) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{request.QrToken ?? ""}\n{request.DeviceFingerprint}"))).ToLowerInvariant();
+
+    /// <summary>Adds the idempotency row for this scan to the save that writes its record (not saved here).</summary>
+    private ProcessedScan? StageLedger(Guid? clientScanId, Guid employeeId, string action, AttendanceRecord record, DateTime atUtc)
+    {
+        if (clientScanId is not Guid id)
+            return null;
+        var row = new ProcessedScan
+        {
+            ClientScanId = id,
+            EmployeeId = employeeId,
+            RecordedAction = action,
+            RecordId = record.Id,
+            RecordedAtUtc = atUtc,
+            RequestHash = _ledger.Hash,
+        };
+        _db.ProcessedScans.Add(row);
+        return row;
+    }
+
+    /// <summary>Adds an audit line to the next save (not saved here).</summary>
+    private AuditLog StageAudit(Guid? employeeId, AuditEventType eventType, string? reason, string? ip)
+    {
+        var line = new AuditLog { EmployeeId = employeeId, EventType = eventType, Reason = reason, IpAddress = ip };
+        _db.AuditLogs.Add(line);
+        return line;
+    }
+
+    private void Detach(object? entity)
+    {
+        if (entity is not null && _db.Entry(entity).State == EntityState.Added)
+            _db.Entry(entity).State = EntityState.Detached;
+    }
+
+    /// <summary>Commits the scan's transaction once its record is saved (see ScanUnitOfWork); a no-op outside a scan.</summary>
+    private Task CommitScanWorkAsync() => _scanWork?.CommitAsync() ?? Task.CompletedTask;
 
     /// <summary>
     /// The hours that apply to this employee ON THIS DATE: the shift they covered that day if an
@@ -2007,13 +2176,7 @@ public class AttendanceController : ControllerBase
 
     private async Task WriteAuditAsync(Guid? employeeId, AuditEventType eventType, string? reason, string? ip)
     {
-        _db.AuditLogs.Add(new AuditLog
-        {
-            EmployeeId = employeeId,
-            EventType = eventType,
-            Reason = reason,
-            IpAddress = ip
-        });
+        StageAudit(employeeId, eventType, reason, ip);
         await _db.SaveChangesAsync();
     }
 }

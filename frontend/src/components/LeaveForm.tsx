@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { IconCheck, IconX } from './icons'
 import { matchesSearch } from '../lib/searchFold'
+import { companyDate } from '../lib/att'
 
 /**
  * Filing a leave, permission or rest day — the one form both the admin and the manager use.
@@ -51,7 +52,8 @@ export interface LeaveSubmitResult {
 function isoToday(offsetDays = 0): string {
   const d = new Date()
   d.setDate(d.getDate() + offsetDays)
-  return d.toISOString().slice(0, 10)
+  // The company's date: UTC's is still yesterday from 00:00 to 04:00 in Baku (audit P1-C).
+  return companyDate(d)
 }
 
 export function LeaveForm({

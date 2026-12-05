@@ -294,6 +294,8 @@ public class AppDbContext : DbContext
         // Idempotency key: a client scan id is processed at most once per tenant. The unique index is
         // what makes a replayed offline scan a no-op instead of a duplicate check-in.
         modelBuilder.Entity<ProcessedScan>().HasIndex(p => new { p.TenantId, p.ClientScanId }).IsUnique();
+        modelBuilder.Entity<ProcessedScan>().Property(p => p.RecordedAction).HasMaxLength(16);
+        modelBuilder.Entity<ProcessedScan>().Property(p => p.RequestHash).HasMaxLength(64);
         // For the retention job: rows older than the offline-trust window can never be replayed, so
         // they are deleted nightly by this date index instead of a growing seq scan.
         modelBuilder.Entity<ProcessedScan>().HasIndex(p => new { p.TenantId, p.ProcessedAtUtc });

@@ -91,4 +91,6 @@ export const REJECT_CODE_TEXT: Record<string, string> = {
   OutOfOrder: 'skan vaxtı serverdəki girişdən əvvəldir',
   // The server kept failing on it (a bug on our side, audit 03.12.2026 P1-1); set aside after an hour of retries.
   ServerError: 'serverdə xəta baş verdi',
+  // The scan's id was already used by another person or for a different scan; nothing was recorded for it.
+  ClientScanIdConflict: 'skanın identifikatoru başqa skana aiddir — yenidən skan edin',
 }

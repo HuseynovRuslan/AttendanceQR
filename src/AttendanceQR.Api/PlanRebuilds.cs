@@ -94,9 +94,12 @@ public static class PlanRebuilds
         {
             try
             {
+                var started = DateTime.UtcNow;
                 await summaries.GenerateForDateAsync(date, ct);
                 var note = await db.PendingSummaryRebuilds.FirstOrDefaultAsync(r => r.Date == date, ct);
-                if (note is not null)
+                // Only a note this rebuild has covered. One written (or touched) after it began — a scan landing on the day
+                // meanwhile — stays, because this rebuild may not have seen that record; the worker takes it next (Faza 1).
+                if (note is not null && note.RequestedAtUtc <= started)
                 {
                     db.PendingSummaryRebuilds.Remove(note);
                     await db.SaveChangesAsync(ct);
