@@ -18,4 +18,14 @@ public sealed class RekognitionOptions
 
     /// <summary>Similarity (0–100) at/above which a single-face check-in counts as a match.</summary>
     public int SimilarityThreshold { get; set; } = 85;
+
+    /// <summary>
+    /// How long one call may take before it counts as failed (Faza 1.1). The SDK's own default is the HttpClient's 100 s,
+    /// with up to four retries on top: an AWS that hangs used to hold a QR-less check-in for its whole 6 s budget and a
+    /// worker slot for minutes. A healthy CompareFaces answers in well under a second.
+    /// </summary>
+    public int TimeoutSeconds { get; set; } = 5;
+
+    /// <summary>Retries of a failed call (the SDK's default is 4). One is enough for a blip; more only waits longer.</summary>
+    public int MaxErrorRetry { get; set; } = 1;
 }
