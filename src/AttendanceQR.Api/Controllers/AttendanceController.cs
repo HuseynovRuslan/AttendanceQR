@@ -1930,10 +1930,12 @@ public class AttendanceController : ControllerBase
         Exception? failed;
         if (_db.Database.IsNpgsql())
         {
+            // The stamp is touched, the attempt count is not (Faza 1.1, review N6): resetting it let a day whose rebuild
+            // always fails be retried for ever, never reaching the «GAVE UP» alarm, as long as late scans kept landing on it.
             Task Upsert() => _db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "PendingSummaryRebuilds" ("Id", "TenantId", "Date", "RequestedAtUtc", "Attempts")
                 VALUES ({Guid.NewGuid()}, {tenantId}, {date}, {nowUtc}, 0)
-                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc", "Attempts" = 0
+                ON CONFLICT ("TenantId", "Date") DO UPDATE SET "RequestedAtUtc" = EXCLUDED."RequestedAtUtc"
                 """);
             failed = _scanWork is { } work
                 ? await work.TryOnSavepointAsync("stale_day", Upsert)
@@ -1947,7 +1949,7 @@ public class AttendanceController : ControllerBase
                 if (note is null)
                     _db.PendingSummaryRebuilds.Add(new PendingSummaryRebuild { Date = date, RequestedAtUtc = nowUtc });
                 else
-                    (note.RequestedAtUtc, note.Attempts) = (nowUtc, 0);
+                    note.RequestedAtUtc = nowUtc;
                 await _db.SaveChangesAsync();
             });
         }
