@@ -1,91 +1,150 @@
 ---
-import { Image } from "astro:assets";
-import { useTranslations, type Lang } from "../../i18n/ui";
-import { TRUST_SECTORS, CUSTOMERS } from "../../data/site";
+/*
+ * «Etibarlı tərəfdaşlar» bölməsi (Landing.astro, Hero-dan dərhal sonra). Props: lang.
+ * CUSTOMERS.show true olanda müştəri loqoları zolağı, false olanda sektor lenti göstərilir (ikisi birlikdə yox).
+ * Loqolar sağdan sola sonsuz axır (logoRail.ts); JS işləməyəndə və «hərəkəti azalt» ayarında axmır.
+ * Hər loqonun hündürlüyü onun en/hündürlük nisbətindən hesablanır; site.ts-dəki `logoScale` onu gözlə düzəldir.
+ */
+import '@splidejs/splide/css/core'
+import { Image } from 'astro:assets'
+import type { ImageMetadata } from 'astro'
+import Pause from '@lucide/astro/icons/pause'
+import Play from '@lucide/astro/icons/play'
+import { useTranslations, type Lang } from '../../i18n/ui'
+import { TRUST_SECTORS, CUSTOMERS } from '../../data/site'
 
-const { lang } = Astro.props as { lang: Lang };
-const t = useTranslations(lang);
+interface Props {
+  lang: Lang
+}
+const { lang } = Astro.props
+const t = useTranslations(lang)
 
-// Adlı müştərilər varsa logo zolağı, yoxdursa sektor lenti (ikisi birlikdə yox).
-// Logonun altında ad yazılmır: ad `alt`-dadır.
+// Optik ölçü: kvadrat (dairəvi) loqo tam --logo-size hündürlüyündə durur, enli loqo alçalır.
+// Hündürlük en/hündürlük nisbətinin kvadrat kökünə bölünür, ona görə hər loqo təxminən eyni sahə tutur:
+// 4 dəfə enli yazı-loqo yarı hündürlükdə və iki qat enində durur.
+const AREA_EXPONENT = 0.5
+const MIN_HEIGHT_FACTOR = 0.45 // çox enli loqo bundan alçalmasın, yoxsa yazısı oxunmaz
+const MAX_HEIGHT_FACTOR = 1.1 // ensiz, hündür loqo zolağın hündürlüyündən çıxmasın
+// Desktopda kvadrat loqonun hündürlüyü (aşağıdakı CSS-də ən böyük --logo-size ilə eyni).
+const LARGEST_LOGO_SIZE_PX = 68
+// Şəkil göstəriləndən 2 dəfə hündür çəkilir ki, retina ekranda kəskin olsun.
+const RETINA_SCALE = 2
 
-// Nazik xətt global.css-dəki .hero::after ilə eyni boz rəngdir; logolar arası xətt 60%.
-const ruleY = "bg-[#BFC1BA]/80";
-const ruleX = "border-[#BFC1BA]/60";
+function heightFactor(logo: ImageMetadata, logoScale = 1): number {
+  const ratio = logo.width / logo.height
+  const balanced = 1 / Math.pow(ratio, AREA_EXPONENT)
+  const clamped = Math.min(MAX_HEIGHT_FACTOR, Math.max(MIN_HEIGHT_FACTOR, balanced))
+  return clamped * logoScale
+}
 
-// Logo hündürlükləri bərabər yox, nisbidir: ən hündür logo tam --logo-h alır, qalanları site.ts-dəki `logoH` nisbətini saxlayır.
-const tallest = Math.max(...CUSTOMERS.items.map((c) => c.logoH ?? 56));
+// Orijinaldan böyük çəkilmir: kiçik faylı böyütmək onu kəskinləşdirmir, yalnız ağırlaşdırır.
+function imageHeight(logo: ImageMetadata, factor: number): number {
+  const wanted = Math.round(LARGEST_LOGO_SIZE_PX * factor * RETINA_SCALE)
+  return Math.min(logo.height, wanted)
+}
 
-// Boz yalnız hover: hover olan cihazlarda tətbiq olunur, yoxsa telefonda logolar həmişə boz qalardı.
-// Siniflər tam yazılıb: Tailwind onları fayldan oxuyur, dəyişəndən yığılmış sinif tapılmaz.
-const logoImg = [
-  "max-h-[calc(var(--logo-k)*var(--logo-h))] w-auto max-w-full object-contain",
-  "transition-all duration-300",
-  "[[@media(hover:hover)]:contrast-125",
-  "group-hover:scale-105 group-hover:grayscale-0 group-hover:contrast-100",
-].join(" ");
+const logos = CUSTOMERS.items.map((customer) => {
+  if (!customer.logo) {
+    return { key: customer.key, name: customer.name, logo: null, factor: 1, height: 0 }
+  }
+  const factor = heightFactor(customer.logo, customer.logoScale)
+  return {
+    key: customer.key,
+    name: customer.name,
+    logo: customer.logo,
+    factor,
+    height: imageHeight(customer.logo, factor),
+  }
+})
 
+// Ən hündür loqonun əmsalı. Slaydın hündürlüyü bundan hesablanır ki, ən hündür loqo hover-də böyüyəndə də
+// zolağın kənarında kəsilməsin (zolaq overflow: hidden-dir).
+const tallestFactor = Math.max(1, ...logos.map((logo) => logo.factor))
+
+// Başlıqda «Log» brend rəngindədir (QRLog loqosundakı kimi); üç dildə də başlıqda «QRLog» var.
+const titleHtml = t('cust.title').replace('Log', '<span class="text-[#125bb5]">Log</span>')
+
+// Sektor lenti (CUSTOMERS.show false olanda) — dəyişməyib.
 const icon =
-  '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M20 20v.01M20 14v.01M14 20v.01"/></svg>';
-const loop = [...TRUST_SECTORS, ...TRUST_SECTORS];
+  '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M20 20v.01M20 14v.01M14 20v.01"/></svg>'
+const loop = [...TRUST_SECTORS, ...TRUST_SECTORS]
 ---
 
 {
   CUSTOMERS.show ? (
     <section
-      class="border-b border-[#BFC1BA] bg-[var(--paper)] py-10 [--logo-h:3.25rem] sm:py-12 sm:[--logo-h:3.5rem] md:[--logo-h:4.5rem]"
+      class="cust border-b border-[#BFC1BA] bg-[var(--paper)]"
       aria-labelledby="cust-h"
+      style={`--logo-k-max:${tallestFactor.toFixed(3)}`}
     >
-      <div class="wrap flex flex-col gap-7 lg:flex-row lg:items-center lg:gap-10">
-        {/* Telefonda başlıq logoların üstündədir, ayırıcı xətt üfüqi olur. */}
-        <div
-          class={`border-b ${ruleX} pb-6 lg:w-56 lg:shrink-0 lg:border-b-0 lg:pb-0`}
-          data-reveal="heading"
-        >
-          <p class="text-xs font-semibold tracking-[0.13em] text-stone-500 uppercase">
-            {t("cust.eyebrow")}
-          </p>
-          <h2 
-            id="cust-h"
-            class="mt-2 text-[18px] leading-snug font-bold text-slate-900" 
-            set:html={t("cust.title").replace('Log','<span class="text-[#125bb5]">Log</span>')} 
-            />
+      <div class="wrap cust-inner">
+        <div class="cust-head" data-reveal="heading">
+          <p class="text-xs font-semibold tracking-[0.13em] text-stone-500 uppercase">{t('cust.eyebrow')}</p>
+          <h2 id="cust-h" class="mt-2 text-[18px] leading-snug font-bold text-slate-900" set:html={titleHtml} />
         </div>
 
-        <div
-          aria-hidden="true"
-          class={`hidden h-12 w-px shrink-0 ${ruleY} lg:block`}
-        />
-
-        {/* role əl ilə yazılıb: list-none Safari-də siyahı semantikasını silir. */}
-        <ul
-          role="list"
-          class="grid list-none grid-cols-2 gap-6 sm:grid-cols-4 sm:gap-0 lg:flex-1"
-          data-reveal="cards"
-        >
-          {CUSTOMERS.items.map((c) => (
-            <li
-              class={`group flex h-20 items-center justify-center px-3 sm:h-24 sm:px-5 sm:border-r ${ruleX} sm:last:border-r-0 md:h-28`}>
-              {c.logo ? (
-                <Image
-                  src={c.logo}
-                  alt={c.name}
-                  height={144}
-                  loading="lazy"
-                  decoding="async"
-                  class={logoImg}
-                  style={`--logo-k:${((c.logoH ?? 56) / tallest).toFixed(3)}`}
-                />
-              ) : null}
-            </li>
+        {/* Ekran oxuyucu adları buradan bir dəfə oxuyur. Görünən zolaq ondan gizlidir, çünki Splide
+            loqoların nüsxələrini yaradır və ekrandan çıxan loqoları özü gizlədir — adlar təkrarlanar və ya itərdi.
+            role əl ilə yazılıb: Safari list-style olmayan siyahının semantikasını silir. */}
+        <ul role="list" class="sr-only">
+          {logos.map((logo) => (
+            <li>{logo.name}</li>
           ))}
         </ul>
+
+        {/* data-reveal Splide-ın kökündə deyil, bu bükücüdədir: Splide destroy() kökün style atributunu silir,
+            animasiyanın yazdığı opacity də onunla gedərdi. */}
+        <div class="cust-rail-reveal" data-reveal="fade">
+          <div id="cust-rail" class="splide cust-rail">
+            {/* aria-hidden track-in özündə deyil: Splide destroy() track-in aria atributlarını da silir. */}
+            <div class="cust-viewport" aria-hidden="true">
+              <div class="splide__track cust-track">
+                <ul class="splide__list cust-list">
+                  {logos.map((logo) => (
+                    <li class="splide__slide cust-slide">
+                      {logo.logo ? (
+                        <Image
+                          src={logo.logo}
+                          alt=""
+                          height={logo.height}
+                          loading="eager"
+                          fetchpriority="low"
+                          decoding="async"
+                          draggable="false"
+                          class="cust-logo"
+                          style={`--logo-k:${logo.factor.toFixed(3)}`}
+                        />
+                      ) : (
+                        <span class="cust-name">{logo.name}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {/* Yalnız zolaq axanda var (logoRail.ts `hidden`-i götürür). Yer tutmur: zolağın sağ kənarının
+                üstündədir və yalnız lazım olanda görünür — siçan zolağın üstündədir, klaviatura fokusu
+                düymədədir, barmaq zolağa toxunub və ya zolaq dayandırılıb. Mətni skript dəyişir. */}
+            <button
+              type="button"
+              class="cust-toggle"
+              hidden
+              aria-label={t('cust.pause')}
+              data-label-pause={t('cust.pause')}
+              data-label-play={t('cust.play')}
+            >
+              <Pause size={14} stroke-width={2.25} class="cust-icon-pause" />
+              <Play size={14} stroke-width={2.25} class="cust-icon-play" />
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   ) : (
     <div class="trust" data-reveal="fade">
       <div class="wrap">
-        <p>{t("trust.title")}</p>
+        <p>{t('trust.title')}</p>
       </div>
       <div class="marquee">
         <div class="marquee-track">
@@ -100,3 +159,307 @@ const loop = [...TRUST_SECTORS, ...TRUST_SECTORS];
     </div>
   )
 }
+
+<style>
+  /* Bütün ölçülər burada: telefondan desktopa doğru böyüyür. logoRail.ts --logo-gap-i oxuyur (nüsxə sayı üçün). */
+  .cust {
+    --logo-size: 45px; /* kvadrat (dairəvi) loqonun hündürlüyü; enli loqolar bundan alçaq durur */
+    --logo-gap: 48px; /* axan zolaqda iki loqo arası */
+    --logo-gap-min: 30px; /* axmayan sırada (JS yoxdur, «hərəkəti azalt» açıqdır) iki loqo arası */
+    --rail-fade: 36px; /* kənarlarda loqoların əriyib itdiyi zolağın eni */
+    --logo-hover-scale: 1.04; /* siçan loqonun üstündə olanda loqo bu qədər böyüyür */
+    --cust-ease: cubic-bezier(0.22, 0.61, 0.36, 1); /* Modules və AdminPanel-dəki əyri ilə eyni */
+
+    padding-block: 26px;
+  }
+
+  @media (min-width: 640px) {
+    .cust {
+      --logo-size: 52px;
+      --logo-gap: 56px;
+      --logo-gap-min: 36px;
+      --rail-fade: 48px;
+
+      padding-block: 30px;
+    }
+  }
+
+  /* Desktopda başlıq solda, zolaq sağdadır: bölmənin hündürlüyünü zolaq müəyyən edir. Loqolar böyüyəndə
+     padding azaldılıb ki, bölmə əvvəlki hündürlükdə (~145px) qalsın. */
+  @media (min-width: 1024px) {
+    .cust {
+      --logo-size: 64px;
+      --logo-gap: 68px;
+      --logo-gap-min: 44px;
+      --rail-fade: 64px;
+
+      padding-block: 30px;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .cust {
+      --logo-size: 68px; /* Trust.astro-dakı LARGEST_LOGO_SIZE_PX ilə eyni */
+      --logo-gap: 72px;
+      --logo-gap-min: 48px;
+    }
+  }
+
+  /* Telefonda başlıq zolağın üstündədir; desktopda solda sabit enli sütundur, zolaq qalan yeri tutur. */
+  .cust-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  @media (min-width: 1024px) {
+    .cust-inner {
+      flex-direction: row;
+      align-items: center;
+      gap: 40px;
+    }
+
+    .cust-head {
+      flex: none;
+      width: 14rem;
+    }
+
+    .cust-rail-reveal {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  /* position: relative — dayandırma düyməsi zolağın üstündə, sağ kənarda durur (yer tutmur). */
+  .cust-rail {
+    position: relative;
+    display: flex;
+    align-items: center;
+    /* Splide-ın core CSS-i kökü qurulana qədər gizlədir; skript işləməsə də loqolar görünsün. */
+    visibility: visible;
+  }
+
+  .cust-viewport {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Splide qurulmamış sıra (JS-siz və ya skript hələ işə düşməyib) axan zolağın ilk kadrı ilə eynidir:
+     loqolar soldan, eyni boşluqla düzülür. Ona görə Splide qurulanda loqolar yerindən oynamır. */
+  .cust-list {
+    align-items: center;
+  }
+
+  /* Slaydın hündürlüyü sabitdir: hansı loqo olursa olsun, zolağın hündürlüyü dəyişmir (layout shift olmur).
+     Ən hündür loqo (--logo-k-max, frontmatter hesablayır) hover-də böyüyəndə də sığır, üstəgəl 4px ehtiyat.
+     Boşluq slaydın öz padding-idir, Splide-ın gap-i deyil: belə olanda Splide qurulmamışdan əvvəl və sonra
+     sıra eyni ölçüdədir. */
+  .cust-slide {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(var(--logo-size) * var(--logo-k-max, 1.1) * var(--logo-hover-scale) + 4px);
+    padding-inline: calc(var(--logo-gap) / 2);
+  }
+
+  /* <Image> ayrıca komponentdir, scope atributu ona çatmır — ona görə :global. */
+  .cust-slide :global(.cust-logo) {
+    display: block;
+    width: auto;
+    max-width: none;
+    height: calc(var(--logo-size) * var(--logo-k));
+    transition: transform 0.26s var(--cust-ease);
+    user-select: none;
+  }
+
+  .cust-name {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    color: var(--color-ink2);
+  }
+
+  /* Skript işləməyəndə (və Splide qurulana qədər) sıra adi üfüqi sürüşmə ilə oxunur.
+     Seçici Splide-ın is-initialized sinfinə yox, öz data-rail-imizə baxır: destroy() o sinfi silmir,
+     ekran daralıb-genişlənəndən sonra qayda bir daha işləməzdi. */
+  .cust-rail:not([data-rail='motion']) .cust-track {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cust-rail:not([data-rail='motion']) .cust-track::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Kənarlarda loqolar yumşaq əriyir. Maska şəffaflıqdır, rəng deyil — hansı fonda olsa, ona qarışır.
+     Splide qurulmamış sırada da var: JS-siz sürüşən sırada sağ kənar «davamı var» deyir. */
+  .cust-viewport {
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent,
+      #000 var(--rail-fade),
+      #000 calc(100% - var(--rail-fade)),
+      transparent
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      #000 var(--rail-fade),
+      #000 calc(100% - var(--rail-fade)),
+      transparent
+    );
+  }
+
+  .cust-rail[data-rail='motion'] .cust-track {
+    /* Şaquli sürüşdürmə səhifəyə, üfüqi zolağa məxsusdur: yoxsa telefonda brauzer və Splide mübarizə aparır. */
+    touch-action: pan-y pinch-zoom;
+    /* Modules slayderi ilə eyni kursor: `12 12` 24px şəklin mərkəzidir, `grab` ehtiyat kursordur. */
+    cursor:
+      url('../../assets/cursors/hand.svg') 12 12,
+      grab;
+  }
+
+  .cust-rail[data-rail='motion'] .cust-track:active {
+    cursor:
+      url('../../assets/cursors/hand-grabbing.svg') 12 12,
+      grabbing;
+  }
+
+  /* Yalnız siçanı olan cihazlarda: telefonda toxunuşdan sonra hover "ilişib" qalır. */
+  @media (hover: hover) {
+    .cust-slide:hover :global(.cust-logo) {
+      transform: scale(var(--logo-hover-scale));
+    }
+  }
+
+  /* Dayandır/davam et: kiçik, sakit düymə. Görünüşü 32px-dir, ::before toxunma sahəsini 44px-ə çatdırır.
+     Zolağın sağ kənarındakı əriyən hissənin üstündədir; fonu bölmənin fonudur ki, arxadan keçən loqo
+     görünməsin. Gizli halında da səhifədədir (opacity: 0): Tab ilə fokuslanır, ekran oxuyucu onu tapır. */
+  .cust-toggle {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid #d6d8d2;
+    border-radius: 50%;
+    background: var(--paper);
+    /* Bölmə fonu rəngində yumşaq halə: arxadan keçən loqo düymənin ətrafında əriyir, kənarı düymənin
+       sərhədinə ilişmir. Boş fonda görünmür (rəngi fonla eynidir) — bəzək kölgəsi deyil. */
+    box-shadow: 0 0 14px 10px var(--paper);
+    color: var(--color-ink2);
+    cursor: pointer;
+    opacity: 0;
+    /* translate və scale ayrı xassələrdir: biri düyməni ortalayır, digəri görünəndə hərəkət edir. */
+    translate: 0 -50%;
+    scale: 0.92;
+    /* Gizlənmə görünmədən qısa və sakitdir: diqqət artıq başqa yerdədir. */
+    transition:
+      opacity 0.12s ease-in,
+      scale 0.12s ease-in,
+      color 0.2s ease,
+      border-color 0.2s ease;
+  }
+
+  /* Görünür: barmaq zolağa toxunub (data-shown, logoRail.ts bir neçə saniyəlik qoyur), klaviatura fokusu
+     düymədədir və ya zolaq dayandırılıb (davam etdirmək yolu həmişə görünsün). */
+  .cust-toggle[data-shown],
+  .cust-toggle[data-paused],
+  .cust-toggle:focus-visible {
+    opacity: 1;
+    scale: 1;
+    transition:
+      opacity 0.18s var(--cust-ease),
+      scale 0.18s var(--cust-ease),
+      color 0.2s ease,
+      border-color 0.2s ease;
+  }
+
+  /* Siçan zolağın üstündədir (zolaq onsuz da dayanıb): düymə «həmişəlik dayandır» yolunu göstərir. */
+  @media (hover: hover) {
+    .cust-rail:hover .cust-toggle {
+      opacity: 1;
+      scale: 1;
+      transition:
+        opacity 0.18s var(--cust-ease),
+        scale 0.18s var(--cust-ease),
+        color 0.2s ease,
+        border-color 0.2s ease;
+    }
+  }
+
+  /* display: grid `hidden` atributunu üstələyir; bu qayda onu geri qaytarır. */
+  .cust-toggle[hidden] {
+    display: none;
+  }
+
+  .cust-toggle::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+
+  @media (hover: hover) {
+    .cust-toggle:hover {
+      border-color: var(--color-ink2);
+      color: var(--color-ink);
+    }
+  }
+
+  .cust-toggle:focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  /* İkon ayrıca komponentdir (Lucide) — ona görə :global. Axanda «dayandır», dayananda «davam et» görünür. */
+  .cust-toggle :global(.cust-icon-play),
+  .cust-toggle[data-paused] :global(.cust-icon-pause) {
+    display: none;
+  }
+
+  .cust-toggle[data-paused] :global(.cust-icon-play) {
+    display: block;
+    /* Üçbucağın ağırlıq mərkəzi solda qalır; 1px sağa çəkmək onu dairənin ortasında göstərir. */
+    margin-left: 1px;
+  }
+
+  /* Hərəkəti azaltmaq istəyən istifadəçi: zolaq axmır (logoRail.ts Splide-ı qurmur), loqolar sətirlərə
+     bükülür ki, hamısı sürüşdürmədən görünsün. Kənar maskası və hover böyüməsi də yoxdur. */
+  @media (prefers-reduced-motion: reduce) {
+    .cust-list {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .cust-slide {
+      padding-inline: calc(var(--logo-gap-min) / 2);
+    }
+
+    .cust-viewport {
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
+    .cust-rail:not([data-rail='motion']) .cust-track {
+      overflow: visible;
+    }
+
+    .cust-slide :global(.cust-logo),
+    .cust-toggle {
+      transition: none;
+    }
+
+    .cust-slide:hover :global(.cust-logo) {
+      transform: none;
+    }
+  }
+</style>
+
+<script>
+  import { initLogoRail } from './logoRail'
+
+  initLogoRail()
+</script>
