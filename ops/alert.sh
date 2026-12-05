@@ -40,8 +40,12 @@ fi
 # The host, so an alert from three servers is not three identical messages.
 ALERT_HOST=${ALERT_HOST:-$(hostname -s 2>/dev/null || echo qrlog)}
 
-send_alert() {
-  local text="🔴 QRLog [$ALERT_HOST] $*"
+send_alert() { send_line "🔴" "$*"; }
+# A report rather than a warning — the watchdog's once-a-day face-match count: the same channel, without the red.
+send_info() { send_line "ℹ️" "$*"; }
+
+send_line() {
+  local text="$1 QRLog [$ALERT_HOST] $2"
 
   if [ -n "${ALERT_TELEGRAM_TOKEN:-}" ] && [ -n "${ALERT_TELEGRAM_CHAT:-}" ]; then
     # --data-urlencode, not string interpolation: these messages carry container names, paths and

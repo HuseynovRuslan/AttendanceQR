@@ -11,6 +11,8 @@
 # on the other end. Its own note about backups said the failure mode is silence; that applied to the
 # watchdog itself more than to anything it watched.
 set -euo pipefail
+# What it keeps — its state, its log — is root's alone.
+umask 077
 
 APP_DIR=/opt/attendanceqr
 LOG="$APP_DIR/backups/watchdog.log"
@@ -18,9 +20,15 @@ STATE_DIR="$APP_DIR/backups/watchdog-state"
 # The public URL rather than the container: the backend port is not published to the host, and
 # checking end-to-end also covers Caddy and the certificate, which are just as capable of taking the
 # service down as the API itself.
+#
+# Asked of THIS machine's Caddy, though (--resolve keeps the name, the SNI and the certificate check). Through DNS
+# and the public network a refused or cut connection could be anything between here and the internet; pinned, it can
+# only be the Caddy that runs here, and the verdicts below rely on that (review 05.12.2026, F3). HEALTH_PIN= (empty)
+# goes through DNS again.
 HEALTH_URL=${HEALTH_URL:-https://api.qrlog.az/health}
-# While something stays broken, remind this often. Every run (5 min) would be 288 messages a day and
-# would teach everyone to mute the channel, which costs more than it buys.
+HEALTH_PIN=${HEALTH_PIN-api.qrlog.az:443:127.0.0.1}
+# While something stays broken, remind this often. Every run (every minute) would be 1 440 messages a
+# day and would teach everyone to mute the channel, which costs more than it buys.
 REPEAT_HOURS=${ALERT_REPEAT_HOURS:-6}
 
 exec >>"$LOG" 2>&1
@@ -38,22 +46,6 @@ deploying() { [ -f "$DEPLOY_LOCK" ] && [ -n "$(find "$DEPLOY_LOCK" -mmin -20 2>/
 if deploying; then
   echo "$(date -Is) deploy in progress — skipping this run"
   exit 0
-fi
-
-# One run at a time. A run that restarts the backend takes minutes — the probes, the restart, the wait for it to
-# answer — and cron starts one every 1–5 minutes, so without this a second run would judge, and restart, a backend
-# the first one is still bringing up. The lock goes with the process: a killed run leaves nothing to clean up.
-# flock is util-linux (deploy-prod.sh relies on it too). Where it is missing the run goes ahead unlocked and says
-# so — a watchdog that switches itself off over a missing tool is the worse failure, and the restart cooldown
-# below still stops a second restart.
-if command -v flock >/dev/null 2>&1; then
-  exec 9>"$STATE_DIR/.lock"
-  if ! flock -n 9; then
-    echo "$(date -Is) the previous run is still going — skipping this one"
-    exit 0
-  fi
-else
-  echo "$(date -Is) no flock here — this run is not kept from overlapping another"
 fi
 
 # shellcheck source=/dev/null
@@ -88,36 +80,14 @@ resolved() {
   send_alert "✅ $*" || true
 }
 
-# The API, as a user meets it — and when to restart the backend over it.
-#
-# A restart is not free. It wipes what the backend holds in memory (login lockouts, the face-match queue, the
-# summary-rebuild queue) and takes the API away for its startup, ~20 s with the R2 check — longer than Caddy's
-# 8 s retry, so in a scan peak a restart is itself an outage. It used to follow ONE failed probe, which made a
-# backend that was merely busy at 08:00 the one most likely to be restarted at 08:00. Now (ops/README.md):
-#
-#   down  — the container is not running (the container check below starts it), or PROBES probes in a row get a
-#           5xx or a refused/reset connection: restarted, at any hour. It answers nobody; nothing more to lose.
-#   slow  — PROBES probes in a row get no answer within PROBE_TIMEOUT while the container runs: restarted outside
-#           the scan peaks (07:00–09:30, 17:00–19:00 Asia/Baku). Inside them a human is told and the backend is
-#           left to work until it has failed for PEAK_OUTAGE_MIN minutes — by then it is an outage, not a busy spell.
-#   other — DNS, TLS, an unexpected status: reported, never restarted. A restart cannot fix any of them.
-#
-# Never restarted: within COOLDOWN_MIN minutes of the watchdog's own last restart (failing again that soon is not
-# something a restart fixes — a human is asked instead), a backend that started less than STARTUP_GRACE seconds
-# ago (Docker's own restart after a crash, a hand-run `compose up`: starting, not stuck), and during a deploy.
-BACKEND=attendanceqr-backend-1
-PROBES=3            # failed probes in a row before the API counts as failing; one answer in time clears it
-PROBE_GAP=5         # seconds between them
-PROBE_TIMEOUT=10    # above Caddy's 8 s lb_try_duration, so a dead backend reads as a 502, not as "slow"
-PEAK_OUTAGE_MIN=10
-COOLDOWN_MIN=15
-STARTUP_GRACE=180   # seconds — the ~3 minutes deploy-prod.sh gives a starting backend
-STREAK_GAP_MIN=15   # two failing runs further apart than this are not one outage: nobody saw the gap
-RESTARTED_AT="$STATE_DIR/api.restarted-at"     # epoch of the last automatic restart
-FAILING_SINCE="$STATE_DIR/api.failing-since"   # "<first> <last>" epochs of the failing streak
-PROBE_CLASS=""
-PROBE_DETAIL=""
-FAILING_MIN=0
+# What must reach someone EVERY time rather than once per REPEAT_HOURS: each automatic restart, helped or not. The
+# key's stamp is set all the same, so the healthy run after it sends the ✅ line.
+announce() {
+  local key=$1; shift
+  fail "$*"
+  send_alert "$*" || true
+  touch "$STATE_DIR/$key" || true
+}
 
 now() { date +%s; }
 # Minutes from epoch $1 to epoch $2, to the nearest one: runs land on cron minutes, give or take a second.
@@ -129,6 +99,36 @@ read_epoch() {
   [[ "$v" =~ ^[0-9]+$ ]] && echo "$v"
   return 0
 }
+
+# One run at a time. A run that restarts the backend takes minutes — the probes, the restart, the wait for it to
+# answer — and cron starts one every minute, so without this a second run would judge, and restart, a backend the
+# first one is still bringing up. The lock goes with the process: a killed run leaves nothing to clean up. flock is
+# util-linux (deploy-prod.sh relies on it too). Where it is missing the run goes ahead unlocked and says so — a
+# watchdog that switches itself off over a missing tool is the worse failure, and the restart cooldown below still
+# stops a second restart.
+#
+# And never stuck for good (review 05.12.2026, F2). A run that hung in a docker call kept the lock, and every run
+# after it logged "skipping" and exited 0: monitoring off, and nobody told. The docker calls have time limits now
+# (dk below); as the backstop, a run that finds the lock held for LOCK_STALE_MIN minutes tells a human. When the
+# holder started is kept in a file of its own — `exec 9>` truncates the lock file on every attempt.
+LOCK_STALE_MIN=10
+LOCK_SINCE="$STATE_DIR/lock.since"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE_DIR/.lock"
+  if ! flock -n 9; then
+    echo "$(date -Is) the previous run is still going — skipping this one"
+    since=$(read_epoch "$LOCK_SINCE")
+    t=$(now)
+    if [ -n "$since" ] && [ "$since" -le "$t" ] && [ $((t - since)) -ge $((LOCK_STALE_MIN * 60)) ]; then
+      problem watchdog-stuck "watchdog: one run has held its lock for $(( (t - since) / 60 )) min — something it waits on hangs (docker?), and no check runs until it ends — needs a human"
+    fi
+    exit 0
+  fi
+else
+  echo "$(date -Is) no flock here — this run is not kept from overlapping another"
+fi
+now >"$LOCK_SINCE" || true
+resolved watchdog-stuck "watchdog: runs complete again"
 
 # The Asia/Baku minute of the day from ONE date call, or nothing when this machine cannot tell Baku time — without
 # tzdata, TZ=Asia/Baku silently answers in UTC, four hours off. The same rule as deploy-prod.sh.
@@ -150,34 +150,223 @@ in_peak() {
   { [ "$m" -ge 420 ] && [ "$m" -lt 570 ]; } || { [ "$m" -ge 1020 ] && [ "$m" -lt 1140 ]; }
 }
 
-# One request → PROBE_CLASS and PROBE_DETAIL (for the log):
-#   ok    2xx
-#   slow  curl timed out (28): the request got in and nothing came back in time
-#   down  a 5xx — Caddy's 502 once its retry gives up, /health's own 503 when it cannot reach the database — or a
-#         connection refused (7) or cut (52, 56)
-#   other anything else: could not resolve the name, TLS, a 4xx
+# ─── docker, with a time limit on every call ────────────────────────────────────────────────────────────────────
+# A docker that stops answering — a wedged daemon, a container stuck stopping — used to hang a run for good, and with
+# it the lock (F2). Now each call is given up after its limit: an inspect or a start 30 s, a restart 120 s (the
+# backend's STOP_GRACE to stop, then its start), logs and exec 60 s. Once one call has run out of time the rest of
+# the run leaves docker alone — the next call would only wait as long again — and a human is told. fd 9 (the run
+# lock) is closed for the child, so a docker that outlives its run cannot keep the lock either.
+DOCKER_QUICK=30
+DOCKER_RESTART=120
+DOCKER_SLOW=60
+DOCKER_HUNG=""
+DK_OUT=""
+limited() {
+  local limit=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 5 "$limit" "$@" 9>&-
+  else
+    "$@" 9>&-
+  fi
+}
+# timeout says 124 when it gave up (137 when the command also needed a KILL).
+note_timeout() {
+  if [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; then
+    DOCKER_HUNG="docker $3 gave no answer in $2 s"
+    problem docker-hung "docker is not answering ($DOCKER_HUNG) — the container checks and any restart are skipped until it does — needs a human"
+  fi
+  return 0
+}
+# docker <args> within <limit> seconds. What it printed is left in DK_OUT (its errors are dropped); the status is
+# docker's, or 125 when docker was not asked because it already hung this run.
+dk() {
+  local limit=$1 rc=0
+  shift
+  DK_OUT=""
+  if [ -n "$DOCKER_HUNG" ]; then return 125; fi
+  DK_OUT=$(limited "$limit" docker "$@" 2>/dev/null) || rc=$?
+  note_timeout "$rc" "$limit" "$1"
+  return "$rc"
+}
+
+# ─── the containers — checked FIRST ─────────────────────────────────────────────────────────────────────────────
+DB=attendanceqr-db-1
+BACKEND=attendanceqr-backend-1
+CADDY=attendanceqr-caddy-1
+CONTAINERS="$DB $BACKEND attendanceqr-frontend-1 $CADDY"
+STARTUP_GRACE=180   # seconds — the ~3 minutes deploy-prod.sh gives a starting backend
+
+# One container, one docker call → C_STATUS (running, restarting, exited, … or "missing"; empty when docker did not
+# answer), C_UP (seconds since it started; empty when not known) and C_HEALTH (healthy, unhealthy, starting; "none"
+# for a container without a health check).
+inspect_container() {
+  local started="" epoch="" t
+  C_STATUS="" C_UP="" C_HEALTH=none
+  if ! dk "$DOCKER_QUICK" inspect -f '{{.State.Status}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"; then
+    if [ -z "$DOCKER_HUNG" ]; then C_STATUS=missing; fi
+    return 0
+  fi
+  read -r C_STATUS started C_HEALTH <<<"$DK_OUT" || true
+  C_HEALTH=${C_HEALTH:-none}
+  # GNU date reads Docker's RFC 3339 time. A container that never ran says 0001-01-01 (before the epoch), and an
+  # empty time would read as today's midnight, hence the guards.
+  t=$(now)
+  if [ -n "$started" ]; then epoch=$(date -d "$started" +%s 2>/dev/null) || epoch=""; fi
+  if [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$t" ]; then C_UP=$((t - epoch)); fi
+  return 0
+}
+
+# What the container check found, for the API verdict: "started" when this run started it.
+DB_STATUS="" DB_HEALTH="" BACKEND_STATUS="" CADDY_STATUS=""
+
+# Any container that is not running — before the API is judged (F3). A stopped database makes /health answer 503,
+# and the old order restarted the backend over it first and started the database a run later.
+check_containers() {
+  local name status
+  for name in $CONTAINERS; do
+    inspect_container "$name"
+    status=$C_STATUS
+    case "$C_STATUS" in
+      "")
+        return 0 ;; # docker is not answering: said once (docker-hung), and nothing more to learn this run
+      running)
+        if [ "$C_HEALTH" = unhealthy ]; then
+          problem "container-health-$name" "$name is running but failing its health check — needs a human"
+        else
+          resolved "container-health-$name" "$name passes its health check again"
+        fi
+        # "Running again" only once it has stayed up: a crash-looping container is running between its crashes too.
+        if [ -z "$C_UP" ] || [ "$C_UP" -ge "$STARTUP_GRACE" ]; then
+          resolved "container-$name" "$name is running again"
+        fi ;;
+      restarting)
+        # Docker is waiting to start it again after it exited: a crash loop (F1). `docker start` is a no-op that
+        # exits 0 here, and "started again" read as healed when nothing had changed. Nothing the watchdog can do
+        # about it — said at once.
+        problem "container-$name" "$name keeps crashing: it exits and Docker starts it again (crash loop) — docker logs $name — needs a human" ;;
+      *)
+        if dk "$DOCKER_QUICK" start "$name"; then
+          status=started
+          problem "container-$name" "$name was $C_STATUS — started again"
+        elif [ -z "$DOCKER_HUNG" ]; then
+          problem "container-$name" "$name is $C_STATUS and WILL NOT START — needs a human"
+        fi ;;
+    esac
+    case "$name" in
+      "$DB") DB_STATUS=$status DB_HEALTH=$C_HEALTH ;;
+      "$BACKEND") BACKEND_STATUS=$status ;;
+      "$CADDY") CADDY_STATUS=$status ;;
+    esac
+  done
+}
+
+# The database container, as the check above left it, gives /health no reason to fail.
+db_fine() {
+  [ "$DB_STATUS" = running ] && { [ "$DB_HEALTH" = healthy ] || [ "$DB_HEALTH" = none ]; }
+}
+
+# ─── the API, as a user meets it — and when to restart the backend over it ──────────────────────────────────────
+#
+# A restart is not free. It wipes what the backend holds in memory (login lockouts, the face-match queue, the
+# summary-rebuild queue) and takes the API away for its startup, ~20 s with the R2 check — longer than Caddy's 8 s
+# retry, so in a scan peak a restart is itself an outage. It used to follow ONE failed probe, which made a backend
+# that was merely busy at 08:00 the one most likely to be restarted at 08:00. Then three probes ten seconds apart
+# decided, by the kind of the last one (review 05.12.2026, F3/F4). Now each kind of failure keeps its own streak
+# across runs, and nothing is done about a failure before it has lasted DECIDE_AFTER seconds (ops/README.md):
+#
+#   down   — a 5xx from the backend's side: Caddy's 502 (the backend takes no connections) or the backend's own 5xx;
+#            /health's 503 only while the database container is healthy. Nothing else for a minute: restarted, at
+#            any hour — it answers nobody; nothing more to lose.
+#   slow   — no answer within PROBE_TIMEOUT: the backend took the request and said nothing. Restarted after a minute
+#            outside the scan peaks (07:00–09:30, 17:00–19:00 Asia/Baku). Inside them it is left to work until it
+#            has answered nothing for PEAK_OUTAGE_MIN minutes (owner's decision, 05.12.2026) — busy clears by then,
+#            and past it nobody is clocking in anyway — and a human hears after the first minute. Slow and down mixed
+#            are one outage ("unanswered"): a hung backend at peak traffic fills its queue and Caddy's connects fail.
+#   db     — /health's 503 while the database container is down, starting or unhealthy: the database is the problem.
+#            The container check (run first) starts it or calls a human; the backend is left alone.
+#   edge   — curl 7/52/56: this machine's Caddy refused or cut the connection; the backend was never reached. The
+#            container check starts a stopped Caddy; one that runs and still refuses is reported. No restart.
+#   other  — TLS, a 4xx, anything else: reported after a minute, never restarted. A restart cannot fix any of them.
+#
+# Never restarted: within COOLDOWN_MIN minutes of the watchdog's own last restart (failing again that soon is not
+# something a restart fixes — a human is asked instead), a backend that started less than STARTUP_GRACE seconds ago
+# (Docker's own restart after a crash, a hand-run `compose up`: starting, not stuck — if the API stays down while it
+# keeps starting over, that is reported as a crash loop), and during a deploy. A restart is `docker restart`:
+# SIGTERM, then STOP_GRACE seconds to finish what it is doing — never a kill or a removal, nothing near a volume.
+# Every restart is reported, whether it helped or not.
+PROBES=3            # probes a run makes; one answer in time ends it
+PROBE_GAP=5         # seconds between them
+PROBE_TIMEOUT=10    # above Caddy's 8 s lb_try_duration, so a dead backend reads as a 502, not as "slow"
+DECIDE_AFTER=60     # seconds a failure must have lasted before anything is done about it
+PEAK_OUTAGE_MIN=4
+COOLDOWN_MIN=15
+STOP_GRACE=30       # docker restart -t — the backend's stop_grace_period in docker-compose.prod.yml
+STREAK_GAP_MIN=5    # runs come every minute; sightings further apart are not one streak — runs were skipped (a
+                    # deploy), and nobody saw what happened in between
+RESTARTED_AT="$STATE_DIR/api.restarted-at"   # epoch of the last automatic restart that went through
+PROBE_CLASS=""
+PROBE_DETAIL=""
+# The single streak of every kind together, before 05.12.2026.
+rm -f "$STATE_DIR/api.failing-since" || true
+
+# One request → PROBE_CLASS (ok, slow, down, db, edge, other; see above) and PROBE_DETAIL (for the log).
 probe() {
-  local code rc=0
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$PROBE_TIMEOUT" "$HEALTH_URL" 2>/dev/null) || rc=$?
+  local code rc=0 pin=()
+  if [ -n "$HEALTH_PIN" ]; then pin=(--resolve "$HEALTH_PIN"); fi
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$PROBE_TIMEOUT" "${pin[@]}" "$HEALTH_URL" 2>/dev/null 9>&-) || rc=$?
   PROBE_DETAIL="curl exit $rc, HTTP ${code:-000}"
   case "$rc:$code" in
     0:2??) PROBE_CLASS=ok ;;
     28:*) PROBE_CLASS=slow ;;
-    0:5?? | 7:* | 52:* | 56:*) PROBE_CLASS=down ;;
+    0:503) PROBE_CLASS=db ;;
+    0:5??) PROBE_CLASS=down ;;
+    7:* | 52:* | 56:*) PROBE_CLASS=edge ;;
     *) PROBE_CLASS=other ;;
   esac
 }
 
-# Up to PROBES probes, PROBE_GAP seconds apart; the first answer in time ends it. The last failure is the verdict.
-api_answers() {
-  local i
-  for ((i = 1; i <= PROBES; i++)); do
-    probe
-    [ "$PROBE_CLASS" = ok ] && return 0
-    fail "API probe $i/$PROBES: $PROBE_CLASS ($PROBE_DETAIL)"
-    if [ "$i" -lt "$PROBES" ]; then sleep "$PROBE_GAP"; fi
+# The streaks (F4), one file per kind: api.streak.<kind> holds "<first> <last>", the epochs of the first and the
+# latest probe of an unbroken run of that kind. Any other outcome ends it — "unanswered" ends only on something that
+# is neither slow nor down — and an answer in time ends them all. One shared streak let different failures add up:
+# «slow, slow, 502» at 08:15 read as "down" and restarted the backend inside the peak, and ten minutes of a broken
+# certificate followed by one slow answer read as a ten-minute outage.
+STREAKS="slow down unanswered db edge other"
+note_probe() {
+  local class=$1 t=$2 s f first last
+  for s in $STREAKS; do
+    f="$STATE_DIR/api.streak.$s"
+    if [ "$s" = "$class" ] || { [ "$s" = unanswered ] && { [ "$class" = slow ] || [ "$class" = down ]; }; }; then
+      first="" last=""
+      if [ -f "$f" ]; then read -r first last <"$f" || true; fi
+      if ! [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ ]] || [ "$first" -gt "$t" ] ||
+        [ $((t - last)) -gt $((STREAK_GAP_MIN * 60)) ]; then
+        first=$t
+      fi
+      printf '%s %s\n' "$first" "$t" >"$f" || true
+    else
+      rm -f "$f" || true
+    fi
   done
-  return 1
+}
+# How long the streak of <kind> has lasted, in seconds; 0 when there is none.
+streak() {
+  local first="" last="" f="$STATE_DIR/api.streak.$1"
+  if [ -f "$f" ]; then read -r first last <"$f" || true; fi
+  if [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ ]] && [ "$last" -ge "$first" ]; then
+    echo $((last - first))
+  else
+    echo 0
+  fi
+}
+
+api_healthy() {
+  resolved api-down "API is answering again"
+  resolved api-restarted "API healthy"
+  resolved api-slow "API answers in time again"
+  resolved api-unreachable "API is reachable again"
+  resolved api-edge "Caddy takes connections again"
+  resolved api-restart-failed "API is answering again after the failed restart"
 }
 
 # After a restart: the backend needs its startup, and until it listens every probe sits out Caddy's 8 s retry.
@@ -186,70 +375,98 @@ api_recovers() {
   for ((i = 1; i <= 6; i++)); do
     sleep 10
     probe
-    [ "$PROBE_CLASS" = ok ] && return 0
+    if [ "$PROBE_CLASS" = ok ]; then
+      note_probe ok "$(now)"
+      return 0
+    fi
   done
   return 1
 }
 
-# The failing streak across runs → FAILING_MIN. A sighting more than STREAK_GAP_MIN after the previous one starts
-# a new streak: the watchdog stood down for a deploy, or did not run, and nobody saw what happened in between.
-note_failing() {
-  local t=$1 first="" last=""
-  if [ -f "$FAILING_SINCE" ]; then read -r first last <"$FAILING_SINCE" || true; fi
-  if ! [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ ]] || [ "$first" -gt "$t" ] ||
-    [ "$(minutes_between "$last" "$t")" -gt "$STREAK_GAP_MIN" ]; then
-    first=$t
+# The cooldown starts only once a restart went through (F5): a restart that failed restarted nothing, so there is
+# nothing to wait for — the next run tries again — and "STILL DOWN after a restart" would be untrue.
+restart_backend() {
+  local reason=$1
+  fail "API $reason — restarting $BACKEND (docker restart: SIGTERM, ${STOP_GRACE}s to stop)"
+  if ! dk "$DOCKER_RESTART" restart -t "$STOP_GRACE" "$BACKEND"; then
+    problem api-restart-failed "API $reason — the backend restart command FAILED (${DOCKER_HUNG:-docker restart refused}) — needs a human"
+    return 0
   fi
-  printf '%s %s\n' "$first" "$t" >"$FAILING_SINCE" || true
-  FAILING_MIN=$(minutes_between "$first" "$t")
-}
-
-# Seconds since the backend container started, or nothing when Docker does not say. (GNU date reads Docker's
-# RFC 3339 time; an empty one would read as today's midnight, hence the guard.)
-up_seconds() {
-  local started epoch
-  started=$(docker inspect -f '{{.State.StartedAt}}' "$BACKEND" 2>/dev/null) || return 0
-  [ -n "$started" ] || return 0
-  epoch=$(date -d "$started" +%s 2>/dev/null) || return 0
-  [[ "$epoch" =~ ^[0-9]+$ ]] && [ "$epoch" -le "$1" ] && echo $(($1 - epoch))
-  return 0
+  now >"$RESTARTED_AT" || true
+  if api_recovers; then
+    # Still worth telling someone: the API went down and something had to restart it. A self-healing
+    # event that nobody hears about is how a daily crash goes unnoticed for a month.
+    announce api-restarted "API was $reason — backend restarted and recovered"
+  else
+    announce api-down "API was $reason — backend restarted, and it is STILL DOWN — needs a human"
+  fi
 }
 
 # Every probe of this run failed: decide whether a restart can help, and whether now is the time for it.
 api_failing() {
-  local t class=$PROBE_CLASS restarted since up
-  t=$(now)
-  note_failing "$t"
+  local class=$PROBE_CLASS s down_s unanswered_s reason restarted since
+  case "$class" in
+    other)
+      s=$(streak other)
+      if [ "$s" -ge "$DECIDE_AFTER" ]; then
+        problem api-unreachable "API probe failing for ${s}s ($PROBE_DETAIL) — TLS or an unexpected answer, which a backend restart cannot fix — needs a human"
+      else
+        fail "API: $PROBE_DETAIL — not the backend's to fix; reported if it lasts ${DECIDE_AFTER}s"
+      fi
+      return 0 ;;
+    edge)
+      s=$(streak edge)
+      if [ -n "$CADDY_STATUS" ] && [ "$CADDY_STATUS" != running ]; then
+        fail "API: Caddy refused the connection; its container was $CADDY_STATUS, which the container check above has in hand — no backend restart"
+      elif [ "$s" -ge "$DECIDE_AFTER" ]; then
+        problem api-edge "Caddy on this server has refused or cut connections to :443 for ${s}s ($PROBE_DETAIL) though its container runs — not the backend: no restart — needs a human"
+      else
+        fail "API: Caddy refused or cut the connection ($PROBE_DETAIL) — the backend was not reached; reported if it lasts ${DECIDE_AFTER}s"
+      fi
+      return 0 ;;
+    db)
+      fail "API answers 503 (no database) and the database container is ${DB_STATUS:-not known}${DB_HEALTH:+, health $DB_HEALTH} — the database is the problem, and the container check above handles it: no backend restart"
+      return 0 ;;
+  esac
 
-  if [ "$class" = other ]; then
-    problem api-unreachable "API probe failing ($PROBE_DETAIL) — DNS, TLS or routing, which a backend restart cannot fix — needs a human"
+  # slow or down: the backend took the request and said nothing, or did not take it at all.
+  down_s=$(streak down)
+  unanswered_s=$(streak unanswered)
+
+  inspect_container "$BACKEND"
+  if [ -n "$C_UP" ] && [ "$C_UP" -lt "$STARTUP_GRACE" ]; then
+    if [ "$unanswered_s" -lt "$STARTUP_GRACE" ]; then
+      fail "API not answering ($class), but $BACKEND started ${C_UP}s ago — still starting; leaving it"
+    else
+      # Down for longer than a start takes, yet always "just started": it is crash-looping, and restarting it on
+      # top of Docker's own restarts changes nothing.
+      problem api-down "API not answering for $(( (unanswered_s + 30) / 60 )) min and $BACKEND keeps starting over (last ${C_UP}s ago) — crash loop? docker logs $BACKEND — needs a human"
+    fi
     return 0
   fi
 
+  if [ "$down_s" -ge "$DECIDE_AFTER" ]; then
+    reason="answering 5xx for ${down_s}s ($PROBE_DETAIL)"
+  elif [ "$unanswered_s" -lt "$DECIDE_AFTER" ]; then
+    fail "API failing for ${unanswered_s}s ($class) — decided once it has lasted ${DECIDE_AFTER}s"
+    return 0
+  elif in_peak; then
+    if [ "$unanswered_s" -lt $((PEAK_OUTAGE_MIN * 60)) ]; then
+      problem api-slow "API not answering for ${unanswered_s}s in the scan peak, backend running — left alone, busy is not broken; restarted if it lasts ${PEAK_OUTAGE_MIN} min"
+      return 0
+    fi
+    reason="not answering for $(( (unanswered_s + 30) / 60 )) min in the scan peak"
+  else
+    reason="not answering for ${unanswered_s}s ($class)"
+  fi
+
   restarted=$(read_epoch "$RESTARTED_AT")
-  if [ -n "$restarted" ] && [ "$restarted" -le "$t" ]; then
-    since=$(minutes_between "$restarted" "$t")
+  if [ -n "$restarted" ] && [ "$restarted" -le "$(now)" ]; then
+    since=$(minutes_between "$restarted" "$(now)")
     if [ "$since" -lt "$COOLDOWN_MIN" ]; then
       problem api-down "API failing again ($class) ${since} min after an automatic restart — no second restart within ${COOLDOWN_MIN} min — needs a human"
       return 0
     fi
-  fi
-
-  up=$(up_seconds "$t")
-  if [ -n "$up" ] && [ "$up" -lt "$STARTUP_GRACE" ]; then
-    if [ $((FAILING_MIN * 60)) -lt "$STARTUP_GRACE" ]; then
-      fail "API not answering ($class), but $BACKEND started ${up}s ago — still starting; leaving it"
-    else
-      # Down for longer than a start takes, yet always "just started": it is crash-looping, and restarting it on
-      # top of Docker's own restarts changes nothing.
-      problem api-down "API not answering for ${FAILING_MIN} min and $BACKEND keeps starting over (last ${up}s ago) — crash loop? docker logs $BACKEND — needs a human"
-    fi
-    return 0
-  fi
-
-  if [ "$class" = slow ] && in_peak && [ "$FAILING_MIN" -lt "$PEAK_OUTAGE_MIN" ]; then
-    problem api-slow "API slow: no answer within ${PROBE_TIMEOUT}s on $PROBES probes in a row, backend running — left alone during the scan peak; restarted if it lasts ${PEAK_OUTAGE_MIN} min"
-    return 0
   fi
 
   # The probes take most of a minute; a deploy that began meanwhile must not have its backend restarted under it.
@@ -258,47 +475,35 @@ api_failing() {
     return 0
   fi
 
-  fail "API not answering ($class: $PROBE_DETAIL; failing for ${FAILING_MIN} min) — restarting backend"
-  echo "$t" >"$RESTARTED_AT" || true
-  docker restart "$BACKEND" >/dev/null 2>&1 || fail "restart failed"
-  if api_recovers; then
-    rm -f "$FAILING_SINCE" || true
-    # Still worth telling someone: the API went down and something had to restart it. A self-healing
-    # event that nobody hears about is how a daily crash goes unnoticed for a month.
-    problem api-restarted "API was not answering ($class) — backend restarted and recovered"
-  else
-    problem api-down "API STILL DOWN after a restart — needs a human"
-  fi
+  restart_backend "$reason"
 }
 
-backend_state=$(docker inspect -f '{{.State.Status}}' "$BACKEND" 2>/dev/null || echo missing)
-if [ "$backend_state" != running ]; then
-  # Down beyond doubt, and nothing left to lose: the container check below starts it, in this same run.
-  note_failing "$(now)"
-  fail "API: $BACKEND is $backend_state — the container check below starts it"
-elif api_answers; then
-  rm -f "$FAILING_SINCE" || true
-  resolved api-down "API is answering again"
-  resolved api-restarted "API healthy"
-  resolved api-slow "API answers in time again"
-  resolved api-unreachable "API is reachable again"
-else
-  api_failing
-fi
-
-# Any container that stopped and did not come back.
-for name in attendanceqr-db-1 attendanceqr-backend-1 attendanceqr-frontend-1 attendanceqr-caddy-1; do
-  state=$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo missing)
-  if [ "$state" != "running" ]; then
-    if docker start "$name" >/dev/null 2>&1; then
-      problem "container-$name" "$name was $state — started again"
-    else
-      problem "container-$name" "$name is $state and WILL NOT START — needs a human"
+# Up to PROBES probes, PROBE_GAP seconds apart; the first answer in time ends it.
+api_check() {
+  local i
+  for ((i = 1; i <= PROBES; i++)); do
+    probe
+    if [ "$PROBE_CLASS" = db ] && db_fine; then
+      # /health cannot reach a database whose container is healthy: the backend's own failure.
+      PROBE_CLASS=down
+      PROBE_DETAIL="$PROBE_DETAIL, database container healthy"
     fi
-  else
-    resolved "container-$name" "$name is running again"
-  fi
-done
+    note_probe "$PROBE_CLASS" "$(now)"
+    if [ "$PROBE_CLASS" = ok ]; then
+      api_healthy
+      return 0
+    fi
+    fail "API probe $i/$PROBES: $PROBE_CLASS ($PROBE_DETAIL)"
+    if [ "$i" -lt "$PROBES" ]; then sleep "$PROBE_GAP"; fi
+  done
+  api_failing
+}
+
+check_containers
+case "$BACKEND_STATUS" in
+  running | "") api_check ;;
+  *) fail "API: not probed — $BACKEND is $BACKEND_STATUS, which the container check above has in hand" ;;
+esac
 
 # Disk. Postgres and Docker both fail in confusing ways once the disk fills, and it fills slowly
 # enough that a warning at 85% is days of notice rather than minutes.
@@ -326,27 +531,164 @@ fi
 # worker — and RekognitionFaceMatchService catches every AWS error itself and logs it as «Face match: CompareFaces
 # failed» / «Face match: DetectFaces failed». So a dead key, an exhausted quota or an unpaid bill never reached this
 # count (audit 03.12.2026, P1-5). Both are counted now.
-FACE_FAILS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 \
-  | grep -cE "Face match: (CompareFaces|DetectFaces) failed|FaceMatchWorker: processing .* failed" || true)
-if [ "${FACE_FAILS:-0}" -ge 10 ]; then
-  problem face-match "Rekognition: ${FACE_FAILS} failed face checks in 15m — keys/quota/billing?"
-else
-  resolved face-match "face matching healthy again"
-fi
-PHOTO_FAILS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 | grep -c "FAILED PERMANENTLY" || true)
-if [ "${PHOTO_FAILS:-0}" -ge 1 ]; then
-  problem photo-perm "${PHOTO_FAILS} selfie(s) PERMANENTLY failed to upload in 15m — R2 down >5h or misconfigured"
-else
-  resolved photo-perm "photo uploads healthy again"
-fi
-
+#
 # Requests the API failed on itself — an unhandled exception, answered 500 { error: "ServerError" } (ServerErrors).
 # /health can be green through all of them: it runs one query, and a bug in the scan path is not in it. A scan that
 # 500s is a person who could not record that they came to work, so a handful in 15 minutes is worth a message.
-SERVER_ERRORS=$(docker logs --since 15m attendanceqr-backend-1 2>&1 \
-  | grep -c "An unhandled exception has occurred while executing the request" || true)
-if [ "${SERVER_ERRORS:-0}" -ge 5 ]; then
-  problem server-errors "API: ${SERVER_ERRORS} unhandled exceptions (HTTP 500) in 15m — docker logs attendanceqr-backend-1"
+#
+# All three from ONE `docker logs`, counted as it streams by — 15 minutes of a busy backend never lands anywhere.
+# No answer from docker, no counts: nothing is raised or cleared on a log that could not be read.
+log_counts() {
+  local rc=0
+  DK_OUT=""
+  if [ -n "$DOCKER_HUNG" ]; then return 125; fi
+  DK_OUT=$(limited "$DOCKER_SLOW" docker logs --since 15m "$BACKEND" 2>&1 | awk '
+    /Face match: (CompareFaces|DetectFaces) failed|FaceMatchWorker: processing .* failed/ { face++ }
+    /FAILED PERMANENTLY/ { photo++ }
+    /An unhandled exception has occurred while executing the request/ { server++ }
+    END { print face + 0, photo + 0, server + 0 }') || rc=$?
+  note_timeout "$rc" "$DOCKER_SLOW" logs
+  return "$rc"
+}
+if log_counts; then
+  read -r FACE_FAILS PHOTO_FAILS SERVER_ERRORS <<<"$DK_OUT" || true
+  if [ "${FACE_FAILS:-0}" -ge 10 ]; then
+    problem face-match "Rekognition: ${FACE_FAILS} failed face checks in 15m — keys/quota/billing?"
+  else
+    resolved face-match "face matching healthy again"
+  fi
+  if [ "${PHOTO_FAILS:-0}" -ge 1 ]; then
+    problem photo-perm "${PHOTO_FAILS} selfie(s) PERMANENTLY failed to upload in 15m — R2 down >5h or misconfigured"
+  else
+    resolved photo-perm "photo uploads healthy again"
+  fi
+  if [ "${SERVER_ERRORS:-0}" -ge 5 ]; then
+    problem server-errors "API: ${SERVER_ERRORS} unhandled exceptions (HTTP 500) in 15m — docker logs attendanceqr-backend-1"
+  else
+    resolved server-errors "API errors back to normal"
+  fi
 else
-  resolved server-errors "API errors back to normal"
+  fail "the backend's log could not be read — its checks are skipped this run"
+fi
+
+# ─── what only the database knows ───────────────────────────────────────────────────────────────────────────────
+# Asked through the database container's own psql: its environment names the user and the database, so nothing here
+# carries them. Only counts come back, and only counts go into a message — never a name, never an id.
+db_query() {
+  dk "$DOCKER_SLOW" exec "$DB" sh -c 'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "$1"' _ "$1"
+}
+
+# Azerbaijani's possessive ending after a number, read off its last spoken word: «7-si», «6-sı», «3-ü», «10-u».
+az_poss() {
+  local n=$1
+  if [ "$n" -eq 0 ]; then echo ı; return 0; fi # sıfır
+  case $((n % 10)) in
+    1 | 5 | 8) echo i ;; # bir, beş, səkkiz
+    2 | 7) echo si ;;    # iki, yeddi
+    3 | 4) echo ü ;;     # üç, dörd
+    6) echo sı ;;        # altı
+    9) echo u ;;         # doqquz
+    *)
+      case $((n / 10 % 10)) in
+        1 | 3) echo u ;;     # on, otuz
+        2 | 5) echo si ;;    # iyirmi, əlli
+        4 | 6 | 9) echo ı ;; # qırx, altmış, doxsan
+        7 | 8) echo i ;;     # yetmiş, səksən
+        *) if [ $((n / 100 % 10)) -ne 0 ]; then echo ü; else echo i; fi ;; # yüz; min
+      esac ;;
+  esac
+}
+
+# Face matching that fails, and nobody hears: production's AWS Rekognition failed silently for 8 days. Its own
+# verdicts say so — of the check-ins whose face was actually compared in the last hour (Ok, Mismatch, MultiFace,
+# NoFace, Error — not NotChecked, not NoReference), how many came back Error. Raised at half, cleared below a fifth,
+# and judged only on FACE_MIN_CHECKS or more: two errors out of three is a blip, not an outage.
+#
+# The hour is read off "CheckInPhotoTakenAtUtc", not "CheckInAtUtc": PhotoUploadWorker sets it, on the server's clock,
+# when the selfie reaches storage — and that is when the match is queued. An offline check-in carries the phone's
+# time in CheckInAtUtc, and a selfie that waited out a storage outage is compared hours after the scan; by the scan
+# time both would fall outside the hour in which they were actually compared.
+#
+# The same query asks about the summary rebuilds the backend gave up on (Faza 1): a "PendingSummaryRebuilds" row past
+# its fiftieth attempt is a past day whose stored summary is no longer rebuilt, so the tabel and the payroll read
+# that day wrong until an admin rebuilds it by hand («Günləri yenidən hesabla»). The backend says so only as an ERROR
+# line in its log, and nobody reads that.
+#
+# At most every DB_CHECK_MIN minutes: the answer cannot change faster than people check in.
+DB_CHECK_MIN=5
+DB_CHECKED_AT="$STATE_DIR/db-checks.at"
+FACE_MIN_CHECKS=5
+DB_CHECKS_SQL='SELECT count(*) FILTER (WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)),
+       count(*) FILTER (WHERE "FaceMatchStatus" = 6),
+       (SELECT count(*) FROM "PendingSummaryRebuilds" WHERE "Attempts" >= 50)
+  FROM "AttendanceRecords"
+ WHERE "CheckInPhotoTakenAtUtc" >= now() - make_interval(mins => 60)'
+db_checks() {
+  local t last attempted="" errors="" gaveup=""
+  t=$(now)
+  last=$(read_epoch "$DB_CHECKED_AT")
+  if [ -n "$last" ] && [ "$last" -le "$t" ] && [ $((t - last)) -lt $((DB_CHECK_MIN * 60)) ]; then return 0; fi
+  if [ -n "$DOCKER_HUNG" ]; then return 0; fi
+  echo "$t" >"$DB_CHECKED_AT" || true
+  if ! db_query "$DB_CHECKS_SQL"; then
+    fail "database checks: the query got no answer (docker exec … psql) — tried again in ${DB_CHECK_MIN} min"
+    return 0
+  fi
+  IFS='|' read -r attempted errors gaveup <<<"$DK_OUT" || true
+  if ! [[ "$attempted" =~ ^[0-9]+$ && "$errors" =~ ^[0-9]+$ && "$gaveup" =~ ^[0-9]+$ ]]; then
+    fail "database checks: the answer was not three counts — skipped"
+    return 0
+  fi
+
+  if [ "$attempted" -lt "$FACE_MIN_CHECKS" ]; then
+    : # too few to judge either way
+  elif [ $((errors * 100)) -ge $((attempted * 50)) ]; then
+    problem face-match-down "Üz tanıma işləmir: son 1 saatda $attempted yoxlamanın $errors-$(az_poss "$errors") xəta verib (AWS açarı/kredit?)"
+  elif [ $((errors * 100)) -lt $((attempted * 20)) ]; then
+    resolved face-match-down "Üz tanıma yenidən işləyir: son 1 saatda $attempted yoxlama, $errors xəta"
+  fi
+
+  if [ "$gaveup" -gt 0 ]; then
+    problem summary-rebuild-gave-up "$gaveup keçmiş günün xülasəsi yenidən hesablana bilmir — admin paneldə «Günləri yenidən hesabla» lazımdır"
+  else
+    resolved summary-rebuild-gave-up "Yenidən hesablana bilməyən keçmiş gün qalmayıb"
+  fi
+}
+
+# Once a day, the first run after 10:00 Baku: yesterday's compared faces and what AWS charges for them, $0.001 a
+# comparison (one CompareFaces image each) — the bill, seen before it arrives. One line, sent once: the day it was
+# sent for is kept as that day's Baku midnight. Not sent until the database answered; the next run asks again.
+FACE_DAILY_AT="$STATE_DIR/face-match.daily"
+face_daily() {
+  local minute t midnight sql n cents line
+  minute=$(baku_minute)
+  if [ -z "$minute" ] || [ "$minute" -lt 600 ]; then return 0; fi
+  t=$(now)
+  midnight=$((t - (t + 14400) % 86400)) # Baku is UTC+4 all year — baku_minute has just checked this machine agrees
+  if [ "$(read_epoch "$FACE_DAILY_AT")" = "$midnight" ]; then return 0; fi
+  if [ -n "$DOCKER_HUNG" ]; then return 0; fi
+  printf -v sql 'SELECT count(*) FROM "AttendanceRecords" WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)
+   AND "CheckInPhotoTakenAtUtc" >= to_timestamp(%d) AND "CheckInPhotoTakenAtUtc" < to_timestamp(%d)' \
+    $((midnight - 86400)) "$midnight"
+  if ! db_query "$sql"; then
+    fail "daily face-match line: the query got no answer — asked again next run"
+    return 0
+  fi
+  n=$DK_OUT
+  if ! [[ "$n" =~ ^[0-9]+$ ]]; then
+    fail "daily face-match line: the answer was not a count — skipped"
+    return 0
+  fi
+  echo "$midnight" >"$FACE_DAILY_AT" || true
+  cents=$(( (n + 5) / 10 ))
+  line=$(printf 'AWS üz tanıma: dünən %d müqayisə ≈ $%d.%02d' "$n" $((cents / 100)) $((cents % 100)))
+  fail "$line"
+  send_info "$line" || true
+}
+
+db_checks
+face_daily
+
+if [ -z "$DOCKER_HUNG" ]; then
+  resolved docker-hung "docker answers again"
 fi

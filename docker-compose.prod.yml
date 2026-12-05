@@ -7,6 +7,18 @@
 #
 # Secrets come from /opt/attendanceqr/.env (gitignored). See .env.example for the full list.
 
+# The json-file log Docker keeps per container, with a ceiling: 5 files of 20 MB, oldest dropped first. Without one it
+# grows until the container is recreated, and the watchdog reads its last 15 minutes every minute. Deploys copy the
+# log out before they recreate a container (ops/deploy-prod.sh → /var/log/qrlog/containers). Set on the services a
+# deploy may recreate; it applies when each is next created — backend and frontend at the next deploy, caddy at the
+# next Caddyfile change. Not on db on purpose: a change to the database's config here makes the next deploy's `up`
+# recreate the production database as well (see docker-compose.limits.app.prod.yml).
+x-app-logging: &app-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   db:
     image: postgres:16-alpine
@@ -28,6 +40,11 @@ services:
       context: .
       dockerfile: src/AttendanceQR.Api/Dockerfile
     restart: unless-stopped
+    # SIGTERM, then this long to finish before Docker kills it — on every deploy and every watchdog restart
+    # (ops/watchdog.sh passes the same 30 s). Docker's default is 10 s, a third of what .NET's host gives its own
+    # shutdown: in-flight requests and the background workers' current item were cut off past it.
+    stop_grace_period: 30s
+    logging: *app-logging
     environment:
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Jwt__SigningKey: ${Jwt__SigningKey:?set Jwt__SigningKey}
@@ -124,12 +141,14 @@ services:
         # Empty is a supported state: the maps fall back to OpenStreetMap.
         VITE_CARTO_KEY: ${VITE_CARTO_KEY:-}
     restart: unless-stopped
+    logging: *app-logging
     depends_on:
       - backend
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *app-logging
     ports:
       - "80:80"
       - "443:443"
