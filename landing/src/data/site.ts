@@ -8,8 +8,8 @@ import eastCaf from '../assets/images/customers/eastcaf.png'
 import greenGarden from '../assets/images/customers/greengarden.png'
 import setMedical from '../assets/images/customers/setmedicallogo.webp'
 import peakyBlinders from '../assets/images/customers/peakyblinders.png'
-// Bu üçü orijinal faylların şəffaf kənarları kəsilmiş surətidir (loqonun özünə toxunulmayıb):
-// AZEAzerbaijaniYouthandSportsLogo.webp və açıq fon üçün hazırlanmış Garage44 və Liman faylları.
+// Bu üçü orijinal faylların şəffaf kənarları kəsilmiş surətidir (loqonun özünə toxunulmayıb).
+// Orijinallar (Nazirliyin rəsmi loqosu, açıq fon üçün Garage44 və Liman) repoda saxlanmır.
 import genclerIdman from '../assets/images/customers/gencler-idman-nazirliyi.webp'
 import garage44 from '../assets/images/customers/garage44.webp'
 import liman from '../assets/images/customers/liman.webp'
