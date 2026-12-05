@@ -98,7 +98,8 @@ Checks the containers first — starts one that has stopped, and reports one tha
 restarting (a crash loop) at once, without "starting" it — then `/health` (which touches the database,
 so a running process with unreachable Postgres counts as down). Warns at 85% disk, and if no backup has
 appeared in 48 hours — the nightly job failing silently is the likeliest way to lose the safety net. And
-watches what fails without stopping anybody: face matching, photo uploads, the API's own 500s.
+watches what fails without stopping anybody: face matching, photo uploads, the API's own 500s, and
+summary rebuilds the backend gave up on.
 
 **It restarts the backend only when waiting is worse.** A restart wipes what the backend holds in
 memory (login lockouts, the face-match and summary-rebuild queues) and takes the API away for its
@@ -136,6 +137,17 @@ or not; after one it waits up to ~2 min for `/health` before reporting "STILL DO
 exec 60 s); one that runs out is reported ("docker is not answering"), and the rest of that run leaves
 docker alone. A run that finds the lock held for **10 min** says so to a human — a stuck run used to
 switch monitoring off without a word.
+
+**What only the database knows** — asked at most every 5 minutes, counts only, never a name or an id:
+
+- face matching: of the check-ins whose face was actually compared in the last hour (by the selfie's
+  upload time), at least 5 and half or more `Error` → «Üz tanıma işləmir: son 1 saatda N yoxlamanın M-i
+  xəta verib (AWS açarı/kredit?)»; cleared below a fifth. Production's Rekognition once failed for 8
+  days with nobody told.
+- summary rebuilds past their 50th attempt → «N keçmiş günün xülasəsi yenidən hesablana bilmir — admin
+  paneldə «Günləri yenidən hesabla» lazımdır»; cleared when none is left.
+- once a day, the first run after 10:00 Baku, an ℹ️ line: «AWS üz tanıma: dünən N müqayisə ≈ $X»
+  ($0.001 a comparison).
 
 The thresholds are seconds and minutes, not runs; streaks assume runs at most 5 minutes apart
 (`new-server/cron.attendanceqr.template` runs it every minute). `flock` keeps one run at a time (where

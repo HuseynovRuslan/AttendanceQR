@@ -26,7 +26,8 @@ sandboxes=()
 trap 'rm -rf "${sandboxes[@]}"' EXIT
 
 # A sandbox at noon: every container running since November (the database healthy), the disk at 42%, last night's
-# dump in place, and an API that answers.
+# dump in place, an API that answers, a database with nothing to report — and today's face-match line already sent,
+# so that only the cases about it see it.
 new_sandbox() {
   T=$(mktemp -d)
   sandboxes+=("$T")
@@ -36,8 +37,10 @@ new_sandbox() {
   : >"$T/health"
   : >"$T/limits"
   : >"$T/docker-limits"
+  : >"$T/sql"
   at 12:00
   touch "$T/app/backups/attendanceqr_20261204_031500.sql.gz"
+  echo "$DAY" >"$T/app/backups/watchdog-state/face-match.daily"
 
   # The health probe answers from $T/health, one outcome per call (the last one repeats; none = ok), and like
   # curl exits 22 on a status >= 400 when asked to (-f). A POST to the alert webhook lands in $T/alerts. A probe is
@@ -82,8 +85,8 @@ exit 0
 EOF
   # A container runs, started 2026-11-01 — the database healthy, the rest without a health check — unless
   # $T/status-<name>, $T/started-<name> or $T/health-<name> say otherwise; a restart or a start makes "now" its start
-  # time (a started database is "starting"). Logs come from $T/logs. HANG_<command> makes that docker command hang;
-  # each call notes the limit it ran under.
+  # time (a started database is "starting"). Logs come from $T/logs; the database answers from $T/db-checks and
+  # $T/db-daily. HANG_<command> makes that docker command hang; each call notes the limit it ran under.
   cat >"$T/bin/docker" <<EOF
 #!/usr/bin/env bash
 T="$T"
@@ -106,6 +109,15 @@ case "\$1" in
     stamp "\$2"
     if [[ "\$2" == attendanceqr-db-1 ]]; then echo starting >"\$T/health-\$2"; fi ;;
   logs) [[ -f "\$T/logs" ]] && cat "\$T/logs" ;;
+  exec)
+    sql=\${*: -1}
+    printf '%s\n' "\$sql" >>"\$T/sql"
+    [[ -e "\$T/flags/DB_DOWN" ]] && exit 2
+    case "\$sql" in
+      *PendingSummaryRebuilds*) answer "\$T/db-checks" "0|0|0" ;;
+      *to_timestamp*) answer "\$T/db-daily" 0 ;;
+      *) exit 3 ;;
+    esac ;;
 esac
 exit 0
 EOF
@@ -552,7 +564,7 @@ health 502
 run_watchdog
 at 12:01; health 502 502 502 ok
 run_watchdog
-for want in "30 docker inspect" "30 docker start" "120 docker restart" "60 docker logs"; do
+for want in "30 docker inspect" "30 docker start" "120 docker restart" "60 docker logs" "60 docker exec"; do
   grep -q "^$want" "$T/limits" && t_ok || t_no "every docker call runs under a limit: $want"
 done
 grep -q '^none' "$T/docker-limits" && t_no "a docker call ran without a time limit" || t_ok
@@ -580,6 +592,103 @@ run_watchdog
 alerted "the backend restart command FAILED (docker restart gave no answer in 120 s)" && t_ok \
   || t_no "a restart that hangs is reported as a failed restart"
 state_has api.restarted-at && t_no "a restart that hung does not start the cooldown" || t_ok
+
+# ─── face matching, from its own verdicts ────────────────────────────────────────────────────────────
+new_sandbox
+state db-checks "12|7|0"
+run_watchdog
+alerted "Üz tanıma işləmir: son 1 saatda 12 yoxlamanın 7-si xəta verib (AWS açarı/kredit?)" && t_ok \
+  || t_no "half the face checks failing in the last hour is reported"
+grep -qF '"CheckInPhotoTakenAtUtc" >= now() - make_interval(mins => 60)' "$T/sql" && t_ok \
+  || t_no "the hour is read off the photo's upload time"
+grep -qF '"FaceMatchStatus" IN (1, 2, 3, 4, 6)' "$T/sql" && t_ok || t_no "only attempted comparisons count"
+grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-' "$T/alerts" && t_no "no id ever goes into a message" || t_ok
+at 12:02
+run_watchdog
+expect_eq "$(grep -c '^docker exec' "$T/events")" "1" "the database is asked at most every 5 minutes"
+at 12:05; state db-checks "12|5|0"
+run_watchdog
+expect_eq "$(grep -c '^docker exec' "$T/events")" "2" "after 5 minutes the database is asked again"
+alerted "✅ Üz tanıma" && t_no "41% errors is not yet healthy again" || t_ok
+expect_eq "$(alerts_with "Üz tanıma işləmir")" "1" "a face-match outage is not re-sent every check"
+at 12:10; state db-checks "12|2|0"
+run_watchdog
+alerted "✅ Üz tanıma yenidən işləyir: son 1 saatda 12 yoxlama, 2 xəta" && t_ok \
+  || t_no "below a fifth of errors, face matching is healthy again"
+
+new_sandbox
+state db-checks "4|4|0"
+run_watchdog
+alerted "Üz tanıma" && t_no "four failed checks are too few to judge" || t_ok
+
+new_sandbox
+state db-checks "10|5|0"
+run_watchdog
+alerted "10 yoxlamanın 5-i xəta verib" && t_ok || t_no "exactly half failing is an outage"
+at 12:05; state db-checks "10|2|0"
+run_watchdog
+alerted "✅ Üz tanıma" && t_no "exactly a fifth is not below a fifth" || t_ok
+at 12:10; state db-checks "10|1|0"
+run_watchdog
+alerted "✅ Üz tanıma" && t_ok || t_no "a tenth failing is healthy again"
+
+# The Azerbaijani ending follows the number's last word.
+for pair in "6|3:3-ü" "6|6:6-sı" "10|10:10-u" "80|40:40-ı" "100|100:100-ü" "20|20:20-si"; do
+  new_sandbox
+  state db-checks "${pair%%:*}|0"
+  run_watchdog
+  alerted "yoxlamanın ${pair#*:} xəta verib" && t_ok || t_no "the count reads «${pair#*:}»"
+done
+
+new_sandbox
+touch "$T/flags/DB_DOWN"
+run_watchdog
+logged "database checks: the query got no answer" && t_ok || t_no "a database that does not answer is logged"
+[[ -s "$T/alerts" ]] && t_no "no answer is not an all-clear or an alarm about face matching" || t_ok
+
+# ─── summary rebuilds the backend gave up on ─────────────────────────────────────────────────────────
+new_sandbox
+state db-checks "0|0|3"
+run_watchdog
+alerted "3 keçmiş günün xülasəsi yenidən hesablana bilmir — admin paneldə «Günləri yenidən hesabla» lazımdır" && t_ok \
+  || t_no "summary rebuilds given up are reported"
+grep -qF '"PendingSummaryRebuilds" WHERE "Attempts" >= 50' "$T/sql" && t_ok || t_no "given up means fifty attempts"
+at 12:05
+run_watchdog
+expect_eq "$(alerts_with "keçmiş günün xülasəsi")" "1" "given-up rebuilds are not re-sent every check"
+at 12:10; state db-checks "0|0|0"
+run_watchdog
+alerted "✅ Yenidən hesablana bilməyən keçmiş gün qalmayıb" && t_ok || t_no "no given-up rebuild left is an all-clear"
+
+# ─── once a day, yesterday's AWS bill ───────────────────────────────────────────────────────────────
+new_sandbox
+echo $((DAY - 86400)) >"$T/app/backups/watchdog-state/face-match.daily"
+state db-daily 120
+at 09:59
+run_watchdog
+grep -q to_timestamp "$T/sql" && t_no "before 10:00 there is no daily line" || t_ok
+at 10:00
+run_watchdog
+alerted "ℹ️ QRLog [test] AWS üz tanıma: dünən 120 müqayisə ≈ \$0.12" && t_ok || t_no "the first run after 10:00 sends the daily line"
+grep -qF "to_timestamp($((DAY - 86400))) AND \"CheckInPhotoTakenAtUtc\" < to_timestamp($DAY)" "$T/sql" && t_ok \
+  || t_no "the daily line counts yesterday, Baku midnight to midnight"
+at 10:05
+run_watchdog
+expect_eq "$(alerts_with "AWS üz tanıma")" "1" "the daily line is sent once a day"
+at_day 1 10:00; state db-daily 7
+run_watchdog
+alerted "AWS üz tanıma: dünən 7 müqayisə ≈ \$0.01" && t_ok || t_no "the next day sends its own line"
+
+new_sandbox
+echo $((DAY - 86400)) >"$T/app/backups/watchdog-state/face-match.daily"
+touch "$T/flags/DB_DOWN"
+at 10:00
+run_watchdog
+alerted "AWS üz tanıma" && t_no "no answer, no daily line" || t_ok
+rm -f "$T/flags/DB_DOWN"
+at 10:01
+run_watchdog
+alerted "AWS üz tanıma: dünən 0 müqayisə ≈ \$0.00" && t_ok || t_no "the daily line waits for an answer, not for tomorrow"
 
 # ─── the rest of the watchdog still runs, and still reports ──────────────────────────────────────────
 new_sandbox

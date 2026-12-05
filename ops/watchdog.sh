@@ -571,6 +571,124 @@ else
   fail "the backend's log could not be read — its checks are skipped this run"
 fi
 
+# ─── what only the database knows ───────────────────────────────────────────────────────────────────────────────
+# Asked through the database container's own psql: its environment names the user and the database, so nothing here
+# carries them. Only counts come back, and only counts go into a message — never a name, never an id.
+db_query() {
+  dk "$DOCKER_SLOW" exec "$DB" sh -c 'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "$1"' _ "$1"
+}
+
+# Azerbaijani's possessive ending after a number, read off its last spoken word: «7-si», «6-sı», «3-ü», «10-u».
+az_poss() {
+  local n=$1
+  if [ "$n" -eq 0 ]; then echo ı; return 0; fi # sıfır
+  case $((n % 10)) in
+    1 | 5 | 8) echo i ;; # bir, beş, səkkiz
+    2 | 7) echo si ;;    # iki, yeddi
+    3 | 4) echo ü ;;     # üç, dörd
+    6) echo sı ;;        # altı
+    9) echo u ;;         # doqquz
+    *)
+      case $((n / 10 % 10)) in
+        1 | 3) echo u ;;     # on, otuz
+        2 | 5) echo si ;;    # iyirmi, əlli
+        4 | 6 | 9) echo ı ;; # qırx, altmış, doxsan
+        7 | 8) echo i ;;     # yetmiş, səksən
+        *) if [ $((n / 100 % 10)) -ne 0 ]; then echo ü; else echo i; fi ;; # yüz; min
+      esac ;;
+  esac
+}
+
+# Face matching that fails, and nobody hears: production's AWS Rekognition failed silently for 8 days. Its own
+# verdicts say so — of the check-ins whose face was actually compared in the last hour (Ok, Mismatch, MultiFace,
+# NoFace, Error — not NotChecked, not NoReference), how many came back Error. Raised at half, cleared below a fifth,
+# and judged only on FACE_MIN_CHECKS or more: two errors out of three is a blip, not an outage.
+#
+# The hour is read off "CheckInPhotoTakenAtUtc", not "CheckInAtUtc": PhotoUploadWorker sets it, on the server's clock,
+# when the selfie reaches storage — and that is when the match is queued. An offline check-in carries the phone's
+# time in CheckInAtUtc, and a selfie that waited out a storage outage is compared hours after the scan; by the scan
+# time both would fall outside the hour in which they were actually compared.
+#
+# The same query asks about the summary rebuilds the backend gave up on (Faza 1): a "PendingSummaryRebuilds" row past
+# its fiftieth attempt is a past day whose stored summary is no longer rebuilt, so the tabel and the payroll read
+# that day wrong until an admin rebuilds it by hand («Günləri yenidən hesabla»). The backend says so only as an ERROR
+# line in its log, and nobody reads that.
+#
+# At most every DB_CHECK_MIN minutes: the answer cannot change faster than people check in.
+DB_CHECK_MIN=5
+DB_CHECKED_AT="$STATE_DIR/db-checks.at"
+FACE_MIN_CHECKS=5
+DB_CHECKS_SQL='SELECT count(*) FILTER (WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)),
+       count(*) FILTER (WHERE "FaceMatchStatus" = 6),
+       (SELECT count(*) FROM "PendingSummaryRebuilds" WHERE "Attempts" >= 50)
+  FROM "AttendanceRecords"
+ WHERE "CheckInPhotoTakenAtUtc" >= now() - make_interval(mins => 60)'
+db_checks() {
+  local t last attempted="" errors="" gaveup=""
+  t=$(now)
+  last=$(read_epoch "$DB_CHECKED_AT")
+  if [ -n "$last" ] && [ "$last" -le "$t" ] && [ $((t - last)) -lt $((DB_CHECK_MIN * 60)) ]; then return 0; fi
+  if [ -n "$DOCKER_HUNG" ]; then return 0; fi
+  echo "$t" >"$DB_CHECKED_AT" || true
+  if ! db_query "$DB_CHECKS_SQL"; then
+    fail "database checks: the query got no answer (docker exec … psql) — tried again in ${DB_CHECK_MIN} min"
+    return 0
+  fi
+  IFS='|' read -r attempted errors gaveup <<<"$DK_OUT" || true
+  if ! [[ "$attempted" =~ ^[0-9]+$ && "$errors" =~ ^[0-9]+$ && "$gaveup" =~ ^[0-9]+$ ]]; then
+    fail "database checks: the answer was not three counts — skipped"
+    return 0
+  fi
+
+  if [ "$attempted" -lt "$FACE_MIN_CHECKS" ]; then
+    : # too few to judge either way
+  elif [ $((errors * 100)) -ge $((attempted * 50)) ]; then
+    problem face-match-down "Üz tanıma işləmir: son 1 saatda $attempted yoxlamanın $errors-$(az_poss "$errors") xəta verib (AWS açarı/kredit?)"
+  elif [ $((errors * 100)) -lt $((attempted * 20)) ]; then
+    resolved face-match-down "Üz tanıma yenidən işləyir: son 1 saatda $attempted yoxlama, $errors xəta"
+  fi
+
+  if [ "$gaveup" -gt 0 ]; then
+    problem summary-rebuild-gave-up "$gaveup keçmiş günün xülasəsi yenidən hesablana bilmir — admin paneldə «Günləri yenidən hesabla» lazımdır"
+  else
+    resolved summary-rebuild-gave-up "Yenidən hesablana bilməyən keçmiş gün qalmayıb"
+  fi
+}
+
+# Once a day, the first run after 10:00 Baku: yesterday's compared faces and what AWS charges for them, $0.001 a
+# comparison (one CompareFaces image each) — the bill, seen before it arrives. One line, sent once: the day it was
+# sent for is kept as that day's Baku midnight. Not sent until the database answered; the next run asks again.
+FACE_DAILY_AT="$STATE_DIR/face-match.daily"
+face_daily() {
+  local minute t midnight sql n cents line
+  minute=$(baku_minute)
+  if [ -z "$minute" ] || [ "$minute" -lt 600 ]; then return 0; fi
+  t=$(now)
+  midnight=$((t - (t + 14400) % 86400)) # Baku is UTC+4 all year — baku_minute has just checked this machine agrees
+  if [ "$(read_epoch "$FACE_DAILY_AT")" = "$midnight" ]; then return 0; fi
+  if [ -n "$DOCKER_HUNG" ]; then return 0; fi
+  printf -v sql 'SELECT count(*) FROM "AttendanceRecords" WHERE "FaceMatchStatus" IN (1, 2, 3, 4, 6)
+   AND "CheckInPhotoTakenAtUtc" >= to_timestamp(%d) AND "CheckInPhotoTakenAtUtc" < to_timestamp(%d)' \
+    $((midnight - 86400)) "$midnight"
+  if ! db_query "$sql"; then
+    fail "daily face-match line: the query got no answer — asked again next run"
+    return 0
+  fi
+  n=$DK_OUT
+  if ! [[ "$n" =~ ^[0-9]+$ ]]; then
+    fail "daily face-match line: the answer was not a count — skipped"
+    return 0
+  fi
+  echo "$midnight" >"$FACE_DAILY_AT" || true
+  cents=$(( (n + 5) / 10 ))
+  line=$(printf 'AWS üz tanıma: dünən %d müqayisə ≈ $%d.%02d' "$n" $((cents / 100)) $((cents % 100)))
+  fail "$line"
+  send_info "$line" || true
+}
+
+db_checks
+face_daily
+
 if [ -z "$DOCKER_HUNG" ]; then
   resolved docker-hung "docker answers again"
 fi
