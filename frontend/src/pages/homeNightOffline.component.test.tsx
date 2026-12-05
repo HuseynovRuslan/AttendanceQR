@@ -139,6 +139,52 @@ describe('after noon, the night\'s exit (05:50) still on the phone', () => {
   })
 })
 
+describe("last night's arrival still on the phone after midnight (SF-3)", () => {
+  // Shift 22:00–06:00. The 22:00 arrival was taken with no signal; the app is opened online at 02:30, before the drain
+  // has sent it. The server knows no night.
+  const ARRIVAL = '2026-12-04T18:00:00.000Z' // 22:00 on the 4th
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-04T22:30:00Z')) // 02:30 on the 5th
+    world.profile = { ...NIGHT_WORKER, shiftStart: '22:00', shiftEnd: '06:00' }
+    world.queue = [{
+      clientScanId: 'a1', qrToken: 't', deviceFingerprint: 'd1', latitude: 40.4, longitude: 49.8,
+      clientTimestampUtc: ARRIVAL, queuedAtMs: Date.parse(ARRIVAL), employeeId: 'e1',
+    }]
+  })
+
+  it('is last night\'s shift on the card, waiting to be sent — not «Hələ giriş etməmisiniz», and no scanner opened', async () => {
+    renderHome()
+
+    await screen.findByText(/Gecə növbəsi/)
+    expect(screen.getByText('📴 Göndərilməyi gözləyir')).toBeTruthy()
+    expect(screen.getByText(/22:00-də giriş etmisiniz/)).toBeTruthy()
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(screen.queryByText('Hələ giriş etməmisiniz')).toBeNull()
+    expect(screen.queryByText('SKAN EKRANI')).toBeNull()
+  })
+
+  it('the scanner is not opened by itself while any scan waits on the phone — whatever the card makes of it', async () => {
+    // A day worker at 08:10, yesterday's exit still queued: the card is «Giriş et», as it was. The jump is not.
+    vi.setSystemTime(new Date('2026-12-05T04:10:00Z'))
+    world.profile = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }
+    world.queue = [{ ...(world.queue[0] as object), clientTimestampUtc: '2026-12-04T14:00:00.000Z' }]
+    renderHome()
+
+    await screen.findByText('Hələ giriş etməmisiniz')
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(screen.queryByText('SKAN EKRANI')).toBeNull()
+  })
+
+  it('with nothing waiting, the scanner still opens by itself — the control', async () => {
+    vi.setSystemTime(new Date('2026-12-05T04:10:00Z'))
+    world.profile = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }
+    world.queue = []
+    renderHome()
+
+    expect(await screen.findByText('SKAN EKRANI')).toBeTruthy()
+  })
+})
+
 describe('/me/today carries last night over (N2)', () => {
   it('a night covered by a day worker is shown as the night it is — only the server knew it was one', async () => {
     // Own hours 09:00–18:00, a night covered 22:00–06:00: the profile cannot say «night», the server's answer does.

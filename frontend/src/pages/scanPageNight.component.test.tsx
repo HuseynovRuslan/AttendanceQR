@@ -190,6 +190,25 @@ describe('last night still open, and a server that does not say so (SF-2, N2)', 
   })
 })
 
+describe("last night's arrival still on the phone after midnight (SF-3)", () => {
+  it('is last night\'s shift, still on the phone — not «Bu gün hələ giriş etməmisiniz» with a selfie to come', async () => {
+    vi.setSystemTime(new Date('2026-12-04T22:30:00Z')) // 02:30 on the 5th
+    const arrival = '2026-12-04T18:00:00.000Z' // 22:00 on the 4th
+    world.profile = { ...NIGHT_WORKER, shiftStart: '22:00', shiftEnd: '06:00' }
+    world.queued = [{
+      clientScanId: 'a1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: arrival, queuedAtMs: Date.parse(arrival), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText(/🌙 Gecə növbəsi · Giriş:/).textContent).toMatch(/22:00 \(dünən\) \(📴 telefonda, göndərilməyi gözləyir\)/)
+    expect(screen.queryByText(/Bu gün hələ giriş etməmisiniz/)).toBeNull()
+    expect(screen.queryByText('Girişdə şəkil çəkilir')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Çıxış et' })).toBeTruthy()
+  })
+})
+
 describe('/me/today carries last night over (N2)', () => {
   const CARRIED = { recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: NIGHT_IN, checkOutAtUtc: null, carriedOver: true }
   const COVER = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }

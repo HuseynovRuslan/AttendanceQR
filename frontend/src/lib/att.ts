@@ -115,6 +115,8 @@ export interface Night {
   checkIn: string
   /** «Elastik qrafik»: a session, which a scan past twelve hours closes only with the person's answer. */
   flexible?: boolean
+  /** Its arrival is a scan still on this phone — the server has not heard of the night yet (SF-3). */
+  pending?: boolean
 }
 
 /** Last night's stretch as it stands at a given moment — null when there is none a scan then would close. */
@@ -379,7 +381,7 @@ export interface DayFacts {
  * phone then read «İşdəsiniz · Giriş 02:00 · Çıxış et» on Home, and «Giriş: 02:00 (📴 telefonda) — hələ çıxış
  * etməmisiniz» on the scan screen; on «Elastik» the second tap that invited opens a new session on the server.
  */
-export function dayRules(facts: DayFacts | null): PendingRules & { nightAt: NightAt } {
+export function dayRules(facts: DayFacts | null, queued: readonly PendingScan[] = []): PendingRules & { nightAt: NightAt } {
   const flexible = facts?.isFlexible === true
   // The server's own word that last night is still open (/me/today, carriedOver — N2). It knows the night's real shift,
   // a cover included, where the profile's hours are only the person's own.
@@ -388,11 +390,43 @@ export function dayRules(facts: DayFacts | null): PendingRules & { nightAt: Nigh
     if (!facts) return null
     if (carried?.checkInAtUtc && carriedHolds(carried, facts.records, flexible, at))
       return flexible ? { kind: 'night', checkIn: carried.checkInAtUtc, flexible: true } : { kind: 'night', checkIn: carried.checkInAtUtc }
-    if (!flexible) return nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
-    const session = flexibleSessionState(facts.records, at)
-    return session && { ...session, flexible: true }
+    const onServer = flexible ? flexibleSessionState(facts.records, at) : nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
+    if (onServer) return flexible ? { ...onServer, flexible: true } : onServer
+    return queuedNight(facts, queued, flexible, at)
   }
   return { nightAt, flexible }
+}
+
+/**
+ * Last night's ARRIVAL, still on this phone (Faza 1.1, SF-3). Shift 22:00–06:00: the 22:00 arrival was taken with no
+ * signal, and the app is opened with one at 02:30. Home's requests answer before the drain has sent the arrival, so the
+ * server knows no night, and the tap was dropped as yesterday's: «Bu gün · Giriş et · Hələ giriş etməmisiniz», and the
+ * scanner opened by itself. The tap made there is sent after the arrival — and closes the night at 02:30.
+ *
+ * For an overnight shift before noon, or a flexible session within its sixteen hours: yesterday's queued taps that are
+ * later than everything the server holds are read as that day — and if they leave a stretch open, that is last night.
+ * A fixed shift's afternoon only: a morning tap of yesterday belongs to the night before it.
+ */
+function queuedNight(facts: DayFacts, queued: readonly PendingScan[], flexible: boolean, at: Date): Night | null {
+  const overnight = !!facts.shiftStart && !!facts.shiftEnd && facts.shiftEnd < facts.shiftStart
+  if (queued.length === 0 || (!flexible && (!overnight || companyHour(at) >= 12))) return null
+  const today = companyDate(at)
+  const yesterday = dayBefore(today)
+  // The server's own rows decide where it has any: today's, or an open stretch of yesterday's.
+  if (facts.records.some((r) => r.checkInAtUtc && (r.attendanceDate === today || (r.attendanceDate === yesterday && !r.checkOutAtUtc))))
+    return null
+  const heard = facts.records.reduce((latest, r) => Math.max(
+    latest, Date.parse(r.checkInAtUtc ?? '') || -Infinity, Date.parse(r.checkOutAtUtc ?? '') || -Infinity), -Infinity)
+  const taps = queued.filter((p) => {
+    const t = Date.parse(p.clientTimestampUtc)
+    return Number.isFinite(t) && t > heard && t <= at.getTime() && companyDate(new Date(t)) === yesterday
+      && (flexible || companyHour(new Date(t)) >= 12)
+  })
+  if (taps.length === 0) return null
+  const evening = withPendingScans({ kind: 'none' }, taps, yesterday, { flexible })
+  if (evening.kind !== 'in') return null
+  if (flexible && at.getTime() - Date.parse(evening.checkIn) > FLEXIBLE_MAX_SESSION_HOURS * HOUR_MS) return null
+  return { kind: 'night', checkIn: evening.checkIn, pending: true, ...(flexible ? { flexible: true } : {}) }
 }
 
 /**

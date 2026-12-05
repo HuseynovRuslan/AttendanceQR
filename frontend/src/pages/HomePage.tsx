@@ -161,7 +161,8 @@ export function HomePage() {
    * what the server knows told people their offline check-in had not happened — and they scanned
    * again, which the server later reads as a check-out. See withPendingScans.
    */
-  const [queued, setQueued] = useState<QueuedScan[]>([])
+  // Null until the phone's queue has been read once: until then nobody knows whether a scan is waiting (SF-3).
+  const [queued, setQueued] = useState<QueuedScan[] | null>(null)
   useEffect(() => {
     let alive = true
     // What the screen was last built from, to tell when a scan has LEFT the queue.
@@ -169,7 +170,8 @@ export function HomePage() {
     let latestRead = 0
     const refresh = () => {
       const read = ++latestRead
-      void scansFor(employeeId).then(async (q) => {
+      // A queue that cannot be read is shown as empty, as it always was — not left unread for good.
+      void scansFor(employeeId).catch(() => [] as QueuedScan[]).then(async (q) => {
         if (!alive || read !== latestRead) return
         // A scan left the queue — the drain sent it, or the server settled it otherwise. The day is read again, and
         // only then is the queue shown without it (audit 03.12.2026, P1-2). The day used to stay as it was: the
@@ -207,12 +209,12 @@ export function HomePage() {
     isFlexible: profile ? profile.isFlexible : kept?.isFlexible,
     records: [...(recordsHeard ? records : kept?.records ?? []), ...(latest ? [latest] : [])],
   }
-  const rules = dayRules(facts)
+  const rules = dayRules(facts, queued ?? [])
   // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
   // else a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
   const today: TodayState = withPendingScans(
     offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest),
-    queued, todayStr(), rules)
+    queued ?? [], todayStr(), rules)
   const again = today.kind === 'none' ? (today.again ?? (today.unknown ? 'unknown' : undefined)) : undefined
   const night = rules.nightAt(new Date())
   // Last night finished by an exit still on the phone: the server has it open until the exit is sent, and «çıxış
@@ -237,9 +239,15 @@ export function HomePage() {
     return () => window.removeEventListener(REJECTS_CHANGED, refresh)
   }, [employeeId])
 
+  // How many scans wait on the phone; -1 until the queue has been read.
+  const waiting = queued === null ? -1 : queued.length
   useEffect(() => {
     // Nor for a day already partly worked — back from the field, they came to read the card.
     if (loading || today.kind !== 'none' || again || hasActionableField) return
+    // Nor while a scan waits on the phone, or before the phone has looked (SF-3). Whatever the card can make of it, the
+    // server has not heard it yet: last night's arrival kept from 22:00 read as «Hələ giriş etməmisiniz» at 02:30, and
+    // the tap made at the scanner this opened closed the night at 02:30.
+    if (waiting !== 0) return
     // A dropped offline scan produces exactly this state — no check-in today — and jumping straight
     // to the scanner would bury the banner that explains why. Let them read it first.
     if (hasRejects) return
@@ -249,7 +257,7 @@ export function HomePage() {
     if (sessionStorage.getItem('attendanceqr.autoScan')) return
     sessionStorage.setItem('attendanceqr.autoScan', '1')
     navigate('/scan')
-  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate, employeeId])
+  }, [loading, today.kind, again, hasActionableField, hasRejects, navigate, employeeId, waiting])
 
   // Today is the employee's birthday? Compare day + month (any year) in the device's local date.
   const isBirthday = (() => {
@@ -447,6 +455,12 @@ function ScanHero({ today, night, shiftEnd, qrless, flexible, asOf, why, onScan 
           Dünən {flexible ? '' : 'axşam '}{fmtTime(night.checkIn)}-də giriş etmisiniz
           {over ? ' · çıxışı unutmayın!' : shiftEnd ? ` · Növbə bitir ${shiftEnd}` : ''}
         </div>
+        {/* The arrival itself is still on the phone (SF-3): the admin's board does not have this night yet. */}
+        {night.pending && (
+          <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold">
+            📴 Göndərilməyi gözləyir
+          </div>
+        )}
         <span className="mt-4 inline-flex items-center gap-2 rounded-xl bg-white/20 px-4 py-2.5 text-base font-bold">
           {cta('Çıxış üçün skan et', 'Çıxış üçün toxunun')}
         </span>

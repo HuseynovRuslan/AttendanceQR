@@ -1003,7 +1003,7 @@ export function ScanPage() {
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against
     // today alone: a 02:00 exit kept on the phone became «Giriş: 02:00 (📴 telefonda) — hələ çıxış etməmisiniz», and on
     // «Elastik» the second tap that invites opens a new session on the server.
-    const rules = dayRules(dayFacts(record))
+    const rules = dayRules(dayFacts(record), queued)
     // Last night's stretch is not today's: as on Home, it is read as last night (nightAt) — which also asks again
     // whether it still closes now, for an answer the phone kept from this morning.
     const state: TodayState = info.kind === 'in-progress' && !info.night
@@ -1019,7 +1019,8 @@ export function ScanPage() {
     // Nothing of today's, and last night's stretch still open now: this scan is its check-out, as Home's night card
     // says — not an arrival with a selfie (N2).
     const night = day.kind === 'none' && !day.again ? rules.nightAt(new Date()) : null
-    if (night) return { kind: 'in-progress', checkInAtUtc: night.checkIn, night: true }
+    // (Its arrival may itself still be on this phone — SF-3: then it says so.)
+    if (night) return { kind: 'in-progress', checkInAtUtc: night.checkIn, night: true, ...(night.pending ? { pending: true } : {}) }
     // A night that no longer closes (kept since this morning, and it is past noon now): today has nothing yet.
     return info.kind === 'in-progress' ? { kind: 'none' } : info
   }
