@@ -6,6 +6,13 @@ import bakiAbadliq from '../assets/images/customers/bakiabadliq.png'
 import cleanFix from '../assets/images/customers/cleanfix.png'
 import eastCaf from '../assets/images/customers/eastcaf.png'
 import greenGarden from '../assets/images/customers/greengarden.png'
+import setMedical from '../assets/images/customers/setmedicallogo.webp'
+import peakyBlinders from '../assets/images/customers/peakyblinders.png'
+// Bu üçü orijinal faylların şəffaf kənarları kəsilmiş surətidir (loqonun özünə toxunulmayıb):
+// AZEAzerbaijaniYouthandSportsLogo.webp və açıq fon üçün hazırlanmış Garage44 və Liman faylları.
+import genclerIdman from '../assets/images/customers/gencler-idman-nazirliyi.webp'
+import garage44 from '../assets/images/customers/garage44.webp'
+import liman from '../assets/images/customers/liman.webp'
 
 export const SITE = {
   name: 'QRLog',
@@ -131,7 +138,12 @@ export const CUSTOMERS: { show: boolean; items: Customer[] } = {
     { key: 'c1', name: 'Bakı Abadlıq Xidməti', logo: bakiAbadliq },
     { key: 'c2', name: 'CleanFix', logo: cleanFix },
     { key: 'c3', name: 'EastCaf', logo: eastCaf, logoScale: 0.92 },
+    { key: 'c5', name: 'SET Medical', logo: setMedical, logoScale: 1.08 },
     { key: 'c4', name: 'Green Garden', logo: greenGarden },
+    { key: 'c8', name: 'Garage44', logo: garage44, logoScale: 1.12 },
+    { key: 'c6', name: 'Peaky Blinders by Grace', logo: peakyBlinders, logoScale: 1.1 },
+    { key: 'c7', name: 'Gənclər və İdman Nazirliyi', logo: genclerIdman, logoScale: 1.06 },
+    { key: 'c9', name: 'Liman Pub & Restaurant', logo: liman, logoScale: 1.1 },
   ],
 }
 
