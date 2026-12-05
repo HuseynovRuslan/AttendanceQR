@@ -75,9 +75,16 @@ public sealed class ScanUnitOfWork : IAsyncDisposable
     {
         if (_tx is not { } tx)
             return;
-        _tx = null;
-        await tx.CommitAsync(CancellationToken.None);
-        await tx.DisposeAsync();
+        try
+        {
+            await tx.CommitAsync(CancellationToken.None);
+        }
+        finally
+        {
+            // Ended either way (Faza 1.1, review N4): a commit that throws leaves nothing for a later dispose to guess at.
+            _tx = null;
+            await tx.DisposeAsync();
+        }
     }
 
     /// <summary>

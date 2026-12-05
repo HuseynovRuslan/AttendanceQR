@@ -813,11 +813,35 @@ public class AttendanceController : ControllerBase
             await _scanWork.CommitAsync();
             return answer;
         }
+        catch (Exception ex) when (IsLockOrConnectionWait(ex))
+        {
+            // Faza 1.1, review N2: only the person's advisory lock used to become «busy». Any other wait the scan gives up
+            // on — a row lock past the 8 s lock_timeout, or no free database connection in the pool at a crowded 08:00 — was
+            // a 500, which the phone does not keep. Nothing is committed (the transaction is rolled back below), the phone
+            // keeps the tap and sends it again with the same id, and a scan that did commit after all is answered by the
+            // ledger.
+            _logger.LogWarning(ex, "Scan: gave up waiting for a lock or a database connection; answered ScanBusy");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
         finally
         {
             await _scanWork.DisposeAsync();
             _scanWork = null;
         }
+    }
+
+    /// <summary>A lock_timeout (55P03) anywhere in the chain, or Npgsql giving up on getting a connection (an
+    /// NpgsqlException over a TimeoutException: the pool is exhausted, or the server took too long to accept one).</summary>
+    internal static bool IsLockOrConnectionWait(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.LockNotAvailable })
+                return true;
+            if (e is Npgsql.NpgsqlException { InnerException: TimeoutException })
+                return true;
+        }
+        return false;
     }
 
     private async Task<IActionResult> ScanAsync(ScanRequest request, Guid employeeId, string? ip)
@@ -1473,9 +1497,10 @@ public class AttendanceController : ControllerBase
             CheckInMockLocation = _place.Mock,
         };
         _db.AttendanceRecords.Add(record);
-        // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it.
+        // Commits with the record or not at all (NotificationOutbox); nothing is written when nobody wants it. Its one
+        // read runs on a savepoint while the scan's transaction is open (Faza 1.1, review N1): see LookupGuard.
         var notice = _outbox is null ? null
-            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc);
+            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckIn, record, nowUtc, guardLookup: LookupGuard());
         // The idempotency row and the audit line ride in the record's own commit — all three, or none (Faza 1, audit P2-b
         // and P2-c). They were commits of their own after it: when one of them failed, an arrival that WAS saved was
         // answered «Serverdə xəta», or stood without the row that tells its replay it is a replay.
@@ -1603,6 +1628,16 @@ public class AttendanceController : ControllerBase
             faceScore
         });
     }
+
+    /// <summary>
+    /// The savepoint an optional READ inside the scan's transaction runs on (Faza 1.1, review N1). On PostgreSQL a
+    /// statement that fails on the server aborts the whole transaction — swallowing the error does not undo that, and the
+    /// check-in's own save then fails with «current transaction is aborted». A savepoint rolled back is the one way to
+    /// keep the transaction alive. Null when no transaction is open (committed already, or the in-memory store), where
+    /// the read cannot hurt anything but itself.
+    /// </summary>
+    private Func<Func<Task>, Task<Exception?>>? LookupGuard() =>
+        _scanWork is { IsOpen: true } work ? read => work.TryOnSavepointAsync("optional_read", read) : null;
 
     /// <summary>
     /// Saves a new check-in. False when the day's one open slot (IX_AttendanceRecords_OneOpenPerDay) is taken — a
@@ -1864,15 +1899,34 @@ public class AttendanceController : ControllerBase
             record.WasOffline = true;
             record.SubmittedAtUtc = submittedAtUtc;
         }
-        // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it.
+        // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it. Its read on a savepoint,
+        // as the check-in's (LookupGuard).
         var notice = _outbox is null ? null
-            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckOut, record, nowUtc);
+            : await _outbox.StageAsync(_db, NotificationEventKinds.CheckOut, record, nowUtc, guardLookup: LookupGuard());
         // With the check-out, in its commit: the idempotency row and the audit line (Faza 1 — see CheckInAsync).
-        StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
-        StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
+        var ledger = StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
+        var line = StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
         try
         {
             await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ledger is not null
+                                           && Approvals.ChangeRequestDesk.UniqueViolation(ex) is { } index
+                                           && index.Contains(nameof(AppDbContext.ProcessedScans)))
+        {
+            // Faza 1.1, review N3: the scan id was recorded by ANOTHER request between this scan's ledger read and this save
+            // — another person's (a different lock), so never a replay of this check-out. Answered as the check-in answers
+            // it, by the ledger (ClientScanIdConflict), and nothing of this check-out is kept. It used to be a 500, and the
+            // phone's retry then got the conflict anyway.
+            var entry = _db.Entry(record);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+            Detach(notice);
+            Detach(ledger);
+            Detach(line);
+            if (await LedgerAnswerAsync(employee.Id, ip) is { } answered)
+                return answered;
+            throw;
         }
         catch (DbUpdateException ex) when (notice is not null)
         {
