@@ -994,12 +994,10 @@ export function ScanPage() {
    * heard of it. The screen then treated their CHECK-OUT as a check-in and asked for a selfie, which
    * is what got reported.
    *
-   * Only ever 'none' → 'in-progress'. It must NOT go on to 'completed', however many taps are
-   * queued: 'completed' stops the camera, so a queued check-out the server later declines — too soon
-   * after the check-in, wrong device — would leave somebody standing at the poster unable to scan at
-   * all. The rule is that a scan is never blocked by anything optional, and a guess about a reply
-   * that has not arrived is as optional as it gets. Guessing "at work" costs at most a selfie nobody
-   * needed; guessing "finished" costs a day's pay.
+   * The queue is read by the server's own rules (lib/att, withPendingScans): an arrival on the phone
+   * is 'in-progress', and 'completed' only for a check-out the server will in fact take — never a
+   * double tap, an early tap without its «bəli», or a long flexible session nobody answered about.
+   * Guessing "at work" costs at most a selfie nobody needed; guessing "finished" costs a day's pay.
    */
   function withQueued(info: TodayInfo, queued: QueuedScan[], record: AttendanceRecord | null = null): TodayInfo {
     if (info.kind === 'loading' || info.kind === 'completed') return info

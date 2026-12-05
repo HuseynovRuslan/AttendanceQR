@@ -366,7 +366,8 @@ export function HomePage() {
       {loading && !slow ? (
         <div className="h-44 animate-pulse rounded-3xl bg-slate-100" />
       ) : (
-        <ScanHero today={today} night={night} shiftEnd={profile?.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={profile?.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
+        // The hours the night was read by — the profile's, or with no signal what the phone kept of them.
+        <ScanHero today={today} night={night} shiftEnd={facts.shiftEnd} qrless={profile?.qrlessCheckIn} flexible={facts.isFlexible} asOf={asOf} why={offline || undefined} onScan={() => navigate('/scan')} />
       )}
 
       <div>

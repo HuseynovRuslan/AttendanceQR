@@ -120,6 +120,14 @@ describe('no signal at 02:10, the night\'s exit taken at 02:00 kept on the phone
     await screen.findByText(/Gecə növbəsi · çıxış telefonda gözləyir/)
     expect(screen.queryByText('Çıxış üçün skan et')).toBeNull()
   })
+
+  it('with no exit taken yet, the night card says the kept hours — when the shift ends', async () => {
+    world.queue = []
+    renderHome()
+
+    await screen.findByText('Çıxış üçün skan et')
+    expect(screen.getByText(/20:00-də giriş etmisiniz/).textContent).toContain('Növbə bitir 06:00')
+  })
 })
 
 describe('after noon, the night\'s exit (05:50) still on the phone', () => {
