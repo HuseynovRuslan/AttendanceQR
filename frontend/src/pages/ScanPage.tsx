@@ -26,7 +26,9 @@ import { decodeJwt } from '../lib/jwt'
 import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
 import { companyDate, dayRules, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
-import { mayReloadOnce, memoizeModule } from '../lib/staleBundle'
+import { mayReloadOnce } from '../lib/staleBundle'
+import { holdReloads, reloadOnceForChunks } from '../lib/chunkLoad'
+import { loadScannerModule } from '../lib/scannerModule'
 import { knownDayFacts, knownToday, rememberCheckOut, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { DOUBLE_TAP_MS, isEarlyCheckOut } from '../lib/earlyCheckOut'
 import { getToken } from '../api/client'
@@ -121,7 +123,8 @@ const READER_ID = 'reader'
 // A FAILED load is not cached. It used to be: the rejected promise stayed in this variable, so every
 // retry re-read the same rejection without touching the network — one worker, 23.09, three
 // «Skan proqramı yüklənmədi» in ten minutes and a check-out his admin had to type in by hand.
-const loadScanner = memoizeModule(() => import('html5-qrcode'))
+// The same loader as the idle prefetch's, and its file is asked for again twice before it counts as failed (N3).
+const loadScanner = loadScannerModule
 
 /**
  * The scanner, told that it is looking for a QR code and nothing else.
@@ -325,10 +328,9 @@ function noPhotoReasonOf(err: unknown): NoPhotoReason {
  * employee cannot act on («no amount of permission-fixing helps» — it is our deploy, not their phone).
  */
 function reloadForStaleBundle(): boolean {
-  const id = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev'
-  if (!mayReloadOnce('attendanceqr.scannerReload', id)) return false
-  window.location.reload()
-  return true
+  // The one reload a build gets for a file that will not load — shared with the routes' (lib/chunkLoad), and never
+  // during a scan.
+  return reloadOnceForChunks()
 }
 
 export function ScanPage() {
@@ -529,8 +531,10 @@ export function ScanPage() {
     // Unlock the success chime on the first touch, so it can sound when the scan completes.
     primeFeedbackOnGesture()
     // Start fetching the QR library now, while the device/GPS checks run — so it's ready by the time
-    // the camera opens instead of adding a wait there. Fire-and-forget; startCamera awaits it anyway.
-    void loadScanner()
+    // the camera opens instead of adding a wait there. Fire-and-forget; startCamera awaits it anyway, and says what
+    // became of it. Caught here: a file that would not load was an unhandled rejection on every opening of this
+    // screen — four of the five «Importing a module script failed» of one morning on iPhones (N3).
+    void loadScanner().catch(() => {})
     // The device answer and the position, in parallel with today's status instead of after it. The
     // position only where the permission is already given: a phone that has never been asked gets
     // its question from the checklist, after the notification gate, as before.
@@ -1596,6 +1600,17 @@ export function ScanPage() {
     // of the same poster, must not start a second selfie and a second request.
     if (busyRef.current) return
     busyRef.current = true
+    // No reload for a file that would not load while this scan is under way (lib/chunkLoad): its selfie and position
+    // live only in memory until it is answered or kept on the phone.
+    const release = holdReloads()
+    try {
+      await scan(token, known)
+    } finally {
+      release()
+    }
+  }
+
+  async function scan(token: string, known: MyProfile | null) {
     // From here a closed screen no longer cancels anything: the scan goes on, and its card goes home (show).
     flowRef.current = true
     photoRef.current = null
