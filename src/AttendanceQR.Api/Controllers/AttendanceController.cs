@@ -153,11 +153,13 @@ public class AttendanceController : ControllerBase
     public async Task<IActionResult> MyToday()
     {
         var employeeId = User.EmployeeId();
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone);
         var today = DateOnly.FromDateTime(nowLocal);
         var record = await _attendanceQuery.GetTodayAsync(employeeId, today, HttpContext.RequestAborted);
-        if (record is null) return Ok(record); // null when there's no scan yet today
+        // Nothing today yet — unless last night is still open and THIS scan is its end (Faza 1.1, N2): then that
+        // stretch, marked carried over. Null when there is neither.
+        if (record is null) return Ok(await CarriedOverAsync(employeeId, today, nowLocal, nowUtc));
 
         // A finished day may still take another scan — back from a field visit, or the second stretch
         // of a split shift. The phone used to decide «finished» on its own and hide the button; it now
@@ -171,6 +173,59 @@ public class AttendanceController : ControllerBase
             && await MayScanAgainAsync(employeeId, today, nowLocal))
             record = record with { MayScanAgain = true };
         return Ok(record);
+    }
+
+    /// <summary>
+    /// Last night's stretch, still open, that a scan right now would close — asked the way <c>Scan</c> asks it,
+    /// so the screen and the poster can never disagree about what the next scan is:
+    /// <list type="bullet">
+    /// <item>«Elastik qrafik»: the latest open session from an earlier day that <see cref="FlexibleScanRules.Decide"/>
+    /// would close or ask about (open at most <see cref="FlexibleScanRules.MaxSessionHours"/> hours) — the
+    /// FlexibleScanAsync query, voided records excluded as there;</item>
+    /// <item>a fixed shift: before noon, yesterday's own shift crossing into this morning, and yesterday's row open —
+    /// the night branch of the fixed-shift path, byte for byte.</item>
+    /// </list>
+    /// Null otherwise; then the screen shows an ordinary «no scan yet» day, as it always has. Read-only: it only says
+    /// what the scan will do, it decides nothing. Runs only when today has no row, so a day's normal answer costs nothing more.
+    /// </summary>
+    private async Task<AttendanceRecordDto?> CarriedOverAsync(Guid employeeId, DateOnly today, DateTime nowLocal, DateTime nowUtc)
+    {
+        var ct = HttpContext.RequestAborted;
+        var employee = await _db.Employees.AsNoTracking().FirstOrDefaultAsync(e => e.Id == employeeId, ct);
+        if (employee is null) return null;
+        var location = await _db.Locations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
+        if (location is null) return null;
+
+        var yesterday = today.AddDays(-1);
+        DateOnly? openOn = null;
+        var shift = await ResolveShiftAsync(employee, location, today);
+        if (shift.IsFlexible)
+        {
+            var open = await _db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.EmployeeId == employeeId && r.CheckInAtUtc != null && r.CheckOutAtUtc == null
+                            && r.VoidedAtUtc == null && r.AttendanceDate >= today.AddDays(-2))
+                .OrderByDescending(r => r.CheckInAtUtc)
+                .Select(r => new { r.CheckInAtUtc, r.AttendanceDate })
+                .FirstOrDefaultAsync(ct);
+            if (open is not null && open.AttendanceDate < today
+                && FlexibleScanRules.Decide(open.CheckInAtUtc, open.AttendanceDate, nowUtc, today)
+                    is FlexibleScanRules.Outcome.CheckOut or FlexibleScanRules.Outcome.AskLongSession)
+                openOn = open.AttendanceDate;
+        }
+        else if (nowLocal.Hour < 12)
+        {
+            var nightShift = await ResolveShiftAsync(employee, location, yesterday);
+            if (nightShift.CrossesIntoNextMorningOn(yesterday)
+                && await _db.AttendanceRecords.AnyAsync(r =>
+                    r.EmployeeId == employeeId && r.AttendanceDate == yesterday
+                    && r.CheckInAtUtc != null && r.CheckOutAtUtc == null, ct))
+                openOn = yesterday;
+        }
+        if (openOn is not DateOnly date) return null;
+
+        // GetTodayAsync hands back a day's OPEN stretch first, which is the one asked about.
+        var carried = await _attendanceQuery.GetTodayAsync(employeeId, date, ct);
+        return carried is { CheckInAtUtc: not null, CheckOutAtUtc: null } ? carried with { CarriedOver = true } : null;
     }
 
     /// <summary>
