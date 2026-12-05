@@ -21,6 +21,7 @@ import {
   type QueuedScan,
 } from './offlineQueue'
 import { flushFailures } from './scanFailures'
+import { rememberCheckOut } from './todayCache'
 
 /**
  * The drain under way, if one is. One at a time — and a promise rather than a flag, so a live scan can wait for the
@@ -152,6 +153,19 @@ function recordedAs(data: unknown): 'CheckIn' | 'CheckOut' | undefined {
   const { action, recordedAction } = data as { action?: unknown; recordedAction?: unknown }
   const as = action === 'AlreadyRecorded' ? recordedAction : action
   return as === 'CheckIn' || as === 'CheckOut' ? as : undefined
+}
+
+/**
+ * The check-out the server recorded for a queued scan, written into the rows the phone keeps (lib/todayCache): by the
+ * record and its arrival when the answer says them, else by the time an «AlreadyRecorded» answer gives.
+ */
+function keepCheckOut(employeeId: string | null, data: unknown): void {
+  const said = (data && typeof data === 'object' ? data : {}) as {
+    recordId?: string; checkInAtUtc?: string; checkOutAtUtc?: string; recordedAtUtc?: string
+  }
+  rememberCheckOut(employeeId, {
+    recordId: said.recordId, checkInAtUtc: said.checkInAtUtc, checkOutAtUtc: said.checkOutAtUtc ?? said.recordedAtUtc,
+  })
 }
 
 /** The server's error code, when the body carries one. */
@@ -348,7 +362,12 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
       // leaves the queue for the archive, with the verdict. A refusal is NOT silent: the employee was
       // shown a card when they tapped; without this they are simply absent that day and nobody knows.
       if (status < 400) {
-        await settleAnswered(item, { outcome: 'sent', action: recordedAs(data) })
+        const recorded = recordedAs(data)
+        // A check-out delivered closes the row the phone kept for that stretch: read on as open, a night the drain had
+        // ended was offered «Çıxış et» with no selfie, and the server recorded an arrival with no photo (review,
+        // SHOULD-FIX A). Whether or not the archive write below succeeds — the server has it either way.
+        if (recorded === 'CheckOut') keepCheckOut(me, data)
+        await settleAnswered(item, { outcome: 'sent', action: recorded })
       } else if (ALREADY_RECORDED.has(code ?? '')) {
         await settleAnswered(item, { outcome: 'ignored', code })
       } else {

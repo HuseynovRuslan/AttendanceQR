@@ -168,9 +168,11 @@ describe('a night exit kept on the phone (SF-2)', () => {
   })
 })
 
-describe('last night still open, and a server that does not say so (SF-2, N2)', () => {
-  it('is said as last night\'s shift, and its check-out takes no selfie', async () => {
+describe('a night the phone kept, and what the server says about now (SF-2, N2; review SHOULD-FIX A)', () => {
+  it('no answer at all — no signal, nothing remembered of today: the kept night is the best word, and its check-out takes no selfie', async () => {
     keptByHome()
+    world.today = 'offline'
+    world.line = 'down'
     render(<MemoryRouter><ScanPage /></MemoryRouter>)
     await steps(1500)
 
@@ -179,10 +181,30 @@ describe('last night still open, and a server that does not say so (SF-2, N2)', 
     fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
     await steps(3000)
 
-    expect(world.scans).toHaveLength(1)
-    expect(world.scans[0]).not.toHaveProperty('photoBase64')
+    expect(world.enqueued).toHaveLength(1)
+    expect(world.enqueued[0]!.photoBase64).toBeUndefined()
     expect(world.cameraAsks).toBe(0)
     expect(screen.queryByRole('button', { name: /Hazıram/ })).toBeNull()
+  })
+
+  it('the server answered «nothing today»: a night kept on the phone is not read into now — the scan is an arrival, with its selfie', async () => {
+    // «Elastik», in at 18:00; the 02:00 exit was saved offline and the background drain has since sent it, which the
+    // rows kept on the phone never heard of. At 09:00 the server answers 204: no row today, and no night to carry.
+    vi.setSystemTime(new Date('2026-12-05T05:00:00Z')) // 09:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    const flexible = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.profile = flexible
+    keptByHome(flexible, '2026-12-04T14:00:00.000Z')
+    world.answers = [{ status: 200, data: { action: 'CheckIn', recordId: 'r2', checkInAtUtc: '2026-12-05T05:00:00Z' } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+    expect(screen.getByText(/Bu gün hələ giriş etməmisiniz/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(3000)
+
+    expect(world.cameraAsks).toBeGreaterThan(0)
   })
 
   it('a day worker with the same open row gets no night: their scan is an arrival, with its selfie — the control', async () => {

@@ -204,6 +204,9 @@ export function HomePage() {
     shiftEnd: profile ? profile.shiftEnd : kept?.shiftEnd,
     isFlexible: profile ? profile.isFlexible : kept?.isFlexible,
     records: [...(recordsHeard ? records : kept?.records ?? []), ...(latest ? [latest] : [])],
+    // /me/today answered (now, or earlier today and remembered): its word on «now» stands over rows the phone kept.
+    answered: latest !== undefined,
+    kept: !recordsHeard,
   }
   const rules = dayRules(facts, queued ?? [])
   // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
@@ -222,7 +225,7 @@ export function HomePage() {
   // Last night finished by an exit still on the phone: the server has it open until the exit is sent — no night card
   // asking for that exit again, and no «çıxış etməyi unutmusunuz» over «çıxış telefonda gözləyir» (SF-2).
   const nightClosedOnPhone = closesLastNight(base, queued ?? [], todayStr(), rules)
-  const night = nightClosedOnPhone ? null : rules.nightAt(new Date())
+  const night = nightClosedOnPhone ? null : rules.nightNow()
   const recent = records.slice(0, 3)
   // A worker with an open/assigned field visit has no QR poster to scan — don't bounce them to /scan.
   const hasActionableField = fieldVisits.some((v) => v.status === 'Assigned' || v.status === 'CheckedIn')

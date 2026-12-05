@@ -22,6 +22,8 @@ const world = vi.hoisted(() => ({
   profile: null as unknown,
   /** The month-to-date summary's range, as Home asked for it. */
   summary: null as [string, string] | null,
+  /** /me answers 500 while everything else answers. */
+  historyFails: false,
 }))
 
 const offline = async () => { throw new TypeError('Failed to fetch') }
@@ -30,7 +32,10 @@ vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'e1' }) })
 vi.mock('../api/attendance', async (original) => ({
   ...(await original<typeof import('../api/attendance')>()),
   getMyProfile: async () => (world.online ? { status: 200, data: world.profile ?? NIGHT_WORKER } : offline()),
-  getMyAttendance: async () => (world.online ? { status: 200, data: world.records } : offline()),
+  getMyAttendance: async () => {
+    if (!world.online) return offline()
+    return world.historyFails ? { status: 500, data: null } : { status: 200, data: world.records }
+  },
   getMySummary: async (from: string, to: string) => {
     world.summary = [from, to]
     return world.online ? { status: 200, data: { rows: [] } } : offline()
@@ -83,7 +88,7 @@ function keptFromLastTime() {
 beforeEach(() => {
   // Only the clock is faked: the screen's own timers and the test's waits stay real.
   vi.useFakeTimers({ toFake: ['Date'] })
-  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined }, profile: null, summary: null })
+  Object.assign(world, { online: true, queue: [], records: [], today: { status: 204, data: undefined }, profile: null, summary: null, historyFails: false })
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -151,6 +156,45 @@ describe('after noon, the night\'s exit (05:50) still on the phone', () => {
     renderHome()
 
     expect(await screen.findByText('ÇIXIŞ UNUDULUB')).toBeTruthy()
+  })
+})
+
+describe("a night the phone kept, and the server's «nothing today» (review SHOULD-FIX A)", () => {
+  // «Elastik», in at 18:00. The 02:00 exit was saved offline and the background drain has since sent it — which the rows
+  // kept on the phone never heard of. The server's 204 now means: no row today, and no night to carry over.
+  const FLEX = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T05:00:00Z')) // 09:00
+    world.profile = FLEX
+    rememberShift('e1', FLEX)
+    rememberRecords('e1', [{ recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: '2026-12-04T14:00:00.000Z', checkOutAtUtc: null } as never], 'all')
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+  })
+
+  it('online, the history request failing, /me/today answering 204: no night card made of the kept rows', async () => {
+    world.historyFails = true
+    renderHome()
+
+    await screen.findByText('Hələ giriş etməmisiniz')
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+  })
+
+  it('offline, the server having said «nothing today» at 08:00: no night card made of the kept rows', async () => {
+    vi.setSystemTime(new Date('2026-12-05T04:00:00Z')) // 08:00
+    rememberToday('e1', null)
+    vi.setSystemTime(new Date('2026-12-05T05:00:00Z')) // 09:00
+    world.online = false
+    renderHome()
+
+    await screen.findByText('Hələ giriş etməmisiniz')
+    expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
+  })
+
+  it('offline with nothing remembered of today: the kept night is the best word there is — the control', async () => {
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByText(/Gecə növbəsi/)).toBeTruthy()
   })
 })
 

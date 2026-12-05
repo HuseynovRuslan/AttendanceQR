@@ -1000,13 +1000,17 @@ export function ScanPage() {
    * double tap, an early tap without its «bəli», or a long flexible session nobody answered about.
    * Guessing "at work" costs at most a selfie nobody needed; guessing "finished" costs a day's pay.
    */
-  function withQueued(info: TodayInfo, queued: QueuedScan[], record: AttendanceRecord | null = null): TodayInfo {
+  /**
+   * `answer`: the server's word about today — a row (maybe last night's, carried over), or null for «nothing today» —
+   * when it gave one, now or earlier today; undefined when there is none to be had.
+   */
+  function withQueued(info: TodayInfo, queued: QueuedScan[], answer?: AttendanceRecord | null): TodayInfo {
     if (info.kind === 'loading' || info.kind === 'completed') return info
     // The home card's reading of the queue and of last night — the same facts, read by the same rules (dayRules) — so
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against
     // today alone: a 02:00 exit kept on the phone became «Giriş: 02:00 (📴 telefonda) — hələ çıxış etməmisiniz», and on
     // «Elastik» the second tap that invites opens a new session on the server.
-    const rules = dayRules(dayFacts(record), queued)
+    const rules = dayRules(dayFacts(answer), queued)
     // Last night's stretch is not today's: as on Home, it is read as last night (nightAt) — which also asks again
     // whether it still closes now, for an answer the phone kept from this morning.
     const state: TodayState = info.kind === 'in-progress' && !info.night
@@ -1032,7 +1036,7 @@ export function ScanPage() {
     if (day.kind === 'in') return info
     // Nothing of today's, and last night's stretch still open now: this scan is its check-out, as Home's night card
     // says — not an arrival with a selfie (N2).
-    const night = day.kind === 'none' && !day.again ? rules.nightAt(new Date()) : null
+    const night = day.kind === 'none' && !day.again ? rules.nightNow() : null
     // (Its arrival may itself still be on this phone — SF-3: then it says so.)
     if (night) return { kind: 'in-progress', checkInAtUtc: night.checkIn, night: true, ...(night.pending ? { pending: true } : {}) }
     // A night that no longer closes (kept since this morning, and it is past noon now): today has nothing yet.
@@ -1043,16 +1047,19 @@ export function ScanPage() {
    * What the phone knows of this person's days: what it kept (lib/todayCache — Home's last word, and this screen's), with
    * the profile this screen has just loaded and the server's answer about today in front of it.
    */
-  function dayFacts(record: AttendanceRecord | null = null): DayFacts | null {
+  function dayFacts(answer?: AttendanceRecord | null): DayFacts | null {
     const kept = knownDayFacts(decodeJwt(getToken() ?? '')?.sub ?? null)
     const me = profileRef.current
-    if (!kept && !me && !record) return null
+    if (!kept && !me && !answer) return null
     const rows = kept?.records ?? []
     return {
       shiftStart: me ? me.shiftStart : kept?.shiftStart,
       shiftEnd: me ? me.shiftEnd : kept?.shiftEnd,
       isFlexible: me ? me.isFlexible : kept?.isFlexible,
-      records: record ? [...rows.filter((r) => !(r.attendanceDate === record.attendanceDate && r.checkInAtUtc === record.checkInAtUtc)), record] : rows,
+      records: answer ? [...rows.filter((r) => !(r.attendanceDate === answer.attendanceDate && r.checkInAtUtc === answer.checkInAtUtc)), answer] : rows,
+      // The server's answer about today, when there is one, is the word on «now»; the rows here are the phone's memory.
+      answered: answer !== undefined,
+      kept: true,
     }
   }
 
@@ -1066,7 +1073,8 @@ export function ScanPage() {
     // The server's answer about today, or that there was none to be had. The answer goes on to withQueued as well: it may
     // be last night's row, carried over (N2), and the rules read last night from it.
     const settle = (heard: AttendanceRecord | null | { unknown: 'offline' | 'server' }, asOf: number | null = null) => {
-      const answer = heard && 'unknown' in heard ? null : heard
+      // undefined: no answer to be had (SHOULD-FIX A tells it from null, the server's «nothing today»).
+      const answer = heard && 'unknown' in heard ? undefined : heard
       const info: TodayInfo = heard && 'unknown' in heard ? { kind: 'none', unknown: heard.unknown } : recordToTodayInfo(answer ?? undefined)
       // The day as it was when the screen opened: the one read again after the scan already contains it.
       if (!timingHas('today')) timingNote('day', info.kind === 'none' && info.again ? 'again' : info.kind)

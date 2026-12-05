@@ -474,6 +474,15 @@ export interface DayFacts {
   isFlexible?: boolean
   /** Rows the server sent: the history, and /me/today's answer. Last night's open one is what matters here. */
   records: readonly AttendanceRecord[]
+  /**
+   * The server has answered about today — /me/today, just now or kept from earlier today. Its word on «now» stands: an
+   * open night is one it carries over (`carriedOver`), and its «nothing today» (204) means no row today and no night to
+   * carry. Rows the phone KEPT are then not read into now (review, SHOULD-FIX A).
+   */
+  answered?: boolean
+  /** `records` are what the phone kept (lib/todayCache), not what the server has just sent: they go stale — an exit the
+   *  drain sent later, an answer «AlreadyRecorded», an admin's edit. */
+  kept?: boolean
 }
 
 /**
@@ -485,25 +494,43 @@ export interface DayFacts {
  * phone then read «İşdəsiniz · Giriş 02:00 · Çıxış et» on Home, and «Giriş: 02:00 (📴 telefonda) — hələ çıxış
  * etməmisiniz» on the scan screen; on «Elastik» the second tap that invited opens a new session on the server.
  */
-export function dayRules(facts: DayFacts | null, queued: readonly PendingScan[] = []): PendingRules & { nightAt: NightAt } {
+export function dayRules(
+  facts: DayFacts | null,
+  queued: readonly PendingScan[] = [],
+): PendingRules & { nightAt: NightAt; nightNow: (now?: Date) => Night | null } {
   const flexible = facts?.isFlexible === true
   // The server's own word that last night is still open (/me/today, carriedOver — N2). It knows the night's real shift,
   // a cover included, where the profile's hours are only the person's own.
   const carried = facts?.records.find((r) => r.carriedOver === true && r.checkInAtUtc && !r.checkOutAtUtc)
+  const fromCarried = (at: Date): Night | null => {
+    if (!facts || !carried?.checkInAtUtc || !carriedHolds(carried, facts.records, flexible, at)) return null
+    return flexible ? { kind: 'night', checkIn: carried.checkInAtUtc, flexible: true } : { kind: 'night', checkIn: carried.checkInAtUtc }
+  }
+  const fromRows = (at: Date): Night | null => {
+    if (!facts) return null
+    const night = flexible ? flexibleSessionState(facts.records, at) : nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
+    return night && flexible ? { ...night, flexible: true } : night
+  }
+  // As of a queued tap's moment: whatever the phone knows of that night — the server's word, the rows, a queued arrival.
   const nightAt: NightAt = (at) => {
     if (!facts) return null
-    if (carried?.checkInAtUtc && carriedHolds(carried, facts.records, flexible, at))
-      return flexible ? { kind: 'night', checkIn: carried.checkInAtUtc, flexible: true } : { kind: 'night', checkIn: carried.checkInAtUtc }
-    const onServer = flexible ? flexibleSessionState(facts.records, at) : nightShiftState(facts.records, facts.shiftStart, facts.shiftEnd, at)
-    if (onServer) return flexible ? { ...onServer, flexible: true } : onServer
-    return queuedNight(facts, queued, flexible, at)
+    return fromCarried(at) ?? fromRows(at) ?? queuedNight(facts, queued, flexible, at)
+  }
+  // Now: once the server has answered about today, kept rows say nothing of now — only the server's own word and the
+  // phone's queue do. A night the drain has since closed read on as open: «🌙 Gecə növbəsi · Çıxış et», no selfie, and
+  // the server recorded a CHECK-IN with no arrival photo (review, SHOULD-FIX A).
+  const nightNow = (now: Date = new Date()): Night | null => {
+    if (!facts) return null
+    return fromCarried(now)
+      ?? (facts.answered && facts.kept ? null : fromRows(now))
+      ?? queuedNight(facts, queued, flexible, now)
   }
   // What the server holds, for telling a queued tap it already has (SF-4). A field day's times are a field visit's.
   const recorded = (facts?.records ?? [])
     .filter((r) => !r.isFieldDay)
     .flatMap((r) => [r.checkInAtUtc, r.checkOutAtUtc])
     .filter((iso): iso is string => !!iso)
-  return { nightAt, flexible, recorded }
+  return { nightAt, nightNow, flexible, recorded }
 }
 
 /**

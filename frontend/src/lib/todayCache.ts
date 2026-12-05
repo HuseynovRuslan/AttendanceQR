@@ -136,13 +136,20 @@ export function rememberCheckOut(
   if (!employeeId || !out.checkOutAtUtc) return
   const kept = readFacts(employeeId)
   if (!kept) return
-  const closes = (r: AttendanceRecord) => !r.checkOutAtUtc
-    && ((!!out.recordId && r.recordId === out.recordId) || (!!out.checkInAtUtc && r.checkInAtUtc === out.checkInAtUtc))
-  if (!kept.records.some(closes)) return
+  const outAt = Date.parse(out.checkOutAtUtc)
+  const open = kept.records.filter((r) => !r.checkOutAtUtc && r.checkInAtUtc)
+  // By the record or its arrival, when the answer names them. An «AlreadyRecorded» answer gives only the time it was
+  // recorded at: then the stretch it closed is the latest one begun before it.
+  const target = out.recordId || out.checkInAtUtc
+    ? open.find((r) => (!!out.recordId && r.recordId === out.recordId) || (!!out.checkInAtUtc && r.checkInAtUtc === out.checkInAtUtc))
+    : open
+      .filter((r) => Date.parse(r.checkInAtUtc!) < outAt)
+      .sort((a, b) => Date.parse(b.checkInAtUtc!) - Date.parse(a.checkInAtUtc!))[0]
+  if (!target) return
   writeFacts(employeeId, {
     ...kept,
     // Closed, it is no longer a stretch the server carries over (N2).
-    records: kept.records.map((r) => (closes(r) ? { ...r, checkOutAtUtc: out.checkOutAtUtc ?? null, carriedOver: false } : r)),
+    records: kept.records.map((r) => (r === target ? { ...r, checkOutAtUtc: out.checkOutAtUtc ?? null, carriedOver: false } : r)),
   })
 }
 
