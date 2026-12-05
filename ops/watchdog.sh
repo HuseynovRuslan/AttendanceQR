@@ -332,6 +332,9 @@ probe() {
 # «slow, slow, 502» at 08:15 read as "down" and restarted the backend inside the peak, and ten minutes of a broken
 # certificate followed by one slow answer read as a ten-minute outage.
 STREAKS="slow down unanswered db edge other"
+# Since when every probe has answered in time (api.healthy-since): the first answer after a failure starts it, any
+# failure ends it.
+HEALTHY_SINCE="$STATE_DIR/api.healthy-since"
 note_probe() {
   local class=$1 t=$2 s f first last
   for s in $STREAKS; do
@@ -348,6 +351,11 @@ note_probe() {
       rm -f "$f" || true
     fi
   done
+  if [ "$class" = ok ]; then
+    [ -f "$HEALTHY_SINCE" ] || echo "$t" >"$HEALTHY_SINCE" || true
+  else
+    rm -f "$HEALTHY_SINCE" || true
+  fi
 }
 # How long the streak of <kind> has lasted, in seconds; 0 when there is none.
 streak() {
@@ -360,7 +368,14 @@ streak() {
   fi
 }
 
+# The API's all-clear only after HEALTHY_MIN minutes of answers (review of Faza 1.1, S2). A backend silent two runs out
+# of three used to send an alarm and a ✅ every few minutes at the peak — some forty messages an hour. Until then the
+# alarm's stamp stays, so a relapse inside those minutes is the same alarm, not a new one.
+HEALTHY_MIN=3
 api_healthy() {
+  local since
+  since=$(read_epoch "$HEALTHY_SINCE")
+  if [ -z "$since" ] || [ $(($(now) - since)) -lt $((HEALTHY_MIN * 60)) ]; then return 0; fi
   resolved api-down "API is answering again"
   resolved api-restarted "API healthy"
   resolved api-slow "API answers in time again"

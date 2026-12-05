@@ -358,6 +358,30 @@ run_watchdog
 expect_eq "$(restarts)" "1" "outside the peaks a backend that does not answer for a minute is restarted"
 alerted "API was not answering for 90s (slow) — backend restarted and recovered" && t_ok || t_no "the slow restart is reported"
 
+# A backend silent two runs out of three at the peak: one alarm, and no all-clear until it has answered for 3 minutes
+# (S2) — not an alarm and a ✅ every few minutes.
+new_sandbox
+for clock in 08:15 08:16; do
+  at "$clock"; health slow
+  run_watchdog
+done
+at 08:17; health ok
+run_watchdog
+at 08:18; health slow
+run_watchdog
+at 08:19
+run_watchdog
+expect_eq "$(alerts_with "left alone, busy is not broken")" "1" "a relapse within 3 minutes is the same alarm, not a new one"
+alerted "API answers in time again" && t_no "one answer in time is no all-clear yet" || t_ok
+for clock in 08:20 08:21 08:22; do
+  at "$clock"; health ok
+  run_watchdog
+done
+alerted "API answers in time again" && t_no "2 healthy minutes are not yet 3" || t_ok
+at 08:23
+run_watchdog
+expect_eq "$(alerts_with "API answers in time again")" "1" "3 healthy minutes give the all-clear, once"
+
 # The peaks to the minute — 07:00–09:30 and 17:00–19:00 Asia/Baku, start inclusive, end exclusive — judged when the
 # second of two failing runs decides.
 for pair in 06:58/06:59 09:29/09:30 16:58/16:59 18:59/19:00; do

@@ -106,7 +106,9 @@ memory (login lockouts, the face-match and summary-rebuild queues) and takes the
 ~20 s startup — longer than Caddy's 8 s retry — so in a scan peak a restart is itself an outage. It
 used to follow one failed probe, then three probes in ten seconds. Now each run makes up to **3 probes,
 5 s apart** (10 s timeout each), every kind of failure keeps **its own streak** across runs, and nothing
-is decided before a failure has lasted **a minute**; one answer in time clears every streak. The probe
+is decided before a failure has lasted **a minute**; one answer in time clears every streak, but the
+API's all-clear (✅) comes only after **3 minutes** of answers — until then a relapse is the same alarm,
+not a new one, so a backend silent two runs out of three is one message, not forty an hour. The probe
 asks this server's own Caddy (`--resolve api.qrlog.az:443:127.0.0.1` — same certificate, same SNI), so
 a refused connection can only be that Caddy.
 
