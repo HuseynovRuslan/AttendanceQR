@@ -565,7 +565,8 @@ using (var scope = app.Services.CreateScope())
             ActivatedAtUtc = DateTime.UtcNow
         });
         await db.SaveChangesAsync();
-        startupLogger.LogInformation("Bootstrapped first admin account: {Email}", adminEmail.Trim());
+        // No address in the log (Faza 1.1): logs are kept and shipped now, and an e-mail is personal data.
+        startupLogger.LogInformation("Bootstrapped the first admin account");
     }
 
     // Emergency admin PIN reset — for when the admin PIN is lost with no other recovery path
