@@ -78,6 +78,9 @@ public partial class SuperAdminController
                     ratePerEmployee = Pricing.RatePerEmployee(t.Plan, liveEmp),
                     locationCount = liveLoc,
                     locationFee = Pricing.LocationFee(t.Plan),
+                    // What a month not yet marked costs today. Differs from `amount` on a settled month after the
+                    // package changed — the screen says the new price starts from the next month.
+                    liveAmount = t.MonthlyPriceOverride ?? Pricing.MonthlyAmount(t.Plan, liveEmp, liveLoc),
                     isActive = t.IsActive,
                     employeeCount,
                     amount,
@@ -204,10 +207,12 @@ public partial class SuperAdminController
         return Ok(new { tenantId = id, year = y, month = m, amount = inv.Amount, isPaid = inv.IsPaid, paidAtUtc = inv.PaidAtUtc });
     }
 
-    // PUT /api/super/tenants/{id}/billing/package — put a company on a package (Pricing.Packages) from the
-    // «Ödənişlər» screen; a blank one goes back to the head-count's package. Only the package changes — the
-    // limits, features and demo set in «Plan və limitlər» stay as they are. A settled period keeps its
-    // snapshot; every period not yet marked is priced on the new package from now on.
+    // PUT /api/super/tenants/{id}/billing/package — how a company is priced, picked on «Ödənişlər»: a package
+    // (Pricing.Packages, computed from the head-count), «Avtomatik» (blank — the head-count's package), or a fixed
+    // monthly price typed by hand («Fərdi qiymət»). Choosing a package or «Avtomatik» removes a fixed price — the
+    // owner's rule: the fixed price is the one typed, every other choice is calculated. The limits, features and demo
+    // set in «Plan və limitlər» stay as they are. A settled period keeps its snapshot; every period not yet marked
+    // is priced the new way from now on.
     [HttpPut("tenants/{id:guid}/billing/package")]
     public async Task<IActionResult> SetBillingPackage(Guid id, [FromBody] BillingPackageRequest request)
     {
@@ -219,21 +224,37 @@ public partial class SuperAdminController
         if (tenant is null)
             return NotFound(new { error = "TenantNotFound" });
 
-        string? plan = null;
-        if (!string.IsNullOrWhiteSpace(request.Plan))
+        static string Describe(Tenant t) =>
+            t.MonthlyPriceOverride is decimal p ? $"fərdi {p:0.##}₼" : t.Plan ?? "avtomatik";
+        var before = Describe(tenant);
+
+        if (request.FixedPrice is decimal fixedPrice)
         {
-            if (Pricing.FindPackage(request.Plan) is not { } package)
-                return BadRequest(new { error = "PlanInvalid" });
-            plan = package.Name;
+            // Refused before the (tracked) tenant is touched, so nothing is half-applied.
+            if (fixedPrice < 0m)
+                return BadRequest(new { error = "PriceInvalid" });
+            if (FieldLimits.Check<Tenant>(_db, nameof(Tenant.MonthlyPriceOverride), fixedPrice) is { } tooLarge)
+                return BadRequest(FieldLimitErrors.Body(tooLarge));
+            tenant.MonthlyPriceOverride = FieldLimits.RoundToColumn<Tenant>(_db, nameof(Tenant.MonthlyPriceOverride), fixedPrice);
+        }
+        else
+        {
+            string? plan = null;
+            if (!string.IsNullOrWhiteSpace(request.Plan))
+            {
+                if (Pricing.FindPackage(request.Plan) is not { } package)
+                    return BadRequest(new { error = "PlanInvalid" });
+                plan = package.Name;
+            }
+            tenant.Plan = plan;
+            tenant.MonthlyPriceOverride = null;
         }
 
-        var before = tenant.Plan;
-        tenant.Plan = plan;
         await _db.SaveChangesAsync(ct);
 
         await AuditAsync("TenantPlanChanged", tenant.Id, tenant.Slug,
-            $"paket: {before ?? "avtomatik"} → {plan ?? "avtomatik"} (Ödənişlər)", ct);
+            $"qiymət: {before} → {Describe(tenant)} (Ödənişlər)", ct);
 
-        return Ok(new { tenantId = id, plan });
+        return Ok(new { tenantId = id, plan = tenant.Plan, monthlyPriceOverride = tenant.MonthlyPriceOverride });
     }
 }

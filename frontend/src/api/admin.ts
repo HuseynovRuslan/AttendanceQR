@@ -1768,6 +1768,8 @@ export interface BillingRow {
   ratePerEmployee: number
   locationCount: number
   locationFee: number
+  /** What a month not yet marked costs today — on a settled month after a change, the price from next month on. */
+  liveAmount: number
   /** false = a churned tenant still shown because it has a settled invoice for this period. */
   isActive: boolean
   employeeCount: number
@@ -1796,11 +1798,17 @@ export interface BillingPackage {
   locationFee: number
 }
 
-/** PUT /api/super/tenants/{id}/billing/package — put a company on a package; null = by head-count again. */
-export function setBillingPackage(id: string, plan: string | null) {
-  return apiRequest<{ tenantId: string; plan: string | null } | { error: string }>(
+/**
+ * How a company is priced. `{ plan }` — a package by name, or null for «Avtomatik» (the head-count's package);
+ * either one REMOVES a fixed price, so the bill is calculated. `{ fixedPrice }` — «Fərdi qiymət», typed by hand.
+ */
+export type BillingPricingChoice = { plan: string | null } | { fixedPrice: number }
+
+/** PUT /api/super/tenants/{id}/billing/package — set how a company is priced (see BillingPricingChoice). */
+export function setBillingPackage(id: string, choice: BillingPricingChoice) {
+  return apiRequest<{ tenantId: string; plan: string | null; monthlyPriceOverride: number | null } | { error: string }>(
     `/api/super/tenants/${id}/billing/package`,
-    { method: 'PUT', body: { plan } },
+    { method: 'PUT', body: choice },
   )
 }
 
