@@ -85,6 +85,10 @@ public record BillingMarkRequest(
     decimal? Amount = null,
     string? Note = null);
 
+/// <summary>Put a company on a billing package (one of <c>Pricing.Packages</c>, by name). Null or blank =
+/// no package chosen → priced on the head-count's package.</summary>
+public record BillingPackageRequest(string? Plan = null);
+
 /// <summary>Broadcast a platform-wide announcement to every company's employees.
 /// <c>ScheduledForUtc</c> null = live immediately.</summary>
 public record GlobalAnnouncementRequest(

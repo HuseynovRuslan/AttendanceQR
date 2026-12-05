@@ -9,8 +9,9 @@ using Npgsql;
 namespace AttendanceQR.Api.Controllers;
 
 // Billing lives in the operator console, across tenants. Each company's monthly bill = its negotiated
-// flat price if set, else the published package formula (Pricing): flat per-employee rate by
-// head-count package + 5 AZN per active location. Payment is tracked per (tenant, month) in
+// flat price if set, else the package formula (Pricing): the flat per-employee rate of the package the
+// operator chose (Tenant.Plan — picked right here, or in «Plan və limitlər»), or of the head-count's
+// package when none was chosen, + the package's per-location fee. Payment is tracked per (tenant, month) in
 // TenantInvoice: a period with no row is unpaid and priced live; marking it writes a snapshot so a
 // later head-count change never rewrites a settled bill.
 public partial class SuperAdminController
@@ -59,17 +60,24 @@ public partial class SuperAdminController
             .Select(t =>
             {
                 var liveEmp = empCounts.GetValueOrDefault(t.Id, 0);
+                var liveLoc = locCounts.GetValueOrDefault(t.Id, 0);
                 invoices.TryGetValue(t.Id, out var inv);
                 // A settled period reads back its snapshot; an untouched period is priced live.
                 var employeeCount = inv?.EmployeeCount ?? liveEmp;
                 var amount = inv?.Amount ?? t.MonthlyPriceOverride
-                    ?? Pricing.MonthlyAmount(liveEmp, locCounts.GetValueOrDefault(t.Id, 0));
+                    ?? Pricing.MonthlyAmount(t.Plan, liveEmp, liveLoc);
                 return new
                 {
                     tenantId = t.Id,
                     slug = t.Slug,
                     displayName = t.DisplayName,
                     plan = t.Plan,
+                    // What prices the company when no package is chosen, so «Avtomatik» can say which it is.
+                    autoPackage = Pricing.PackageByHeadcount(liveEmp),
+                    // The live breakdown the package gives (what an untouched period is priced at).
+                    ratePerEmployee = Pricing.RatePerEmployee(t.Plan, liveEmp),
+                    locationCount = liveLoc,
+                    locationFee = Pricing.LocationFee(t.Plan),
                     isActive = t.IsActive,
                     employeeCount,
                     amount,
@@ -96,6 +104,14 @@ public partial class SuperAdminController
                 paidCount = rows.Count(r => r.isPaid),
                 totalCount = rows.Count,
             },
+            // The packages the picker offers — from Pricing itself, so the screen cannot offer a price the bill
+            // would not charge.
+            packages = Pricing.Packages.Select(p => new
+            {
+                name = p.Name,
+                ratePerEmployee = p.RatePerEmployee,
+                locationFee = p.ChargesLocations ? Pricing.LocationMonthlyFee : 0m,
+            }),
             rows,
         });
     }
@@ -133,7 +149,7 @@ public partial class SuperAdminController
         // Rounded as the column will store it, so the answer below echoes the saved amount, not the one sent.
         var amount = request.Amount is decimal a and >= 0m
             ? FieldLimits.RoundToColumn<TenantInvoice>(_db, nameof(TenantInvoice.Amount), a)
-            : tenant.MonthlyPriceOverride ?? Pricing.MonthlyAmount(emp, loc);
+            : tenant.MonthlyPriceOverride ?? Pricing.MonthlyAmount(tenant.Plan, emp, loc);
         var actor = User.EmployeeId();
         var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
 
@@ -186,5 +202,38 @@ public partial class SuperAdminController
             $"{y}-{m:D2}: {amount:0.##} AZN", ct);
 
         return Ok(new { tenantId = id, year = y, month = m, amount = inv.Amount, isPaid = inv.IsPaid, paidAtUtc = inv.PaidAtUtc });
+    }
+
+    // PUT /api/super/tenants/{id}/billing/package — put a company on a package (Pricing.Packages) from the
+    // «Ödənişlər» screen; a blank one goes back to the head-count's package. Only the package changes — the
+    // limits, features and demo set in «Plan və limitlər» stay as they are. A settled period keeps its
+    // snapshot; every period not yet marked is priced on the new package from now on.
+    [HttpPut("tenants/{id:guid}/billing/package")]
+    public async Task<IActionResult> SetBillingPackage(Guid id, [FromBody] BillingPackageRequest request)
+    {
+        if (!await CanAsync(OperatorPermission.Billing, HttpContext.RequestAborted))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
+
+        var ct = HttpContext.RequestAborted;
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant is null)
+            return NotFound(new { error = "TenantNotFound" });
+
+        string? plan = null;
+        if (!string.IsNullOrWhiteSpace(request.Plan))
+        {
+            if (Pricing.FindPackage(request.Plan) is not { } package)
+                return BadRequest(new { error = "PlanInvalid" });
+            plan = package.Name;
+        }
+
+        var before = tenant.Plan;
+        tenant.Plan = plan;
+        await _db.SaveChangesAsync(ct);
+
+        await AuditAsync("TenantPlanChanged", tenant.Id, tenant.Slug,
+            $"paket: {before ?? "avtomatik"} → {plan ?? "avtomatik"} (Ödənişlər)", ct);
+
+        return Ok(new { tenantId = id, plan });
     }
 }

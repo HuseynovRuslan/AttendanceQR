@@ -49,7 +49,10 @@ public class TenantBillingController : ControllerBase
         var employees = await _db.Employees.CountAsync(e => e.IsActive, ct);
         var locations = await _db.Locations.CountAsync(l => l.IsActive, ct);
 
-        var formula = Pricing.MonthlyAmount(employees, locations);
+        // On the package the operator chose, else the head-count's — the same call the operator's screen prices with.
+        var formula = Pricing.MonthlyAmount(tenant.Plan, employees, locations);
+        var rate = Pricing.RatePerEmployee(tenant.Plan, employees);
+        var locationFee = Pricing.LocationFee(tenant.Plan);
         var amount = tenant.MonthlyPriceOverride ?? formula;
 
         var now = DateTime.UtcNow;
@@ -81,7 +84,7 @@ public class TenantBillingController : ControllerBase
             plan = tenant.Plan,
             // Which published package this head-count falls in, whether or not a plan was ever set on
             // the tenant. Without it a company with no Plan row saw a blank where the price came from.
-            packageByHeadcount = PackageName(employees),
+            packageByHeadcount = Pricing.PackageByHeadcount(employees),
 
             onTrial,
             trialEndsAtUtc = tenant.TrialEndsAtUtc,
@@ -102,24 +105,13 @@ public class TenantBillingController : ControllerBase
                 amount,
                 isNegotiated = tenant.MonthlyPriceOverride != null,
                 formulaAmount = formula,
-                ratePerEmployee = employees > 0 ? Pricing.RatePerEmployee(employees) : 0m,
-                employeeTotal = employees > 0 ? employees * Pricing.RatePerEmployee(employees) : 0m,
-                locationFee = Pricing.LocationMonthlyFee,
-                locationTotal = locations * Pricing.LocationMonthlyFee,
+                ratePerEmployee = employees > 0 ? rate : 0m,
+                employeeTotal = employees > 0 ? employees * rate : 0m,
+                locationFee,
+                locationTotal = locations * locationFee,
             },
 
             invoices,
         });
     }
-
-    /// <summary>The published package a head-count falls into. Mirrors <see cref="Pricing"/>; if the
-    /// bands move, they move in one place and this follows.</summary>
-    private static string PackageName(int employees) => employees switch
-    {
-        <= 0 => "—",
-        <= 10 => "Start",
-        <= 50 => "Biznes",
-        <= 100 => "Korporativ",
-        _ => "Enterprise",
-    };
 }

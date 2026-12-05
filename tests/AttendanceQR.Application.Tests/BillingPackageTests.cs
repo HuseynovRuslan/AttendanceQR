@@ -1,0 +1,243 @@
+using System.Security.Claims;
+using System.Text.Json;
+using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Controllers;
+using AttendanceQR.Application.Common;
+using AttendanceQR.Domain;
+using AttendanceQR.Domain.Entities;
+using AttendanceQR.Domain.Enums;
+using AttendanceQR.Infrastructure.Multitenancy;
+using AttendanceQR.Infrastructure.Persistence;
+using AttendanceQR.Infrastructure.Security;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace AttendanceQR.Application.Tests;
+
+/// <summary>
+/// The package picker on «Ödənişlər»: the operator puts a company on one of qrlog.az's packages or on the
+/// special offer (0.99 ₼ per employee, no location fee), and the bill follows it. What must hold: the bill shown
+/// is the bill that gets snapshotted when it is marked paid, a settled month is never re-priced, and only a
+/// known package can be stored — the plan prices a company now, so a typo would be a wrong invoice.
+/// </summary>
+public class BillingPackageTests
+{
+    private static readonly Guid TenantId = Guid.Parse("00000000-0000-0000-0000-0000000000c7");
+
+    private sealed class Hasher : IPasswordHasher
+    {
+        public string Hash(string password) => "hashed:" + password;
+        public bool Verify(string hash, string password) => hash == "hashed:" + password;
+    }
+
+    private sealed class Jwt : IJwtService
+    {
+        public string GenerateToken(Employee employee) => "token";
+        public string GenerateImpersonationToken(Employee employee, Guid by, bool readOnly = false) => "imp";
+    }
+
+    /// <summary>One active company with <paramref name="employees"/> active people and <paramref name="locations"/>
+    /// active branches.</summary>
+    private static AppDbContext NewDb(int employees = 20, int locations = 3, decimal? priceOverride = null)
+    {
+        var tenant = new TenantContext();
+        tenant.Resolve(TenantId);
+        var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase($"billing-package-{Guid.NewGuid()}").Options,
+            tenant);
+        db.Tenants.Add(new Tenant
+        {
+            Id = TenantId, Name = "T", Slug = "t", DisplayName = "Şirkət T", IsActive = true,
+            MonthlyPriceOverride = priceOverride,
+        });
+        for (var i = 0; i < employees; i++)
+            db.Employees.Add(new Employee
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, FullName = $"İşçi {i}",
+                Role = EmployeeRole.Employee, IsActive = true, PasswordHash = "h", LocationId = Guid.NewGuid(),
+            });
+        for (var i = 0; i < locations; i++)
+            db.Locations.Add(new Location { Id = Guid.NewGuid(), TenantId = TenantId, Name = $"Filial {i}", IsActive = true });
+        db.SaveChanges();
+        return db;
+    }
+
+    /// <summary>The operator console as an allowlisted operator.</summary>
+    private static SuperAdminController Operator(AppDbContext db)
+    {
+        var operatorId = Guid.NewGuid();
+        var tenant = new TenantContext();
+        tenant.Resolve(TenantId);
+        return new SuperAdminController(db, tenant, new Hasher(), new Jwt(),
+            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString() })
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [
+                        new Claim("sub", operatorId.ToString()),
+                        new Claim("role", nameof(EmployeeRole.Admin)),
+                    ], "test")),
+                },
+            },
+        };
+    }
+
+    private static JsonElement Body(IActionResult result) =>
+        JsonSerializer.SerializeToElement(Assert.IsAssignableFrom<ObjectResult>(result).Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    /// <summary>The company's row on «Ödənişlər» for November 2026.</summary>
+    private static async Task<JsonElement> Row(AppDbContext db)
+    {
+        var body = Body(await Operator(db).Billing(2026, 11));
+        return body.GetProperty("rows").EnumerateArray().Single();
+    }
+
+    private static string? StoredPlan(AppDbContext db) => db.Tenants.AsNoTracking().Single().Plan;
+
+    [Fact]
+    public async Task The_special_package_bills_0_99_per_employee_and_no_location_fee()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+
+        var result = await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("Xüsusi", StoredPlan(db));
+        var row = await Row(db);
+        Assert.Equal(19.80m, row.GetProperty("amount").GetDecimal());   // 20 × 0.99, the 3 branches cost nothing
+        Assert.Equal(0.99m, row.GetProperty("ratePerEmployee").GetDecimal());
+        Assert.Equal(0m, row.GetProperty("locationFee").GetDecimal());
+        Assert.Equal("Xüsusi", row.GetProperty("plan").GetString());
+    }
+
+    [Fact]
+    public async Task The_screen_is_offered_exactly_the_packages_the_bill_prices_with()
+    {
+        using var db = NewDb();
+        var body = Body(await Operator(db).Billing(2026, 11));
+
+        var offered = body.GetProperty("packages").EnumerateArray()
+            .Select(p => (p.GetProperty("name").GetString(), p.GetProperty("ratePerEmployee").GetDecimal(),
+                p.GetProperty("locationFee").GetDecimal()))
+            .ToList();
+
+        Assert.Equal(
+            Pricing.Packages.Select(p => ((string?)p.Name, p.RatePerEmployee, p.ChargesLocations ? 5m : 0m)),
+            offered);
+        Assert.Contains(("Xüsusi", 0.99m, 0m), offered);
+    }
+
+    [Fact]
+    public async Task A_chosen_package_s_rate_applies_instead_of_the_head_count_s()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        Assert.Equal(20 * 3.5m + 3 * 5m, (await Row(db)).GetProperty("amount").GetDecimal());   // head-count: Biznes
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Start"));
+
+        Assert.Equal(20 * 4.0m + 3 * 5m, (await Row(db)).GetProperty("amount").GetDecimal());
+    }
+
+    [Fact]
+    public async Task A_package_is_stored_under_its_own_spelling_whatever_case_it_was_sent_in()
+    {
+        using var db = NewDb();
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("  xüsusi "));
+        Assert.Equal("Xüsusi", StoredPlan(db));
+    }
+
+    [Fact]
+    public async Task An_unknown_package_is_refused_and_the_plan_stays()
+    {
+        using var db = NewDb();
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Biznes"));
+
+        var result = await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Gold"));
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal("PlanInvalid", Body(result).GetProperty("error").GetString());
+        Assert.Equal("Biznes", StoredPlan(db));
+    }
+
+    [Fact]
+    public async Task A_blank_package_goes_back_to_pricing_by_head_count()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(null));
+
+        Assert.Null(StoredPlan(db));
+        var row = await Row(db);
+        Assert.Equal(Pricing.MonthlyAmount(20, 3), row.GetProperty("amount").GetDecimal());
+        Assert.Equal("Biznes", row.GetProperty("autoPackage").GetString());
+    }
+
+    [Fact]
+    public async Task Marking_paid_without_an_amount_snapshots_the_package_s_price()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        var result = await Operator(db).MarkBilling(TenantId, new BillingMarkRequest(2026, 11, true));
+
+        Assert.Equal(19.80m, Body(result).GetProperty("amount").GetDecimal());
+        Assert.Equal(19.80m, db.TenantInvoices.Single().Amount);
+    }
+
+    [Fact]
+    public async Task A_settled_month_keeps_its_amount_when_the_package_changes_later()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        await Operator(db).MarkBilling(TenantId, new BillingMarkRequest(2026, 11, true));   // 85 ₼ on Biznes
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        var row = await Row(db);
+        Assert.Equal(85m, row.GetProperty("amount").GetDecimal());
+        Assert.True(row.GetProperty("isPaid").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_negotiated_price_still_beats_any_package()
+    {
+        using var db = NewDb(employees: 20, locations: 3, priceOverride: 50m);
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        Assert.Equal(50m, (await Row(db)).GetProperty("amount").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Changing_the_package_only_changes_the_package()
+    {
+        // «Plan və limitlər» owns the limits, the switched-off features and the demo date; the picker on
+        // «Ödənişlər» must not wipe them on the way past.
+        using var db = NewDb();
+        await Operator(db).SetPlan(TenantId, new TenantPlanRequest(Plan: "Start", MaxEmployees: 40, MaxLocations: 4,
+            TrialEndsAtUtc: new DateTime(2027, 1, 15)));
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Xüsusi"));
+
+        var t = db.Tenants.AsNoTracking().Single();
+        Assert.Equal("Xüsusi", t.Plan);
+        Assert.Equal(40, t.MaxEmployees);
+        Assert.Equal(4, t.MaxLocations);
+        Assert.Equal(new DateTime(2027, 1, 15), t.TrialEndsAtUtc);
+    }
+
+    [Fact]
+    public async Task Plan_and_limits_accepts_the_special_package_too()
+    {
+        using var db = NewDb();
+        var result = await Operator(db).SetPlan(TenantId, new TenantPlanRequest(Plan: "xüsusi"));
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("Xüsusi", StoredPlan(db));
+    }
+}

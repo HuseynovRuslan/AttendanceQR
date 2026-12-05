@@ -70,4 +70,59 @@ public class PricingTests
     {
         Assert.Equal(rate, Pricing.RatePerEmployee(employees));
     }
+
+    // --- A package the operator chose (Tenant.Plan) ---------------------------------------------------------
+
+    [Fact]
+    public void The_packages_are_qrlog_az_s_four_and_the_special_offer()
+    {
+        Assert.Equal(
+            new[] { "Start:4.0:True", "Biznes:3.5:True", "Korporativ:3.0:True", "Enterprise:3.0:True", "Xüsusi:0.99:False" },
+            Pricing.Packages.Select(p => FormattableString.Invariant($"{p.Name}:{p.RatePerEmployee}:{p.ChargesLocations}")));
+    }
+
+    [Theory]
+    // The special offer: 0.99 ₼ per employee and NO location fee, at any size (owner's decision, 05.12.2026).
+    [InlineData(1, 0, 0.99)]
+    [InlineData(20, 3, 19.80)]
+    [InlineData(150, 10, 148.50)]
+    public void The_special_package_bills_0_99_per_employee_and_no_location_fee(int employees, int locations, decimal expected)
+    {
+        Assert.Equal(expected, Pricing.MonthlyAmount(Pricing.SpecialPackage, employees, locations));
+    }
+
+    [Fact]
+    public void A_chosen_package_s_rate_applies_whatever_the_head_count()
+    {
+        // 30 people would be Biznes by head-count (3.5); the operator put them on Start.
+        Assert.Equal(30 * 4.0m + 2 * 5m, Pricing.MonthlyAmount("Start", 30, 2));
+        // 5 people would be Start by head-count (4.0); the operator put them on Korporativ.
+        Assert.Equal(5 * 3.0m + 1 * 5m, Pricing.MonthlyAmount("Korporativ", 5, 1));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("Premium")]   // not a package — never priced as one
+    public void No_package_or_an_unknown_one_prices_by_head_count_as_before(string? plan)
+    {
+        Assert.Equal(Pricing.MonthlyAmount(12, 2), Pricing.MonthlyAmount(plan, 12, 2));
+        Assert.Equal(52m, Pricing.MonthlyAmount(plan, 12, 2));
+    }
+
+    [Fact]
+    public void A_package_is_found_whatever_case_it_is_written_in()
+    {
+        Assert.Equal("Xüsusi", Pricing.FindPackage("xüsusi")?.Name);
+        Assert.Equal("Biznes", Pricing.FindPackage(" BIZNES ")?.Name);
+        Assert.Null(Pricing.FindPackage("Gold"));
+    }
+
+    [Fact]
+    public void An_empty_company_bills_nothing_on_any_package()
+    {
+        foreach (var p in Pricing.Packages)
+            Assert.Equal(0m, Pricing.MonthlyAmount(p.Name, 0, 4));
+    }
 }

@@ -1760,7 +1760,14 @@ export interface BillingRow {
   tenantId: string
   slug: string
   displayName: string
+  /** The chosen package (one of BillingResponse.packages) — it prices the company; null = none chosen. */
   plan: string | null
+  /** The package the head-count falls into — what prices the company while `plan` is null. */
+  autoPackage: string
+  /** Live breakdown on the current package: what a period not yet marked is priced at. */
+  ratePerEmployee: number
+  locationCount: number
+  locationFee: number
   /** false = a churned tenant still shown because it has a settled invoice for this period. */
   isActive: boolean
   employeeCount: number
@@ -1777,7 +1784,24 @@ export interface BillingResponse {
   year: number
   month: number
   totals: { billed: number; collected: number; outstanding: number; paidCount: number; totalCount: number }
+  /** The packages a company can be put on (qrlog.az's four + «Xüsusi»), straight from the backend's Pricing. */
+  packages: BillingPackage[]
   rows: BillingRow[]
+}
+
+export interface BillingPackage {
+  name: string
+  ratePerEmployee: number
+  /** AZN per active branch per month — 0 on a package that charges none. */
+  locationFee: number
+}
+
+/** PUT /api/super/tenants/{id}/billing/package — put a company on a package; null = by head-count again. */
+export function setBillingPackage(id: string, plan: string | null) {
+  return apiRequest<{ tenantId: string; plan: string | null } | { error: string }>(
+    `/api/super/tenants/${id}/billing/package`,
+    { method: 'PUT', body: { plan } },
+  )
 }
 
 /** GET /api/super/billing — every active company's bill for a month + totals. */

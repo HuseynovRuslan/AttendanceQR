@@ -35,7 +35,7 @@ public class TenantBillingTests
         public Guid AdminId { get; } = Guid.NewGuid();
 
         public Harness(int employees = 12, int locations = 2, DateTime? trialEndsAtUtc = null,
-                       decimal? priceOverride = null, bool otherCompanyFirst = false)
+                       decimal? priceOverride = null, bool otherCompanyFirst = false, string? plan = null)
         {
             var tenant = new TenantContext();
             tenant.Resolve(TenantA);
@@ -56,7 +56,7 @@ public class TenantBillingTests
             Db.Tenants.Add(new Tenant
             {
                 Id = TenantA, Name = "A", Slug = "a", DisplayName = "Şirkət A", IsActive = true,
-                TrialEndsAtUtc = trialEndsAtUtc, MonthlyPriceOverride = priceOverride,
+                TrialEndsAtUtc = trialEndsAtUtc, MonthlyPriceOverride = priceOverride, Plan = plan,
             });
 
             for (var i = 0; i < employees; i++)
@@ -119,6 +119,23 @@ public class TenantBillingTests
         // 12 people is Biznes: 12 × 3.5 + 2 × 5 = 52.
         Assert.Equal(52m, Harness.Get(monthly, "amount"));
         Assert.Equal(3.5m, Harness.Get(monthly, "ratePerEmployee"));
+    }
+
+    [Fact]
+    public async Task On_the_special_package_the_customer_sees_0_99_and_no_branch_fee()
+    {
+        // The operator put the company on «Xüsusi»; the customer's own screen must break the bill down the
+        // same way the invoice is priced, not by the head-count's package.
+        using var h = new Harness(employees: 12, locations: 2, plan: Pricing.SpecialPackage);
+
+        var body = await h.LoadAsync();
+        var monthly = Harness.Get(body, "monthly")!;
+
+        Assert.Equal(Pricing.SpecialPackage, Harness.Get(body, "plan"));
+        Assert.Equal(11.88m, Harness.Get(monthly, "amount"));          // 12 × 0.99
+        Assert.Equal(0.99m, Harness.Get(monthly, "ratePerEmployee"));
+        Assert.Equal(0m, Harness.Get(monthly, "locationFee"));
+        Assert.Equal(0m, Harness.Get(monthly, "locationTotal"));
     }
 
     [Fact]

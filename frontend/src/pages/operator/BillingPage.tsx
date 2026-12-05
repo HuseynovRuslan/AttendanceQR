@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getBilling, markBilling, type BillingResponse, type BillingRow } from '../../api/admin'
+import {
+  getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
+} from '../../api/admin'
 import { ConsoleToolbar, EmptyState, TableSkeleton, TenantAvatar, matches, useTableSort } from './console'
 import { parseMoney, formatMoney as money, MONEY_MAX } from '../../lib/money'
 import { limitErrorText } from '../../lib/limitErrors'
@@ -9,6 +11,11 @@ const MONTHS_AZ = [
   'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun',
   'İyul', 'Avqust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr',
 ]
+
+/** «Start — 4 ₼/işçi», «Xüsusi — 0.99 ₼/işçi, filial pulsuz». */
+function packageLabel(p: BillingPackage) {
+  return `${p.name} — ${p.ratePerEmployee} ₼/işçi${p.locationFee === 0 ? ', filial pulsuz' : ''}`
+}
 
 function Stat({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'warn' }) {
   const color = tone === 'ok' ? 'var(--leaf-d)' : tone === 'warn' ? 'var(--clay)' : 'var(--c900)'
@@ -89,6 +96,21 @@ export function BillingPage() {
     }
   }
 
+  // The package is the company's, not this month's: every month not yet marked is priced on it from now on, so
+  // the choice is said out loud before it is made. A month already marked keeps the amount it was marked with.
+  async function choosePackage(r: BillingRow, plan: string) {
+    const next = data?.packages.find((p) => p.name === plan)
+    const what = next ? `«${packageLabel(next)}»` : `avtomatik (işçi sayına görə — indi ${r.autoPackage})`
+    const override = r.priceOverride != null
+      ? `\n\nDiqqət: bu şirkətə fərdi qiymət (${money(r.priceOverride)}) yazılıb — o qüvvədə qaldıqca hesab ona görədir.`
+      : ''
+    if (!window.confirm(`«${r.displayName}» üçün paket: ${what}.\n\nÖdənildi qeyd olunmamış aylar bu paketlə hesablanacaq.${override}`)) return
+    setBusyId(r.tenantId); setError(null)
+    const { status } = await setBillingPackage(r.tenantId, plan || null)
+    setBusyId(null)
+    if (status === 200) await load(); else setError('Paket dəyişmədi')
+  }
+
   const t = data?.totals
 
   const shown = useMemo(() => {
@@ -139,6 +161,7 @@ export function BillingPage() {
           <thead>
             <tr>
               <Th field="displayName">Şirkət</Th>
+              <th>Paket</th>
               <Th field="employeeCount" className="num">İşçi</Th>
               <Th field="amount" className="num">Aylıq məbləğ</Th>
               <th>Status</th>
@@ -146,9 +169,9 @@ export function BillingPage() {
             </tr>
           </thead>
           <tbody>
-            {loading && <TableSkeleton rows={5} cols={5} />}
+            {loading && <TableSkeleton rows={5} cols={6} />}
             {!loading && shown.length === 0 && (
-              <tr><td colSpan={5} style={{ padding: 0 }}>
+              <tr><td colSpan={6} style={{ padding: 0 }}>
                 <EmptyState
                   icon={data && data.rows.length > 0 ? '🔍' : '💳'}
                   title={data && data.rows.length > 0 ? 'Nəticə yoxdur' : 'Bu ay üçün faktura yoxdur'}
@@ -172,15 +195,43 @@ export function BillingPage() {
                           </span>
                         )}
                       </b>
-                      <span>
-                        {r.plan ?? '— plansız'}
-                        {r.priceOverride != null && <> · <span title="Fərdi qiymət">fərdi</span></>}
-                      </span>
+                      {r.priceOverride != null && (
+                        <span title="«Plan və limitlər»-də yazılmış fərdi aylıq qiymət — paketdən üstündür">
+                          fərdi qiymət · {money(r.priceOverride)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </td>
+                <td>
+                  {canBill && r.isActive ? (
+                    <select
+                      className="inp"
+                      style={{ maxWidth: 290 }}
+                      aria-label={`«${r.displayName}» — paket`}
+                      value={r.plan ?? ''}
+                      disabled={busyId === r.tenantId}
+                      onChange={(e) => void choosePackage(r, e.target.value)}
+                    >
+                      <option value="">Avtomatik ({r.autoPackage})</option>
+                      {(data?.packages ?? []).map((p) => <option key={p.name} value={p.name}>{packageLabel(p)}</option>)}
+                    </select>
+                  ) : (
+                    <span style={{ fontWeight: 600 }}>{r.plan ?? `Avtomatik (${r.autoPackage})`}</span>
+                  )}
+                </td>
                 <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>{r.employeeCount}</td>
-                <td className="num" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{money(r.amount)}</td>
+                <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <div style={{ fontWeight: 700 }}>{money(r.amount)}</div>
+                  {/* Why this amount: only for a month still priced live on the package. A marked month shows the
+                      amount it was marked with, and a negotiated price is not a per-employee sum. */}
+                  {!r.settled && r.priceOverride == null && r.employeeCount > 0 && (
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' }}>
+                      {r.employeeCount} × {r.ratePerEmployee} ₼
+                      {r.locationFee > 0 && r.locationCount > 0 && <> + {r.locationCount} filial × {r.locationFee} ₼</>}
+                    </div>
+                  )}
+                </td>
                 <td>
                   {r.isPaid ? (
                     <span className="tag" style={{ background: 'var(--leaf-bg)', color: 'var(--leaf-d)' }}>
@@ -210,8 +261,10 @@ export function BillingPage() {
       </div>
 
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
-        Məbləğ: fərdi qiymət təyin olunubsa o, əks halda dərc olunmuş paket tarifi (işçi sayına görə: 1–10 → 4₼,
-        11–50 → 3.5₼, 51+ → 3₼ hər işçi) + hər aktiv filial 5₼/ay. «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
+        Məbləğ: fərdi qiymət təyin olunubsa o; əks halda seçilmiş paketin tarifi × işçi sayı + hər aktiv filial 5₼/ay
+        («Xüsusi» paketdə filial pulsuzdur). Paket seçilməyibsə («Avtomatik»), paketi işçi sayı seçir: 1–10 → Start 4₼,
+        11–50 → Biznes 3.5₼, 51+ → 3₼. Paket dəyişəndə artıq «Ödənildi» qeyd olunmuş aylar dəyişmir.
+        «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
       </div>
     </div>
   )
