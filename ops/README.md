@@ -265,11 +265,14 @@ Docker deletes a container's log with the container, and every deploy recreates 
 05.12.2026 that took the log of two morning 500s with it. So `deploy-prod.sh` copies the outgoing
 containers' logs out first: backend and frontend before it starts the release (and again before a
 rollback replaces the failed release), caddy before a Caddyfile change recreates it, the database only
-when a release changes its compose config — deploys do not recreate it otherwise. One gzip each, with
-Docker's timestamps, named `<container>-<UTC time>-<commit they ran>.log.gz`; directory 0700, files
-0600, root's. Kept 30 days and at most 1 GB in all (the newest always) — the deploy prunes, and so does
-the weekly `prune.sh`. A log that cannot be archived is said so in the deploy's output and never fails
-the deploy. After a failed deploy, the failed release's log is here, not in `docker logs`:
+when compose would recreate it too — the release changes its compose config, or its tag now names a
+newer image than the one it runs; deploys do not recreate it otherwise. One gzip each, with Docker's
+timestamps, named `<container>-<UTC time>-<commit they ran>.log.gz`; directory 0700, files 0600,
+root's. Kept 30 days and at most 1 GB in all (the newest always) — the deploy prunes, and so does the
+weekly `prune.sh`, first and whatever docker does. Under 2 GB free where the logs go, the deploy leaves
+them and says so; it touches the watchdog's marker before each log, so a long pass never outlasts the
+watchdog's 20-minute stand-down. A log that cannot be archived is said so in the deploy's output and
+never fails the deploy. After a failed deploy, the failed release's log is here, not in `docker logs`:
 
     zcat /var/log/qrlog/containers/attendanceqr-backend-1-*-<commit>.log.gz | less
 
