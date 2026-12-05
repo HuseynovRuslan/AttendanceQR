@@ -257,30 +257,29 @@ export interface PendingRules {
   recorded?: readonly string[]
 }
 
-/**
- * How long after a tap the server may have recorded it when the answer never came back: the live send's 20 s deadline,
- * and a margin (SF-4).
- */
-export const LOST_ANSWER_MS = 25_000
 /** A phone's clock may run a little ahead of the server's. */
 const CLOCK_SKEW_MS = 5_000
 
 /**
- * Is this queued tap one the server already holds? The live send reached it and was recorded, the answer was lost on
- * the way back, and the phone kept the tap under the same id (Faza 1.1, SF-4). The replay will be answered
- * «AlreadyRecorded»; until then it is no new step. Read as one, a check-out at 17:00 on a day that takes another stretch
- * («Elastik qrafik», a split shift — /me/today's mayScanAgain) became a NEW arrival: «İşdəsiniz · Giriş 17:00 · 📴 ·
- * Çıxış et».
+ * Is this queued tap no new step, because of a scan the server already holds?
  *
- * The server stamps a live scan with its own clock when the request arrives: after the tap, by the time the queue took
- * to go first and the send itself — 20 s at most — and, where a question was asked first, by the time it took to answer;
- * never after the tap was put in the queue.
+ * Above all the case it was written for (Faza 1.1, SF-4): the live send reached the server and was recorded, the answer
+ * was lost on the way back, and the phone kept the tap under the same id. The replay will be answered «AlreadyRecorded».
+ * Read as a new step, a check-out at 17:00 on a day that takes another stretch («Elastik qrafik», a split shift —
+ * /me/today's mayScanAgain) became a NEW arrival: «İşdəsiniz · Giriş 17:00 · 📴 · Çıxış et».
+ *
+ * The window is the server's own: within five minutes either side of a scan it has recorded, a replay is never a new
+ * step — after a check-in it is TooSoonToCheckOut, after a check-out AlreadyCompleted or TooSoonAfterCheckOut (an
+ * absolute difference), and before an open stretch OutOfOrder. So the two clocks may disagree by minutes, and the lost
+ * answer is still recognised (review, NIT 2) — the server stamps a live scan by ITS clock, the phone the tap by its own,
+ * and no offset between them is known here. It reaches further, to the moment the tap was queued, when that is later:
+ * a question asked first («çıxırsınız?») can hold the send for longer, and nothing is recorded after the tap was queued.
  */
 function heardAlready(tap: PendingScan, recorded: readonly number[]): boolean {
   if (recorded.length === 0) return false
   const at = Date.parse(tap.clientTimestampUtc)
-  const until = Math.max(at + LOST_ANSWER_MS, (tap.queuedAtMs ?? -Infinity) + CLOCK_SKEW_MS)
-  return recorded.some((t) => t >= at - CLOCK_SKEW_MS && t <= until)
+  const until = Math.max(at + DOUBLE_TAP_MS, (tap.queuedAtMs ?? -Infinity) + CLOCK_SKEW_MS)
+  return recorded.some((t) => t >= at - DOUBLE_TAP_MS && t <= until)
 }
 
 /**

@@ -39,6 +39,14 @@ describe('a check-out the server recorded, its answer lost', () => {
     const behind = [at('05:00:00'), at('12:59:57')]
     expect(withPendingScans(againDay, [tap('13:00:00', '13:00:02')], DAY, { recorded: behind })).toEqual(againDay)
   })
+
+  it.each([
+    ['two minutes fast', '13:02:00', '13:02:21'],
+    ['two minutes slow', '12:58:00', '12:58:21'],
+  ])('a phone clock %s is still the same tap — no new arrival (review NIT 2)', (_skew, tapAt, queuedAt) => {
+    // The server stamped the live exit at 17:00:04 by ITS clock; the phone stamped the tap by its own.
+    expect(withPendingScans(againDay, [tap(tapAt, queuedAt)], DAY, { recorded, flexible: true })).toEqual(againDay)
+  })
 })
 
 describe('what is still a step of its own', () => {
@@ -47,9 +55,11 @@ describe('what is still a step of its own', () => {
       .toEqual({ kind: 'in', checkIn: at('13:30:00'), pending: true })
   })
 
-  it('a tap queued at once, with a record half a minute after it: that record is another scan', () => {
-    // Queued a second after it was taken — its send never got far — so the server cannot have stamped it 30 s later.
-    expect(withPendingScans(againDay, [tap('13:00:00', '13:00:01')], DAY, { recorded: [at('05:00:00'), at('13:00:30')] }).kind)
+  it('a tap six minutes clear of anything the server holds — outside its five-minute double-tap rules', () => {
+    // Within five minutes either side of a recorded scan the server takes a replay as no new step (NIT 2); beyond them,
+    // it is one. (A record half a minute after a tap, which this case used to show as a new arrival, is within them:
+    // the replay is refused as too soon, or out of order.)
+    expect(withPendingScans(againDay, [tap('13:06:00', '13:06:01')], DAY, { recorded: [at('05:00:00'), at('13:00:04')] }).kind)
       .toBe('in')
   })
 })
