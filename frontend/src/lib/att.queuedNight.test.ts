@@ -35,6 +35,12 @@ describe("yesterday's arrival kept on the phone is last night's open shift", () 
       .toEqual({ kind: 'night', checkIn: ARRIVAL, pending: true })
   })
 
+  it('«Elastik qrafik»: all of yesterday on the phone — in 09:00, out 17:00, in 22:00 — the 22:00 session is last night (review NIT 1)', () => {
+    const flexible = nightShift({ isFlexible: true, shiftStart: null, shiftEnd: null })
+    const queued = [tap('2026-12-04T05:00:00.000Z'), tap('2026-12-04T13:00:00.000Z'), tap(ARRIVAL)]
+    expect(dayRules(flexible, queued).nightAt(AT_0230)).toEqual({ kind: 'night', checkIn: ARRIVAL, pending: true, flexible: true })
+  })
+
   it('«Elastik qrafik»: a session, within its sixteen hours', () => {
     const flexible = nightShift({ isFlexible: true, shiftStart: null, shiftEnd: null })
     expect(dayRules(flexible, [tap(ARRIVAL)]).nightAt(AT_0230))
