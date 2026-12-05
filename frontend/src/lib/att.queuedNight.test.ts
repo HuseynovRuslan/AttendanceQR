@@ -26,7 +26,7 @@ describe("yesterday's arrival kept on the phone is last night's open shift", () 
     const exit = '2026-12-05T02:00:00.000Z' // 06:00
     const queued = [tap(ARRIVAL), tap(exit)]
     expect(withPendingScans({ kind: 'none' }, queued, '2026-12-05', dayRules(nightShift(), queued)))
-      .toEqual({ kind: 'done', checkIn: ARRIVAL, checkOut: exit, pending: true })
+      .toEqual({ kind: 'done', checkIn: ARRIVAL, checkOut: exit, pending: true, night: true })
   })
 
   it("yesterday's morning exit belongs to the night before: the evening arrival is still the one open", () => {

@@ -24,7 +24,7 @@ import { enqueueScan, isServerUnavailable, scansFor, type QueuedScan } from '../
 import { mayPassOutsideFence, qrlessRoute, recallFence, recallFreeHours, recallQrless, rememberFence, rememberFreeHours, rememberQrless } from '../lib/qrless'
 import { decodeJwt } from '../lib/jwt'
 import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
-import { companyDate, dayRules, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
+import { companyDate, dayRules, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
 import { holdReloads, reloadOnceForChunks } from '../lib/chunkLoad'
@@ -107,7 +107,8 @@ type TodayInfo =
    *  another stretch (back from a field visit, or a split shift's second window). */
   /** `unknown` — no signal and nothing remembered: the phone does not know whether they are checked
    *  in, and must not say «hələ giriş etməmisiniz» (see lib/todayCache). */
-  | { kind: 'none'; again?: boolean; unknown?: 'offline' | 'server' }
+  /** `lastOut` — the exit that finished the last stretch, still on the phone; this scan begins the next one. */
+  | { kind: 'none'; again?: boolean; unknown?: 'offline' | 'server'; lastOut?: string }
   /** `pending` — this step is a scan still waiting on the phone, not yet on the server.
    *  `night` — last night's stretch, still open: this scan is its check-out (lib/att, dayRules). */
   | { kind: 'in-progress'; checkInAtUtc: string; pending?: boolean; night?: boolean }
@@ -1013,8 +1014,19 @@ export function ScanPage() {
       // Unknown stays unknown but for last night's way out: anything else a queued tap could be either.
       : { kind: 'none', ...(info.kind === 'none' && info.unknown ? { unknown: info.unknown } : {}), ...(info.kind === 'none' && info.again ? { again: 'second' as const } : {}) }
     const day = withPendingScans(state, queued, todayStr(), rules)
-    if (day.kind === 'done')
+    if (day.kind === 'done') {
+      // Finished on the phone — but open for the next scan where the server would take one: «Elastik» any time, and
+      // after last night's exit once it is past noon (openAfterQueuedExit). «Completed» shuts the checklist and the
+      // camera, and a night worker who tapped out at 02:00 with no signal could not arrive at 21:00 (review, BLOCKER).
+      if (openAfterQueuedExit(day, rules.flexible === true))
+        return {
+          kind: 'none',
+          lastOut: day.checkOut,
+          ...(day.night ? {} : { again: true }),
+          ...(info.kind === 'none' && info.unknown ? { unknown: info.unknown } : {}),
+        }
       return { kind: 'completed', checkInAtUtc: day.checkIn, checkOutAtUtc: day.checkOut, pending: true }
+    }
     if (day.kind === 'in' && day.pending)
       return { kind: 'in-progress', checkInAtUtc: day.checkIn, pending: true }
     if (day.kind === 'in') return info
@@ -2492,6 +2504,8 @@ function TodayBanner({ today, asOf }: { today: TodayInfo; asOf: number | null })
   if (today.kind === 'loading' || today.kind === 'completed') return null
   // From the phone's memory, not the server: say so, and say how old it is.
   const stale = asOf !== null ? ` · 📴 ${fmtTime(new Date(asOf).toISOString(), '')} məlumatı` : ''
+  // The last exit is still on the phone; this scan begins what comes after it.
+  const lastOut = today.kind === 'none' && today.lastOut ? ` · 📴 çıxış ${fmtTime(today.lastOut, '')} telefonda gözləyir` : ''
   if (today.kind === 'none' && today.unknown) {
     return (
       <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.04] px-4 py-1.5 text-xs font-medium text-slate-300 shadow-sm backdrop-blur-md">
@@ -2500,6 +2514,7 @@ function TodayBanner({ today, asOf }: { today: TodayInfo; asOf: number | null })
           {today.unknown === 'offline'
             ? '📴 İnternet yoxdur — bugünkü girişiniz yoxlanıla bilmədi'
             : 'Server cavab vermir — bugünkü girişiniz yoxlanıla bilmədi'}
+          {lastOut}
         </span>
       </div>
     )
@@ -2509,7 +2524,7 @@ function TodayBanner({ today, asOf }: { today: TodayInfo; asOf: number | null })
       {today.kind === 'none' && (
         <>
           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-          <span>{today.again ? 'Günün növbəti hissəsi üçün giriş edin' : 'Bu gün hələ giriş etməmisiniz'}{stale}</span>
+          <span>{today.again ? 'Günün növbəti hissəsi üçün giriş edin' : 'Bu gün hələ giriş etməmisiniz'}{lastOut}{stale}</span>
         </>
       )}
       {today.kind === 'in-progress' && (

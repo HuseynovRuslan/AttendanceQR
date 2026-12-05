@@ -131,14 +131,16 @@ describe('no signal at 02:10, the night\'s exit taken at 02:00 kept on the phone
 })
 
 describe('after noon, the night\'s exit (05:50) still on the phone', () => {
-  it('no «çıxış etməyi unutmusunuz» above «çıxış telefonda gözləyir»', async () => {
+  it('no «çıxış etməyi unutmusunuz», and the day is open for the next arrival — the card is a button (review BLOCKER)', async () => {
     vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00 on the 5th
     const exit = '2026-12-05T01:50:00.000Z' // 05:50
     world.records = [{ recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: NIGHT_IN, checkOutAtUtc: null }]
     world.queue = [{ ...exitQueued()[0] as object, clientTimestampUtc: exit, queuedAtMs: Date.parse(exit) }]
     renderHome()
 
-    await screen.findByText(/Gecə növbəsi · çıxış telefonda gözləyir/)
+    // The exit is still said to be waiting; and a scan can be made from the card.
+    await screen.findByText(/05:50.*göndərilməyi gözləyir/)
+    expect(screen.getByRole('button', { name: /Giriş et/ })).toBeTruthy()
     expect(screen.queryByText('ÇIXIŞ UNUDULUB')).toBeNull()
   })
 
@@ -149,6 +151,33 @@ describe('after noon, the night\'s exit (05:50) still on the phone', () => {
     renderHome()
 
     expect(await screen.findByText('ÇIXIŞ UNUDULUB')).toBeTruthy()
+  })
+})
+
+describe('an exit still on the phone does not end the next arrival (review BLOCKER)', () => {
+  it("21:00, no signal, the 02:00 exit still waiting: tonight's arrival can be made from the card", async () => {
+    vi.setSystemTime(new Date('2026-12-05T17:00:00Z')) // 21:00 on the 5th
+    world.online = false
+    world.queue = exitQueued() // 02:00 on the 5th
+    keptFromLastTime()
+    renderHome()
+
+    const card = await screen.findByRole('button', { name: /Skan et|Giriş et/ })
+    expect(card.textContent).toMatch(/02:00.*göndərilməyi gözləyir/)
+    expect(screen.queryByText(/Gecə növbəsi · çıxış telefonda gözləyir/)).toBeNull()
+  })
+
+  it('«Elastik»: in at 09:00 and out at 12:00 on the phone — the card offers the next session', async () => {
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    world.profile = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    const tapAt = (iso: string) => ({ ...exitQueued()[0] as object, clientScanId: iso, clientTimestampUtc: iso, queuedAtMs: Date.parse(iso) })
+    world.queue = [tapAt('2026-12-05T05:00:00.000Z'), tapAt('2026-12-05T08:00:00.000Z')]
+    sessionStorage.setItem('attendanceqr.autoScan', '1')
+    renderHome()
+
+    const card = await screen.findByRole('button', { name: /Giriş et/ })
+    expect(card.textContent).toContain('Yenidən işə başlayırsınızsa, giriş edin')
+    expect(card.textContent).toMatch(/12:00.*göndərilməyi gözləyir/)
   })
 })
 

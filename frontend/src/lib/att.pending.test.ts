@@ -177,7 +177,7 @@ describe("a night worker's offline exit closes last night, not today (Faza 1, P1
     const exit = '2026-12-03T22:00:00.000Z' // 02:00 on the 4th
 
     expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, { nightAt: nightWorker(openNight) }))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true, night: true })
   })
 
   it('still the night\'s exit when the phone is read after noon — the server judges the tap by when it was taken', () => {
@@ -185,7 +185,7 @@ describe("a night worker's offline exit closes last night, not today (Faza 1, P1
     const exit = '2026-12-04T01:50:00.000Z' // 05:50 on the 4th
 
     expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, { nightAt: nightWorker(openNight) }))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true, night: true })
   })
 
   it('a tap after noon is today\'s arrival — the server has stopped closing last night by then', () => {
@@ -208,7 +208,7 @@ describe("a night worker's offline exit closes last night, not today (Faza 1, P1
     const flexible = (at: Date) => flexibleSessionState(openNight, at)
 
     expect(withPendingScans({ kind: 'none' }, [tap(exit)], DAY, { nightAt: flexible }))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: exit, pending: true, night: true })
   })
 
   it('a night already closed on the server leaves the tap to today', () => {

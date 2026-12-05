@@ -25,6 +25,10 @@ const world = vi.hoisted(() => ({
   /** Whether a front camera opens and shows a picture, or there is none on this phone. */
   camera: 'none' as 'none' | 'working',
   profile: {} as Record<string, unknown>,
+  /** 'down': every request to the server throws, as with no signal. */
+  line: 'up' as 'up' | 'down',
+  /** What the phone saved instead of sending. */
+  enqueued: [] as Record<string, unknown>[],
 }))
 
 const SUB = 'e1'
@@ -41,6 +45,7 @@ vi.mock('../api/client', async (original) => ({
   ...(await original<typeof import('../api/client')>()),
   getToken: () => JWT,
   apiRequest: vi.fn(async (path: string, options?: { body?: Record<string, unknown> }) => {
+    if (world.line === 'down') throw new TypeError('Failed to fetch')
     if (path !== '/api/attendance/scan') return { status: 202, data: {} }
     world.scans.push(options?.body ?? {})
     return world.answers.shift()
@@ -64,7 +69,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
   ...(await original<typeof import('../lib/offlineQueue')>()),
   scansFor: async () => world.queued,
   allScans: async () => world.queued,
-  enqueueScan: async () => {},
+  enqueueScan: async (item: Record<string, unknown>) => { world.enqueued.push(item) },
   settleScan: async () => {},
 }))
 vi.mock('html5-qrcode', () => ({
@@ -85,7 +90,10 @@ const steps = async (ms: number) => {
 const fix = { coords: { latitude: BRANCH.latitude, longitude: BRANCH.longitude, accuracy: 15 }, timestamp: 0 } as GeolocationPosition
 
 /** What Home kept the last time it was open with a signal: the hours, and last night's open row. */
-function keptByHome(profile = NIGHT_WORKER, checkIn = NIGHT_IN) {
+function keptByHome(
+  profile: { shiftStart?: string | null; shiftEnd?: string | null; isFlexible?: boolean } = NIGHT_WORKER,
+  checkIn = NIGHT_IN,
+) {
   rememberShift(SUB, profile)
   rememberRecords(SUB, [{ recordId: 'r1', attendanceDate: '2026-12-04', checkInAtUtc: checkIn, checkOutAtUtc: null } as never], 'all')
 }
@@ -93,7 +101,10 @@ function keptByHome(profile = NIGHT_WORKER, checkIn = NIGHT_IN) {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T22:10:00Z')) // 02:10 on the 5th in Baku
-  Object.assign(world, { queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, camera: 'none', profile: NIGHT_WORKER })
+  Object.assign(world, {
+    queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, camera: 'none',
+    profile: NIGHT_WORKER, line: 'up', enqueued: [],
+  })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
   // The notification gate's once-a-day mark (lib/push keys it by the UTC date).
@@ -293,5 +304,92 @@ describe('/me/today carries last night over (N2)', () => {
     expect(world.scans[1]).toMatchObject({ longSession: 'close' })
     expect(world.scans[1]).not.toHaveProperty('photoBase64')
     expect(world.cameraAsks).toBe(0)
+  })
+})
+
+describe('an exit still on the phone does not end the next arrival (review BLOCKER)', () => {
+  const queuedAt = (iso: string) => ({
+    clientScanId: `q-${iso}`, qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+    clientTimestampUtc: iso, queuedAtMs: Date.parse(iso), employeeId: SUB,
+  })
+  const at = (iso: string) => {
+    vi.setSystemTime(new Date(iso))
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+  }
+
+  it("21:00, the 02:00 exit still waiting, no signal: tonight's arrival can be made — the checks run, a selfie is taken", async () => {
+    at('2026-12-05T17:00:00Z') // 21:00 on the 5th
+    keptByHome() // in at 20:00 on the 4th
+    world.queued = [queuedAt('2026-12-04T22:00:00.000Z')] // out at 02:00 on the 5th, still on the phone
+    world.today = 'offline'
+    world.line = 'down'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Çıxış telefonda saxlanılıb')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Qeyd et' }))
+    await steps(3000)
+
+    expect(world.cameraAsks).toBeGreaterThan(0)
+    expect(world.enqueued).toHaveLength(1)
+  })
+
+  it('the morning after, before noon, a second tap is still refused as the same exit: the night stays finished — the control', async () => {
+    at('2026-12-05T02:30:00Z') // 06:30
+    keptByHome()
+    world.queued = [queuedAt('2026-12-04T22:00:00.000Z')]
+    world.today = 'offline'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText('Çıxış telefonda saxlanılıb')).toBeTruthy()
+  })
+
+  it('«Elastik»: last night\'s session closed on the phone at 06:00 — a new one can begin at 10:00', async () => {
+    at('2026-12-05T06:00:00Z') // 10:00
+    const flexible = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.profile = flexible
+    keptByHome(flexible, '2026-12-04T18:00:00.000Z') // in at 22:00 on the 4th
+    world.queued = [queuedAt('2026-12-05T02:00:00.000Z')] // out at 06:00
+    world.today = 'offline'
+    world.line = 'down'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Çıxış telefonda saxlanılıb')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Qeyd et' })).toBeTruthy()
+  })
+
+  it('«Elastik»: in at 09:00 and out at 12:00 on the phone — another session at 13:00', async () => {
+    at('2026-12-05T04:30:00Z') // 08:30: the server says nothing today yet, and the phone keeps that
+    const flexible = { ...NIGHT_WORKER, isFlexible: true, shiftStart: null, shiftEnd: null }
+    world.profile = flexible
+    rememberShift(SUB, flexible)
+    rememberToday(SUB, null)
+    at('2026-12-05T09:00:00Z') // 13:00
+    world.queued = [queuedAt('2026-12-05T05:00:00.000Z'), queuedAt('2026-12-05T08:00:00.000Z')]
+    world.today = 'offline'
+    world.line = 'down'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Çıxış telefonda saxlanılıb')).toBeNull()
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
+  })
+
+  it('a fixed day shift in and out on the phone is finished: a third tap is refused anyway — the control', async () => {
+    at('2026-12-05T04:30:00Z')
+    const dayWorker = { ...NIGHT_WORKER, shiftStart: '09:00', shiftEnd: '18:00' }
+    world.profile = dayWorker
+    rememberShift(SUB, dayWorker)
+    rememberToday(SUB, null)
+    at('2026-12-05T14:30:00Z') // 18:30
+    world.queued = [queuedAt('2026-12-05T05:00:00.000Z'), queuedAt('2026-12-05T14:00:00.000Z')]
+    world.today = 'offline'
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText('Çıxış telefonda saxlanılıb')).toBeTruthy()
   })
 })

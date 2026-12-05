@@ -31,7 +31,7 @@ describe('a flexible night past twelve hours, its exit taken with no signal', ()
 
   it('answered «close» before it was queued: the night is finished, waiting on the phone', () => {
     expect(withPendingScans({ kind: 'none' }, [tap(EXIT, { longSession: 'close' })], DAY, guard))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: EXIT, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: EXIT, pending: true, night: true })
   })
 
   it('answered «new»: the night is left open for the admin, and the tap is today\'s arrival', () => {
@@ -48,20 +48,20 @@ describe('a flexible night past twelve hours, its exit taken with no signal', ()
   it('a tap nobody answered for, then one that was: the answered one closes the night', () => {
     const answered = '2026-12-05T04:10:00.000Z'
     expect(withPendingScans({ kind: 'none' }, [tap(EXIT), tap(answered, { longSession: 'close' })], DAY, guard))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: answered, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: answered, pending: true, night: true })
   })
 
   it('up to twelve hours no answer is needed — 22:00 to 06:00 is closed as it always was', () => {
     const in22 = '2026-12-04T18:00:00.000Z'
     const six = '2026-12-05T02:00:00.000Z'
     expect(withPendingScans({ kind: 'none' }, [tap(six)], DAY, { nightAt: sessionOf([rec({ checkInAtUtc: in22 })]), flexible: true }))
-      .toEqual({ kind: 'done', checkIn: in22, checkOut: six, pending: true })
+      .toEqual({ kind: 'done', checkIn: in22, checkOut: six, pending: true, night: true })
   })
 
   it('a fixed night shift has no twelve hours: its long night is closed without any answer', () => {
     const fixedNight = (at: Date): Night | null => flexibleSessionState([rec({ checkInAtUtc: IN })], at)
     expect(withPendingScans({ kind: 'none' }, [tap(EXIT)], DAY, { nightAt: fixedNight }))
-      .toEqual({ kind: 'done', checkIn: IN, checkOut: EXIT, pending: true })
+      .toEqual({ kind: 'done', checkIn: IN, checkOut: EXIT, pending: true, night: true })
   })
 })
 
