@@ -2972,6 +2972,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "FaceStatus", "Review");
 
+                    b.HasIndex(new[] { "TenantId", "VisitedAtUtc" }, "IX_SiteVisits_NeedsReview")
+                        .HasFilter("\"Review\" = 0 AND \"FaceStatus\" <> 1 AND \"FaceStatus\" <> 0");
+
                     b.ToTable("SiteVisits", (string)null);
                 });
 
