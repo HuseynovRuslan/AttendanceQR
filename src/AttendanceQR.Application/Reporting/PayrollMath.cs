@@ -1,63 +1,100 @@
 namespace AttendanceQR.Application.Reporting;
 
 /// <summary>
-/// The per-employee payroll arithmetic, pulled out of <c>GetPayrollAsync</c> so it can be tested —
-/// which it never was, and the first review of it found live money being taken wrongly.
+/// The per-employee payroll arithmetic, kept a pure function so it can be tested — the first review of it
+/// (2026-09-02) found live money being taken wrongly, and so did the second (audit DAT-002/DAT-003, 2026-12).
 ///
-/// The model: a fixed monthly salary, divided by the days that were WORKING days for this person in
-/// the period, and one share deducted per unexcused absence. Everything else — leave, permission,
-/// business trips, overtime — moves no money here.
+/// The model: a fixed monthly salary is earned day by day over the working days of each CALENDAR MONTH.
+/// <list type="bullet">
+/// <item><b>Norm</b> — the person's own scheduled working days in the whole month (their shift, rotation or plan,
+/// less the company's holidays and their granted rest days): «Ayda 22 iş günü». Built by
+/// <see cref="PayrollCalendar"/>.</item>
+/// <item><b>Daily rate</b> — salary ÷ norm: «660 ÷ 22 = 30 ₼».</item>
+/// <item><b>Accrued</b> — the salary for the norm days that fall inside the report period AND inside the person's
+/// employment: the whole salary for a whole month, «660 × 7 ÷ 22 = 210 ₼» for somebody employed for seven of the
+/// twenty-two.</item>
+/// <item><b>Deduction</b> — the daily rate for every unexcused absence and every UNPAID-leave day that was a working
+/// day. Everything else — paid leave, sick leave, permission, business trips, overtime — moves no money here.</item>
+/// </list>
+///
+/// What it replaced divided the salary by the working days the REPORT happened to contain and paid the whole salary
+/// for them. Two audit findings were that one rule:
+/// <list type="bullet">
+/// <item>DAT-003 — somebody who joined or left mid-month had seven days in the month and the whole salary spread over
+/// those seven: 660 ₼ for seven days' work instead of 210 ₼. The same rule docked 660 ÷ 2 = 330 ₼ for one absence on
+/// the 3rd of a month, and the whole salary for one absence in a one-day report.</item>
+/// <item>DAT-002 — the deduction counted unpaid leave in CALENDAR days while the divisor counted working days, so a
+/// Monday-to-Sunday unpaid week cost seven days' pay (210 ₼) for five working days (150 ₼).</item>
+/// </list>
 /// </summary>
 public static class PayrollMath
 {
-    /// <param name="tripDays">Ezamiyyət. In the divisor DELIBERATELY and the reason this class
-    /// exists: when trips were split out of <c>LeaveDays</c> so reports could tell a driver from a
-    /// holiday-maker, the divisor was not updated — so every trip day silently SHRANK the divisor,
-    /// which inflated the per-day rate, which inflated the deduction for any absent day the same
-    /// person had. Someone with 22 worked days, 5 trip days and 1 absence was docked salary/23
-    /// per day instead of salary/28 — about 22% over, per absence, since 2026-08-31. A trip is a
-    /// working day (the person is WORKING, just somewhere with no poster), so it belongs in the
-    /// divisor exactly as the comment above the old code always claimed.</param>
-    /// <param name="unpaidDays">Ödənişsiz məzuniyyət. A SUBSET of <paramref name="leaveDays"/>, so it
-    /// stays inside the divisor — an unpaid day is still a scheduled working day — and is deducted
-    /// below alongside the unexcused absences.
-    ///
-    /// This parameter did not exist, so unpaid leave was PAID AT FULL SALARY. The word means unpaid.
-    /// Found 2026-09-04 by an audit of the leave types; production held 23 such days at one company,
-    /// every one of them paid. Defaulted so existing positional callers still compile — the
-    /// convention used throughout these records.</param>
-    public static (int Scheduled, decimal PerDay, decimal Deduction, decimal Payable) Compute(
-        decimal salary, int workDays, int absentDays, int leaveDays, int permissionDays, int tripDays,
-        int unpaidDays = 0,
-        // Leave/permission/trip days that fell on a day this person was NOT scheduled to work — a
-        // weekend inside a fortnight's holiday, a bayram inside a business trip.
-        //
-        // They must come OUT of the divisor. An approved leave beats the day-off rule deliberately
-        // (a person on holiday over a Sunday reads as «Məzuniyyət», not «İstirahət» — that is pinned
-        // by tests and is right for the board and the tabel), so those Sundays arrive here inside
-        // leaveDays. Left in, they inflate the count of "working days in the period", which lowers
-        // the daily rate, which under-deducts every real absence the same person had. A fortnight's
-        // holiday added four phantom working days to a month.
-        //
-        // Subtracted rather than never-added, because leaveDays is also a REPORTED figure and must
-        // keep counting calendar days: «14 gün məzuniyyət» is 14 days, weekends included.
-        int offDayLeaveDays = 0,
-        // «Gözlənilir» days (PendingRule): scheduled working days whose shift has not started yet. They
-        // go INTO the divisor and NOT into the deduction. The divisor is a count of working days in the
-        // period, and the day is one — before this existed it arrived inside absentDays and was counted
-        // there; taking it out of the absence without putting it back here would have shrunk the
-        // divisor and raised everybody's daily rate until the shift began.
-        int pendingDays = 0)
-    {
-        var scheduled = workDays + absentDays + leaveDays + permissionDays + tripDays - offDayLeaveDays + pendingDays;
-        if (scheduled <= 0)
-            return (0, 0m, 0m, salary);   // salary set but no working day fell in the period
+    /// <summary>One calendar month's share of a payroll line, as <see cref="PayrollCalendar"/> counts it.</summary>
+    /// <param name="NormDays">The person's working days in the WHOLE month — the divisor. Never cut to the report
+    /// period or to the employment: a day's pay does not depend on which dates somebody asked about.</param>
+    /// <param name="PaidDays">Norm days inside the report period AND inside the employment (hire to leaving date).
+    /// Equal to <paramref name="NormDays"/> for a whole month of a person employed throughout.</param>
+    /// <param name="AbsentDays">Unexcused absences («Qayıb») inside the period and the employment — never
+    /// «Gözlənilir», which is a shift that has not started yet.</param>
+    /// <param name="UnpaidDays">Unpaid-leave days inside the period and the employment that were WORKING days. A
+    /// Saturday, Sunday or bayram inside an unpaid leave was never going to be paid for, so it costs nothing (DAT-002).</param>
+    public readonly record struct MonthInput(int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidDays);
 
-        var perDay = Math.Round(salary / scheduled, 2, MidpointRounding.AwayFromZero);
-        // Unexcused absence AND unpaid leave. Different facts about a person — one is a no-show, the
-        // other agreed in advance — but the same cost: a day that is not paid for.
-        var deduction = Math.Round(perDay * (absentDays + unpaidDays), 2, MidpointRounding.AwayFromZero);
-        var payable = salary - deduction;
-        return (scheduled, perDay, deduction, payable < 0m ? 0m : payable);
+    /// <summary>One month, priced.</summary>
+    public sealed record MonthResult(
+        int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidDays,
+        decimal PerDay, decimal Accrued, decimal Deduction);
+
+    /// <summary>The whole line: every month the period touches, and their sums.</summary>
+    public sealed record PeriodResult(
+        IReadOnlyList<MonthResult> Months, int NormDays, int PaidDays, decimal Accrued, decimal Deduction, decimal Payable)
+    {
+        /// <summary>The daily rate when every month of the period has the same one (always, for one month); null when
+        /// they differ — a figure printed under «Günlük» must be the one that was charged.</summary>
+        public decimal? PerDay => Months.Select(m => m.PerDay).Distinct().Count() == 1 ? Months[0].PerDay : null;
     }
+
+    /// <summary>
+    /// One month. Rounding is the accountant's convention the old code used — to the qəpik, half away from zero —
+    /// applied once to each money figure:
+    /// <list type="bullet">
+    /// <item>the daily rate, and the deduction as rate × days (so «30 × 5 = 150» is what the sheet says and what it
+    /// charges);</item>
+    /// <item>the accrued salary straight from salary × days ÷ norm, NOT rate × days: a whole month is the salary itself
+    /// rather than 22 × 22.73 = 500.06, and two halves of a month add back up to it.</item>
+    /// </list>
+    /// </summary>
+    public static MonthResult ComputeMonth(decimal salary, MonthInput m)
+    {
+        if (m.NormDays <= 0)
+            // A month with no working day in it for this person. PayrollCalendar falls back to calendar days before it
+            // ever gets here, so this is a guard, not a rule: nothing is accrued and nothing is deducted.
+            return new MonthResult(m.Year, m.Month, 0, 0, m.AbsentDays, m.UnpaidDays, 0m, 0m, 0m);
+
+        var paid = Math.Clamp(m.PaidDays, 0, m.NormDays);
+        var perDay = Round(salary / m.NormDays);
+        var accrued = paid == m.NormDays ? salary : Round(salary * paid / m.NormDays);
+        // Unexcused absence AND unpaid leave. Different facts about a person — one is a no-show, the other agreed in
+        // advance — but the same cost: a working day that is not paid for.
+        var deduction = Round(perDay * (m.AbsentDays + m.UnpaidDays));
+        return new MonthResult(m.Year, m.Month, m.NormDays, paid, m.AbsentDays, m.UnpaidDays, perDay, accrued, deduction);
+    }
+
+    /// <summary>
+    /// A period of one month or several. Each month is priced on its own norm — December's daily rate is not
+    /// November's — and the line is their sum. Payable never goes below zero: an absence ledger must never turn into a
+    /// debt the worker owes (the negative case comes from rounding, e.g. 7 × 14.29 = 100.03 on a 100 ₼ salary).
+    /// </summary>
+    public static PeriodResult ComputePeriod(decimal salary, IReadOnlyList<MonthInput> months)
+    {
+        var priced = months.Select(m => ComputeMonth(salary, m)).ToList();
+        var accrued = priced.Sum(m => m.Accrued);
+        var deduction = priced.Sum(m => m.Deduction);
+        var payable = accrued - deduction;
+        return new PeriodResult(
+            priced, priced.Sum(m => m.NormDays), priced.Sum(m => m.PaidDays),
+            accrued, deduction, payable < 0m ? 0m : payable);
+    }
+
+    private static decimal Round(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 }

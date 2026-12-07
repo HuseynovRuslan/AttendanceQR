@@ -12,9 +12,10 @@ namespace AttendanceQR.Application.Tests;
 /// added together no accountant can take them apart again. On production that single number was
 /// hiding 495 days of annual leave, 415 of rest, 31 of sick and 23 unpaid.
 ///
-/// What is pinned here is the INVARIANT that makes the split safe to ship: LeaveDays keeps its old
-/// meaning. PayrollMath divides by a figure built from it, and a reporting fix that quietly redefines
-/// an input to the payroll is a pay bug wearing a report's clothes.
+/// What is pinned here is the INVARIANT that made the split safe to ship: LeaveDays keeps its old
+/// meaning. The payroll used to divide by a figure built from it (it no longer reads it — see the
+/// payroll section below), and a reporting fix that quietly redefines a figure people read is still
+/// a bug wearing a report's clothes.
 /// </summary>
 public class LeaveBreakdownTests
 {
@@ -55,18 +56,23 @@ public class LeaveBreakdownTests
         Assert.Equal(0, r.VacationDays);
     }
 
-    [Fact]
-    public void The_payroll_divisor_is_unchanged_by_the_split()
-    {
-        // The safety property, pinned as ACTUAL FIGURES rather than by comparing the function to
-        // itself: two identical calls agreeing proves nothing at all. 18 worked + 2 absent + 5 leave
-        // = 25 scheduled; 1000 / 25 = 40 a day; two absences deduct 80.
-        var pay = PayrollMath.Compute(
-            salary: 1000m, workDays: 18, absentDays: 2, leaveDays: 5, permissionDays: 0, tripDays: 0);
+    // ─── What the payroll does with the breakdown: nothing. ──────────────────────────────────────────────────────
+    // Until audit DAT-002/003 the payroll's divisor was built from LeaveDays (and OffDayLeaveDays), which is why this
+    // file pinned that the split never moved it. The divisor is now the person's norm for the month, counted from
+    // their schedule (PayrollCalendar), and the money reads only absences and unpaid WORKING days. The stories below
+    // are the same stories, pinned on the new arithmetic.
 
-        // Leave counts as a scheduled day — that is what makes it "excused" rather than free money —
-        // and it is counted through LeaveDays, which the breakdown does not touch.
-        Assert.Equal(25, pay.Scheduled);
+    private static PayrollMath.MonthInput Month(int norm, int absent = 0, int unpaid = 0)
+        => new(2026, 3, norm, norm, absent, unpaid);
+
+    [Fact]
+    public void The_payroll_reads_no_leave_count_at_all()
+    {
+        // 25 working days in the month; two absences. 1000 / 25 = 40 a day; two absences deduct 80 — whatever the
+        // five days of leave inside those 25 were typed as. The breakdown is reporting; it cannot move a qəpik.
+        var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 25, absent: 2)]);
+
+        Assert.Equal(25, pay.NormDays);
         Assert.Equal(40m, pay.PerDay);
         Assert.Equal(80m, pay.Deduction);
         Assert.Equal(920m, pay.Payable);
@@ -75,44 +81,34 @@ public class LeaveBreakdownTests
     [Fact]
     public void Unpaid_leave_is_not_paid()
     {
-        // «Ödənişsiz məzuniyyət» means unpaid, and it was being paid at full salary: PayrollMath had
-        // no parameter for it, so the day sat in the divisor and was never deducted. Production held
-        // 23 such days at one company, every one of them paid.
-        //
-        // 18 worked + 5 unpaid = 23 scheduled; 1000 / 23 = 43.48 a day; five unpaid days cost 217.40.
-        var pay = PayrollMath.Compute(
-            salary: 1000m, workDays: 18, absentDays: 0, leaveDays: 5, permissionDays: 0, tripDays: 0,
-            unpaidDays: 5);
+        // «Ödənişsiz məzuniyyət» means unpaid, and it was once paid at full salary (23 such days at one company).
+        // 23 working days, five of them unpaid: 1000 / 23 = 43.48 a day; five unpaid days cost 217.40.
+        var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 23, unpaid: 5)]);
 
-        Assert.Equal(23, pay.Scheduled);
         Assert.Equal(43.48m, pay.PerDay);
         Assert.Equal(217.40m, pay.Deduction);
         Assert.Equal(782.60m, pay.Payable);
     }
 
     [Fact]
-    public void Unpaid_days_stay_in_the_divisor_they_are_deducted_from()
+    public void Unpaid_days_stay_in_the_norm_they_are_deducted_from()
     {
-        // The subtle half. An unpaid day is still a SCHEDULED day — taking it out of the divisor
-        // would raise the per-day rate and so overcharge every OTHER absence the same person had.
-        // Deduct it, do not un-schedule it.
-        var with5 = PayrollMath.Compute(1000m, workDays: 18, absentDays: 0, leaveDays: 5,
-            permissionDays: 0, tripDays: 0, unpaidDays: 5);
-        var withNone = PayrollMath.Compute(1000m, workDays: 18, absentDays: 0, leaveDays: 5,
-            permissionDays: 0, tripDays: 0);
+        // An unpaid day is still a WORKING day of the month — taking it out of the norm would raise the daily rate and
+        // so overcharge every OTHER absence the same person had. Deduct it, do not un-schedule it.
+        var with5 = PayrollMath.ComputeMonth(1000m, Month(norm: 23, unpaid: 5));
+        var withNone = PayrollMath.ComputeMonth(1000m, Month(norm: 23));
 
-        Assert.Equal(withNone.Scheduled, with5.Scheduled);   // same divisor
-        Assert.Equal(withNone.PerDay, with5.PerDay);         // same daily rate
-        Assert.True(with5.Deduction > withNone.Deduction);   // only the deduction differs
+        Assert.Equal(withNone.NormDays, with5.NormDays);   // same divisor
+        Assert.Equal(withNone.PerDay, with5.PerDay);       // same daily rate
+        Assert.True(with5.Deduction > withNone.Deduction); // only the deduction differs
     }
 
     [Fact]
     public void Paid_leave_is_still_paid()
     {
-        // The guard on the change above: annual leave and sick leave must NOT be deducted. Only the
-        // type whose name says «ödənişsiz».
-        var pay = PayrollMath.Compute(
-            salary: 1000m, workDays: 18, absentDays: 0, leaveDays: 5, permissionDays: 2, tripDays: 0);
+        // The guard on the change above: annual leave, sick leave and permission are not deducted — only the type
+        // whose name says «ödənişsiz», and only on working days.
+        var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 25)]);
 
         Assert.Equal(0m, pay.Deduction);
         Assert.Equal(1000m, pay.Payable);
@@ -121,35 +117,28 @@ public class LeaveBreakdownTests
     [Fact]
     public void A_weekend_inside_a_holiday_is_not_a_working_day()
     {
-        // An approved leave beats the day-off rule on purpose: a person on holiday over a Sunday
-        // reads «Məzuniyyət», not «İstirahət». Right for the board and the tabel — and wrong for the
-        // divisor, where those Sundays arrived inside leaveDays and counted as working days.
-        //
-        // A fortnight's holiday over a Mon–Sat week carries 2 Sundays. 18 worked + 1 absent + 14
-        // leave = 33 by the old sum, but two of those were not working days: 31 is the truth.
-        // 1000 / 31 = 32.26 rather than 1000 / 33 = 30.30 — the absence was under-deducted by ~2 ₼.
-        var fixedUp = PayrollMath.Compute(
-            salary: 1000m, workDays: 18, absentDays: 1, leaveDays: 14, permissionDays: 0, tripDays: 0,
-            unpaidDays: 0, offDayLeaveDays: 2);
-        var inflated = PayrollMath.Compute(
-            salary: 1000m, workDays: 18, absentDays: 1, leaveDays: 14, permissionDays: 0, tripDays: 0);
+        // An approved leave beats the day-off rule on purpose: a person on holiday over a Sunday reads «Məzuniyyət»,
+        // not «İstirahət» — right for the board and the tabel, and once wrong for the divisor, which counted those
+        // Sundays as working days. The norm is now asked of the schedule: Monday to Saturday in March 2026 is 26 days
+        // (five Sundays), with or without a fortnight's leave across two of the Sundays.
+        static bool MonToSat(DateOnly d) => d.DayOfWeek != DayOfWeek.Sunday;
+        var leave = Enumerable.Range(2, 14)   // 2–15 March: two Sundays inside
+            .Select(day => new PayrollCalendar.Day(new DateOnly(2026, 3, day), Absent: false, Unpaid: false, Worked: false))
+            .ToList();
 
-        Assert.Equal(31, fixedUp.Scheduled);
-        Assert.Equal(33, inflated.Scheduled);
-        Assert.True(fixedUp.PerDay > inflated.PerDay);
-        Assert.True(fixedUp.Deduction > inflated.Deduction);
+        var withLeave = PayrollCalendar.Build(new(2026, 3, 1), new(2026, 3, 31), null, null, MonToSat, leave);
+        var without = PayrollCalendar.Build(new(2026, 3, 1), new(2026, 3, 31), null, null, MonToSat, []);
+
+        Assert.Equal(26, withLeave.Months[0].NormDays);
+        Assert.Equal(without.Months[0].NormDays, withLeave.Months[0].NormDays);
     }
 
     [Fact]
-    public void Nobody_with_no_leave_is_affected_by_the_divisor_fix()
+    public void Nobody_with_no_leave_is_affected()
     {
-        // The guard. offDayLeaveDays is zero for anyone whose leave never crossed a rest day, and
-        // for everyone with no leave at all — which is most people, most months. Their pay must be
-        // identical to before the change.
-        var pay = PayrollMath.Compute(
-            salary: 1000m, workDays: 20, absentDays: 2, leaveDays: 0, permissionDays: 0, tripDays: 0);
+        // The guard for most people, most months: a full month, a couple of absences.
+        var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 22, absent: 2)]);
 
-        Assert.Equal(22, pay.Scheduled);
         Assert.Equal(45.45m, pay.PerDay);
         Assert.Equal(90.90m, pay.Deduction);
     }

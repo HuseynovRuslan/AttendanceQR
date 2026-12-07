@@ -539,11 +539,51 @@ export interface PayrollRow {
   overtimeHours: number
   earlyLeaveHours: number
   earlyArriveHours: number
+  /** The daily rate (salary ÷ the month's norm). 0 when the period spans months whose rates differ — see `months`. */
   perDay: number
   deduction: number
   payable: number
   /** Days in the period the person corrected themselves — the accountant sees them before paying. */
   selfCorrectedDays?: number
+  // ── Audit DAT-002 / DAT-003 (2026-12). `scheduledDays` above is now the working days the line PAYS for: inside the
+  //    period and inside the employment. Older backends omit everything below. ──
+  /** The person's working days in the WHOLE month(s) — the divisor («Ayda 22 iş günü»). */
+  normDays?: number
+  /** The salary earned for `scheduledDays`: the salary itself for a whole month, its share for a part. */
+  accrued?: number
+  /** Unpaid-leave days that were charged — working days only. `unpaidDays` keeps counting calendar days. */
+  unpaidWorkingDays?: number
+  /** Absences that were charged — those inside the employment. */
+  deductedAbsentDays?: number
+  /** «İşə qəbul» / «İşdən çıxma» as entered (yyyy-MM-dd); null when not. */
+  hireDate?: string | null
+  terminationDate?: string | null
+  /** What to look at before paying — see PAYROLL_NOTE_TEXT. */
+  notes?: PayrollNoteCode[] | null
+  /** Each calendar month of the period, priced on its own; the figures above are their sums. */
+  months?: PayrollMonthLine[] | null
+}
+
+/** The backend's PayrollRow.Notes codes. */
+export type PayrollNoteCode =
+  | 'Prorated'
+  | 'NoHireDate'
+  | 'NoTerminationDate'
+  | 'WorkedOutsideEmployment'
+  | 'AbsentOutsideEmployment'
+  | 'CalendarNorm'
+
+/** One calendar month of a payroll line, on its own norm and daily rate. */
+export interface PayrollMonthLine {
+  year: number
+  month: number
+  normDays: number
+  paidDays: number
+  absentDays: number
+  unpaidWorkingDays: number
+  perDay: number
+  accrued: number
+  deduction: number
 }
 
 export interface PayrollReport {
@@ -554,6 +594,8 @@ export interface PayrollReport {
   totalMonthlySalary: number
   totalDeduction: number
   totalPayable: number
+  /** Σ accrued — what totalPayable is counted down from. Older backends omit. */
+  totalAccrued?: number
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */
@@ -800,6 +842,10 @@ export interface AdminEmployee extends AdminEmployeeRow {
   consentAcceptedAtUtc?: string | null
   /** The last time the account was switched off or back on, and by whom; null when none was recorded. */
   activationChange?: ActivationChange | null
+  /** «İşə qəbul tarixi» / «İşdən çıxma tarixi» (yyyy-MM-dd) — what the payroll prorates by. Entered by a person, set
+   *  only through `setEmploymentDates`; never derived from the account being activated or switched off. */
+  hireDate?: string | null
+  terminationDate?: string | null
   createdAtUtc: string
 }
 
@@ -957,6 +1003,18 @@ export function updateEmployee(id: string, payload: EmployeeUpdatePayload) {
     method: 'PUT',
     body: payload,
   })
+}
+
+/**
+ * PUT /api/admin/employees/{id}/employment-dates — the hire and leaving dates, on their own endpoint so that no
+ * `updateEmployee` caller has to carry them (the update request blanks whatever it is not sent). null = not entered.
+ * Errors: TerminationBeforeHire, DateOutOfRange, EmployeeNotFound.
+ */
+export function setEmploymentDates(id: string, hireDate: string | null, terminationDate: string | null) {
+  return apiRequest<{ id: string; hireDate: string | null; terminationDate: string | null } | { error: string }>(
+    `/api/admin/employees/${id}/employment-dates`,
+    { method: 'PUT', body: { hireDate, terminationDate } },
+  )
 }
 
 export function deleteEmployee(id: string, force = false) {

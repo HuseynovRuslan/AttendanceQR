@@ -321,6 +321,8 @@ public class AdminController : ControllerBase
             workCycleOnDays = x.WorkCycleOnDays,
             workCycleAnchor = x.WorkCycleAnchor,
             monthlySalary = x.MonthlySalary,
+            hireDate = x.HireDate,
+            terminationDate = x.TerminationDate,
             photoExempt = x.PhotoExempt,
             canFieldCheckIn = x.CanFieldCheckIn,
             qrlessCheckInOverride = x.QrlessCheckInOverride,
@@ -1352,6 +1354,39 @@ public class AdminController : ControllerBase
         // A changed role or set of managed branches reaches the permission model now, not at the next start.
         await AccessSeeder.ReconcileAfterWriteAsync(_db, employee.TenantId, _logger, HttpContext.RequestAborted);
         return Ok(new { id = employee.Id });
+    }
+
+    /// <summary>
+    /// Sets the hire and leaving dates the payroll prorates by (audit DAT-003: somebody who joined on the 20th was paid
+    /// the whole month). Its own endpoint rather than two more fields on <see cref="EmployeeUpdateRequest"/>, which
+    /// null-defaults whatever it is not handed: every form that saves a person — the profile, the bulk edits, the
+    /// activate/deactivate switch — would otherwise have to carry the dates, and one that did not would wipe them.
+    ///
+    /// Nothing here is derived. Switching an account off is not leaving the job — it is also a lock, a mistake, a
+    /// person on long leave — and activation is not hiring: a bulk import activates a whole crew on one day. The
+    /// payroll says so on the line when a date is missing instead of guessing one.
+    /// </summary>
+    [Permission(AccessPermissions.EmployeesUpdate, AtCompany = true)]
+    [HttpPut("{id:guid}/employment-dates")]
+    public async Task<IActionResult> SetEmploymentDates(Guid id, [FromBody] EmploymentDatesRequest request)
+    {
+        var ct = HttpContext.RequestAborted;
+        var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null)
+            return NotFound(new { error = "EmployeeNotFound" });
+
+        // A date picker's empty value can arrive as 0001-01-01; a typed year can lose a digit. Neither is a date a
+        // payroll should prorate by.
+        static bool Plausible(DateOnly? d) => d is null || (d.Value.Year >= 1900 && d.Value.Year <= 2100);
+        if (!Plausible(request.HireDate) || !Plausible(request.TerminationDate))
+            return BadRequest(new { error = "DateOutOfRange" });
+        if (request.HireDate is { } hire && request.TerminationDate is { } leave && leave < hire)
+            return BadRequest(new { error = "TerminationBeforeHire" });
+
+        employee.HireDate = request.HireDate;
+        employee.TerminationDate = request.TerminationDate;
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { id = employee.Id, hireDate = employee.HireDate, terminationDate = employee.TerminationDate });
     }
 
     /// <summary>Whitespace and empty are the same as "not set" — a blank box must not become a value.</summary>

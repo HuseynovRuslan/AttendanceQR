@@ -39,8 +39,9 @@ public sealed record EmployeeReportRow(
     // 31 of sick and 23 unpaid — all reported as one number that read as annual leave.
     //
     // LeaveDays deliberately KEEPS its old meaning (every non-trip leave day) and stays where it is:
-    // PayrollMath's divisor is built from it, and redefining a figure the payroll divides by is how
-    // a reporting fix becomes a pay bug.
+    // the payroll's divisor used to be built from it, and a figure a report has printed for months
+    // keeps its meaning. (Since audit DAT-002/003 the payroll counts the person's norm from their
+    // schedule directly — PayrollCalendar — and reads neither this nor OffDayLeaveDays.)
     //
     // Three of these four sum to LeaveDays; İSTİRAHƏT DOES NOT. A rest day resolves to DayOff rather
     // than OnLeave (AttendanceCalculator.ResolveNoRecordStatus), so it was never inside LeaveDays and
@@ -53,8 +54,9 @@ public sealed record EmployeeReportRow(
     int UnpaidDays = 0,
     int RestDays = 0,
     // Leave/permission/trip days that landed on a day this person was not scheduled to work. Not a
-    // figure anyone reads — it exists to be taken back OUT of the payroll divisor, which otherwise
-    // counts a Sunday inside a holiday as a working day. See PayrollMath.Compute.
+    // figure anyone reads — it existed to be taken back OUT of the old payroll divisor, which
+    // counted a Sunday inside a holiday as a working day. The payroll no longer reads it (audit
+    // DAT-002/003: PayrollCalendar asks the schedule itself); kept so the summary's shape holds.
     int OffDayLeaveDays = 0,
     // Who the DOCUMENTS say employs this person, when it is not the company running this report.
     // Null on almost everybody. Nothing above is computed from it — every figure in this row is about
@@ -97,15 +99,16 @@ public sealed record ReportTotals(
     // 31 of sick and 23 unpaid — all reported as one number that read as annual leave.
     //
     // LeaveDays deliberately KEEPS its old meaning (every non-trip leave day) and stays where it is:
-    // PayrollMath's divisor is built from it, and redefining a figure the payroll divides by is how
-    // a reporting fix becomes a pay bug. These four are additive detail, and they sum to LeaveDays.
+    // the payroll's divisor used to be built from it, and a figure a report has printed for months
+    // keeps its meaning. These four are additive detail, and they sum to LeaveDays.
     int VacationDays = 0,
     int SickDays = 0,
     int UnpaidDays = 0,
     int RestDays = 0,
     // Leave/permission/trip days that landed on a day this person was not scheduled to work. Not a
-    // figure anyone reads — it exists to be taken back OUT of the payroll divisor, which otherwise
-    // counts a Sunday inside a holiday as a working day. See PayrollMath.Compute.
+    // figure anyone reads — it existed to be taken back OUT of the old payroll divisor, which
+    // counted a Sunday inside a holiday as a working day. The payroll no longer reads it (audit
+    // DAT-002/003: PayrollCalendar asks the schedule itself); kept so the summary's shape holds.
     int OffDayLeaveDays = 0);
 
 /// <summary>The full report payload, shared by the JSON and Excel endpoints.</summary>
@@ -132,10 +135,15 @@ public sealed record EmployeeDayRow(
     // day-breakdown can name it instead of collapsing every leave to "Məzuniyyət". Null when not leave.
     string? LeaveType = null);
 
-/// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model. Start from
-/// the monthly salary, deduct a per-day share for each unexcused absence. Leave/permission days are
-/// excused (not deducted) but still count as working days for the divisor. Overtime is carried as
-/// hours only — never auto-converted to money.</summary>
+/// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model (see
+/// <see cref="PayrollMath"/>): the salary is earned over the person's working days of each calendar month, and a
+/// day's share is deducted for each unexcused absence and each working day of unpaid leave. Paid leave, sick leave,
+/// permission and business trips are working days that are paid. Overtime is carried as hours only — never
+/// auto-converted to money.
+///
+/// <see cref="ScheduledDays"/> is the person's working days INSIDE the period and the employment — the days the line
+/// pays for; <see cref="NormDays"/> is the whole months' working days, the divisor. They are equal for a whole month of
+/// somebody employed throughout.</summary>
 public sealed record PayrollRow(
     Guid EmployeeId,
     string EmployeeName,
@@ -154,7 +162,7 @@ public sealed record PayrollRow(
     double EarlyLeaveHours = 0,
     double EarlyArriveHours = 0,
     // The same breakdown as EmployeeReportRow, carried through to the sheet the accountant actually
-    // receives. LeaveDays above stays the total and stays the payroll divisor's input.
+    // receives. LeaveDays above stays the total.
     int VacationDays = 0,
     int SickDays = 0,
     int UnpaidDays = 0,
@@ -165,7 +173,46 @@ public sealed record PayrollRow(
     // explicitly rather than computed, or the sheet would print that residue under «Ezamiyyət».
     int TripDays = 0,
     /// <summary>Days in the period the person corrected themselves — the accountant sees them before paying.</summary>
-    int SelfCorrectedDays = 0);
+    int SelfCorrectedDays = 0,
+    // ── DAT-002 / DAT-003 (2026-12): what the money below is now computed from. At the record's tail so positional
+    // callers still compile. ──
+    /// <summary>The person's working days in the WHOLE month(s) the period touches — the divisor («Ayda 22 iş günü»).</summary>
+    int NormDays = 0,
+    /// <summary>The salary earned for <see cref="ScheduledDays"/>: the monthly salary itself for a whole month, its
+    /// share for a part — «660 × 7 ÷ 22 = 210». <see cref="Payable"/> is this less <see cref="Deduction"/>.</summary>
+    decimal Accrued = 0m,
+    /// <summary>The unpaid-leave days that were charged: only those that were working days. <see cref="UnpaidDays"/>
+    /// keeps counting calendar days, the way the tabel prints «ÖM» — a Sunday inside the leave is still part of it,
+    /// it just costs nothing.</summary>
+    int UnpaidWorkingDays = 0,
+    /// <summary>The absences that were charged — those inside the employment. Equal to <see cref="AbsentDays"/>
+    /// unless an absence falls before the hire date or after the leaving date.</summary>
+    int DeductedAbsentDays = 0,
+    /// <summary>«İşə qəbul tarixi» / «İşdən çıxma tarixi», as entered; null when not.</summary>
+    DateOnly? HireDate = null,
+    DateOnly? TerminationDate = null,
+    /// <summary>
+    /// What the accountant should look at before paying this line, as stable codes (the screen and the sheet word them):
+    /// <list type="bullet">
+    /// <item><c>Prorated</c> — the employment covers only part of the period's months: the salary is paid for part.</item>
+    /// <item><c>NoHireDate</c> — the account came alive inside the period and no hire date is entered: the full salary
+    /// is paid. The account's activation is NOT taken for a hire date.</item>
+    /// <item><c>NoTerminationDate</c> — the account is switched off and no leaving date is entered: the full salary is
+    /// paid. Switching an account off is NOT taken for leaving.</item>
+    /// <item><c>WorkedOutsideEmployment</c> / <c>AbsentOutsideEmployment</c> — attendance on days outside the entered
+    /// dates; neither paid nor deducted.</item>
+    /// <item><c>CalendarNorm</c> — a month with no working day by the person's schedule; calendar days were the norm.</item>
+    /// </list>
+    /// </summary>
+    IReadOnlyList<string>? Notes = null,
+    /// <summary>Each calendar month of the period, priced on its own — the figures above are their sums.</summary>
+    IReadOnlyList<PayrollMonthLine>? Months = null);
+
+/// <summary>One calendar month of a payroll line. A period across two months is two of these, each on its own norm
+/// and daily rate.</summary>
+public sealed record PayrollMonthLine(
+    int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidWorkingDays,
+    decimal PerDay, decimal Accrued, decimal Deduction);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
@@ -175,7 +222,10 @@ public sealed record PayrollReport(
     IReadOnlyList<PayrollRow> Rows,
     decimal TotalMonthlySalary,
     decimal TotalDeduction,
-    decimal TotalPayable);
+    decimal TotalPayable,
+    /// <summary>Σ <see cref="PayrollRow.Accrued"/> — what TotalPayable is counted down from. It equals
+    /// TotalMonthlySalary only when every line is a whole month of somebody employed throughout.</summary>
+    decimal TotalAccrued = 0m);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(

@@ -286,9 +286,28 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             // This sheet goes to an accountant, who has to treat sick and unpaid differently from
             // annual leave and cannot un-add them once they are summed.
             "Məzuniyyət", "Xəstəlik", "Ödənişsiz", "İstirahət", "Ezamiyyət", "İcazə",
-            "Əlavə saat", "Günlük", "Çıxılan", "Ödəniləcək", "Tez çıxma (saat)", "Tez gəlmə (saat)"
+            "Əlavə saat", "Günlük", "Çıxılan", "Ödəniləcək", "Tez çıxma (saat)", "Tez gəlmə (saat)",
+            // DAT-002 / DAT-003 (2026-12): what «Ödəniləcək» is now counted from. Appended, so every column an
+            // accountant already copies from stays where it was. «İş günü» above is the person's working days INSIDE
+            // the period and the employment; «Norma» the whole month's, the divisor of «Günlük».
+            "Norma (iş günü)", "Hesablanan", "Ödənişsiz (tutulan iş günü)", "İşə qəbul", "İşdən çıxma", "Qeyd"
         };
     private const string Money = "#,##0.00";
+
+    /// <summary>
+    /// The words for <see cref="PayrollRow.Notes"/> on paper — the same sentences the screen shows (PayrollPage), so the
+    /// accountant who reads the file and the one who reads the screen are told the same thing.
+    /// </summary>
+    public static string PayrollNoteText(string code) => code switch
+    {
+        "Prorated" => "Maaş əmək müddətinə düşən iş günlərinə mütənasib hesablanıb (işə qəbul / işdən çıxma tarixi)",
+        "NoHireDate" => "Hesab dövrün ortasında aktivləşib, işə qəbul tarixi yazılmayıb — tam maaş hesablanıb",
+        "NoTerminationDate" => "Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — tam maaş hesablanıb",
+        "WorkedOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra iş günü var — ödənilməyib",
+        "AbsentOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra qayıb var — çıxılmayıb",
+        "CalendarNorm" => "Qrafikdə bu ay iş günü yoxdur — norma təqvim günləri ilə götürülüb",
+        _ => code,
+    };
 
     public byte[] BuildPayroll(PayrollReport report)
     {
@@ -322,9 +341,13 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             if (row.MonthlySalary is { } salary)
             {
                 ws.Cell(r, 3).Value = salary;
-                ws.Cell(r, 14).Value = row.PerDay;
+                // A period across months with different daily rates has no one rate that was charged — blank, rather
+                // than a figure that multiplies out to nothing on the line.
+                if (row.Months is not { Count: > 1 } || row.Months.Select(m => m.PerDay).Distinct().Count() == 1)
+                    ws.Cell(r, 14).Value = row.PerDay;
                 ws.Cell(r, 15).Value = row.Deduction;
                 ws.Cell(r, 16).Value = row.Payable;
+                ws.Cell(r, 20).Value = row.Accrued;
             }
             ws.Cell(r, 4).Value = row.ScheduledDays;
             ws.Cell(r, 5).Value = row.WorkDays;
@@ -338,7 +361,21 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Cell(r, 13).Value = row.OvertimeHours;
             ws.Cell(r, 17).Value = row.EarlyLeaveHours;
             ws.Cell(r, 18).Value = row.EarlyArriveHours;
-            foreach (var col in new[] { 3, 14, 15, 16 })
+            ws.Cell(r, 19).Value = row.NormDays;
+            ws.Cell(r, 21).Value = row.UnpaidWorkingDays;
+            if (row.HireDate is { } hired)
+                ws.Cell(r, 22).Value = hired.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+            if (row.TerminationDate is { } left)
+                ws.Cell(r, 23).Value = left.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+            if (row.Notes is { Count: > 0 } notes)
+            {
+                ws.Cell(r, 24).Value = string.Join("; ", notes.Select(PayrollNoteText));
+                // The lines to read before paying: the whole salary paid with nothing entered, or attendance outside the
+                // entered dates. A prorated line is the system doing what it was told, and is not coloured.
+                if (notes.Any(n => n != "Prorated"))
+                    ws.Cell(r, 24).Style.Fill.BackgroundColor = XLColor.LightYellow;
+            }
+            foreach (var col in new[] { 3, 14, 15, 16, 20 })
                 ws.Cell(r, col).Style.NumberFormat.Format = Money;
             for (var c = 1; c <= PayrollHeaders.Length; c++)
                 ws.Cell(r, c).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
@@ -372,7 +409,8 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         ws.Cell(r, 3).Value = report.TotalMonthlySalary;
         ws.Cell(r, 15).Value = report.TotalDeduction;
         ws.Cell(r, 16).Value = report.TotalPayable;
-        foreach (var col in new[] { 3, 15, 16 })
+        ws.Cell(r, 20).Value = report.TotalAccrued;
+        foreach (var col in new[] { 3, 15, 16, 20 })
             ws.Cell(r, col).Style.NumberFormat.Format = Money;
         var totalRange = ws.Range(r, 1, r, PayrollHeaders.Length);
         totalRange.Style.Font.Bold = true;
@@ -380,6 +418,13 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
 
         ws.Columns().AdjustToContents();
+
+        // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
+        // AFTER the columns are sized, or the first column would be stretched to the length of this sentence.
+        ws.Cell(r + 2, 1).Value = "Ödəniləcək = Hesablanan − Çıxılan. Hesablanan = aylıq maaş × (dövrdəki iş günü ÷ ayın iş günü " +
+                                  "norması); tam ay üçün aylıq maaşın özü. Çıxılan = Günlük × (qayıb + iş gününə düşən ödənişsiz " +
+                                  "məzuniyyət). Günlük = aylıq maaş ÷ norma. Bir neçə ay hər biri öz norması ilə hesablanıb toplanır.";
+        ws.Cell(r + 2, 1).Style.Font.Italic = true;
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);

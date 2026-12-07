@@ -6,19 +6,19 @@ import {
   getPayroll,
   type LocationDto,
   type PayrollReport,
+  type PayrollRow,
 } from '../../api/admin'
 import { IconDownload, IconX } from '../../components/icons'
+import { companyMonthStart } from '../../lib/att'
+import { fmtDate } from '../../lib/format'
 import { formatMoney } from '../../lib/money'
+import { absentCell, isPayrollWarning, monthBounds, payrollNoteText, unpaidCell } from '../../lib/payrollNotes'
 
-function localDateISO(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-const firstOfMonthISO = () => {
-  const d = new Date()
-  return localDateISO(new Date(d.getFullYear(), d.getMonth(), 1))
-}
-const todayISO = () => localDateISO(new Date())
+// The company's current calendar month, first to last day. A payroll is a month: since audit DAT-003 a period pays the
+// salary EARNED inside it, so the old default — the 1st to today — showed a part of the month's salary, and an
+// accountant who paid from it on the 28th would have paid 28 days' worth. The whole month pays the salary less what
+// has been deducted so far.
+const thisMonth = () => monthBounds(companyMonthStart())
 
 // «1 000,00 ₼»; a dash when the salary isn't set (so we never print a misleading 0 ₼).
 function azn(n: number | null | undefined): string {
@@ -26,9 +26,17 @@ function azn(n: number | null | undefined): string {
   return formatMoney(n)
 }
 
+/** A period across months is priced month by month, each on its own norm — the cell's tooltip lists them. */
+function monthsTitle(r: PayrollRow): string | undefined {
+  if (!r.months || r.months.length < 2) return undefined
+  return r.months
+    .map((m) => `${String(m.month).padStart(2, '0')}.${m.year}: norma ${m.normDays}, ödənilən ${m.paidDays} gün, ${azn(m.accrued)}`)
+    .join('\n')
+}
+
 export function PayrollPage() {
-  const [from, setFrom] = useState(firstOfMonthISO())
-  const [to, setTo] = useState(todayISO())
+  const [from, setFrom] = useState(() => thisMonth().from)
+  const [to, setTo] = useState(() => thisMonth().to)
   const [locationId, setLocationId] = useState('')
   const [locations, setLocations] = useState<LocationDto[]>([])
   const [report, setReport] = useState<PayrollReport | null>(null)
@@ -106,8 +114,13 @@ export function PayrollPage() {
           </button>
         </div>
         <p style={{ fontSize: 12, color: 'var(--c500)', marginTop: 10, marginBottom: 0 }}>
-          Ödəniləcək = aylıq maaş − gündəlik maaş × (icazəsiz qayıb + ödənişsiz məzuniyyət). Əlavə
-          saatlar Excel faylında ayrıca göstərilir, pula çevrilmir.
+          Ödəniləcək = hesablanan − çıxılan. Hesablanan: tam ay üçün aylıq maaşın özü; ayın ortasında işə
+          başlayan və ya işdən çıxan işçiyə əmək müddətinə düşən iş günlərinə mütənasib hissə (işçi kartındakı
+          «Əmək müddəti» tarixlərinə görə). Çıxılan = gündəlik məbləğ × (icazəsiz qayıb + ödənişsiz məzuniyyətin
+          iş günləri); gündəlik məbləğ = aylıq maaş ÷ norma — ayın iş günləri, işçinin öz qrafikinə görə, bayramlar
+          çıxılmaqla. Ödənişsiz məzuniyyətə düşən istirahət və bayram günləri tutulmur. Bir neçə ayı əhatə edən
+          aralıqda hər ay öz norması ilə ayrıca hesablanıb toplanır. Əlavə saatlar Excel faylında ayrıca
+          göstərilir, pula çevrilmir.
         </p>
       </div>
 
@@ -135,7 +148,10 @@ export function PayrollPage() {
                 <th>İşçi</th>
                 <th>Filial</th>
                 <th className="num">Aylıq maaş</th>
-                <th className="num">İş günü</th>
+                {/* The divisor: the person's working days in the whole month(s). «İş günü» is the part of them
+                    this period pays for — inside the dates asked about and inside the employment. */}
+                <th className="num" title="Ayın iş günləri (işçinin qrafikinə görə, bayramlar çıxılmaqla) — gündəlik məbləğ = maaş ÷ norma">Norma</th>
+                <th className="num" title="Ödənilən iş günləri — seçilmiş aralıqda və əmək müddəti daxilində">İş günü</th>
                 <th className="num">Gəlib</th>
                 <th className="num">Qayıb</th>
                 {/* One cell used to carry vacation + sick + unpaid + permission under a label naming
@@ -149,6 +165,7 @@ export function PayrollPage() {
                 <th className="num">İstirahət</th>
                 <th className="num">Ezamiyyət</th>
                 <th className="num">İcazə</th>
+                <th className="num">Hesablanan</th>
                 <th className="num">Çıxılan</th>
                 <th className="num">Ödəniləcək</th>
                 {hasSelf && <th className="num" title="İşçinin özü düzəltdiyi günlər">Öz düzəlişi</th>}
@@ -159,21 +176,55 @@ export function PayrollPage() {
                 <tr key={r.employeeId} style={{ opacity: r.monthlySalary == null ? 0.6 : 1 }}>
                   <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
                     <EmployeeLink id={r.employeeId} name={r.employeeName} />
+                    {(r.hireDate || r.terminationDate) && (
+                      <div className="muted" style={{ fontSize: 11.5, fontWeight: 400, marginTop: 2 }}>
+                        {r.hireDate && <>İşə qəbul: {fmtDate(r.hireDate)}</>}
+                        {r.hireDate && r.terminationDate && ' · '}
+                        {r.terminationDate && <>İşdən çıxma: {fmtDate(r.terminationDate)}</>}
+                      </div>
+                    )}
+                    {/* What to look at before paying this line — the same words the Excel sheet's «Qeyd» has. */}
+                    {r.notes?.map((code) => (
+                      <div
+                        key={code}
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 400,
+                          marginTop: 2,
+                          color: isPayrollWarning(code) ? 'var(--clay)' : 'var(--c500)',
+                        }}
+                      >
+                        {payrollNoteText(code)}
+                      </div>
+                    ))}
                   </td>
                   <td data-label="Filial">{r.locationName}</td>
                   <td data-label="Aylıq maaş" className="num mono">{azn(r.monthlySalary)}</td>
+                  <td data-label="Norma" className="num mono">{r.normDays ?? '—'}</td>
                   <td data-label="İş günü" className="num mono">{r.scheduledDays}</td>
                   <td data-label="Gəlib" className="num mono">{r.workDays}</td>
                   <td data-label="Qayıb" className="num mono" style={{ color: r.absentDays > 0 ? 'var(--clay)' : undefined }}>
-                    {r.absentDays}
+                    {absentCell(r)}
                   </td>
                   <td data-label="Məzuniyyət" className="num mono">{r.vacationDays ?? r.leaveDays}</td>
                   <td data-label="Xəstəlik" className="num mono">{r.sickDays ?? 0}</td>
-                  <td data-label="Ödənişsiz" className="num mono">{r.unpaidDays ?? 0}</td>
+                  {/* Calendar days, as the tabel prints «ÖM»; the working days among them — the ones charged — in
+                      brackets when they differ (DAT-002: a Sunday inside the leave costs nothing). */}
+                  <td data-label="Ödənişsiz" className="num mono" title="Ödənişsiz məzuniyyət günləri; mötərizədə — maaşdan tutulan iş günləri">
+                    {unpaidCell(r)}
+                  </td>
                   <td data-label="İstirahət" className="num mono">{r.restDays ?? 0}</td>
                   <td data-label="Ezamiyyət" className="num mono">{r.tripDays}</td>
                   <td data-label="İcazə" className="num mono">{r.permissionDays}</td>
-                  <td data-label="Çıxılan" className="num mono" style={{ color: r.deduction > 0 ? 'var(--clay)' : undefined }}>
+                  <td data-label="Hesablanan" className="num mono" title={monthsTitle(r)}>
+                    {r.monthlySalary == null ? '—' : azn(r.accrued ?? r.monthlySalary)}
+                  </td>
+                  <td
+                    data-label="Çıxılan"
+                    className="num mono"
+                    style={{ color: r.deduction > 0 ? 'var(--clay)' : undefined }}
+                    title={r.monthlySalary == null ? undefined : r.perDay > 0 ? `Gündəlik: ${azn(r.perDay)}` : 'Aylar üzrə gündəlik məbləğ fərqlidir'}
+                  >
                     {r.monthlySalary == null ? '—' : azn(r.deduction)}
                   </td>
                   <td data-label="Ödəniləcək" className="num mono" style={{ fontWeight: 700, color: 'var(--c900)' }}>
@@ -188,7 +239,7 @@ export function PayrollPage() {
               ))}
               {report.rows.length === 0 && (
                 <tr>
-                  <td colSpan={14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
+                  <td colSpan={hasSelf ? 17 : 16} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                     Bu aralıqda məlumat yoxdur
                   </td>
                 </tr>
@@ -203,6 +254,7 @@ export function PayrollPage() {
                       which put «Çıxılan» under «Xəstəlik» and «Ödəniləcək» under «Ödənişsiz» — the
                       bottom line of the payroll read as a count of sick days. Empty cells are spelt
                       out one per column so the next added column cannot silently shift it again. */}
+                  <td className="num" />{/* Norma */}
                   <td className="num" />{/* İş günü */}
                   <td className="num" />{/* Gəlib */}
                   <td className="num" />{/* Qayıb */}
@@ -212,8 +264,10 @@ export function PayrollPage() {
                   <td className="num" />{/* İstirahət */}
                   <td className="num" />{/* Ezamiyyət */}
                   <td className="num" />{/* İcazə */}
+                  <td className="num mono">{azn(report.totalAccrued ?? report.totalMonthlySalary)}</td>
                   <td className="num mono">{azn(report.totalDeduction)}</td>
                   <td className="num mono" style={{ fontWeight: 800 }}>{azn(report.totalPayable)}</td>
+                  {hasSelf && <td className="num" />}
                 </tr>
               </tfoot>
             )}
