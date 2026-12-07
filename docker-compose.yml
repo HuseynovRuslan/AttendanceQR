@@ -56,6 +56,8 @@ services:
       Storage__Minio__UseSsl: ${Storage__Minio__UseSsl:-true}
       # SigV4 signing region: empty for MinIO, "auto" for Cloudflare R2, bucket region for AWS S3.
       Storage__Minio__Region: ${Storage__Minio__Region:-}
+      # How long check-in and site-visit selfies are kept (days) before the nightly job deletes them.
+      Storage__Minio__RetentionDays: ${Storage__Minio__RetentionDays:-90}
       # Outgoing e-mail (SMTP) — OPTIONAL. Empty host/sender = off; the operator console then shows the
       # new company's login invitation for you to hand over instead of mailing it.
       Email__Host: ${Email__Host:-}

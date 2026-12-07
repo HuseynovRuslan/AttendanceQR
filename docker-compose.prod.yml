@@ -76,6 +76,8 @@ services:
       Storage__Minio__BucketName: ${Storage__Minio__BucketName:-attendance-photos}
       Storage__Minio__UseSsl: ${Storage__Minio__UseSsl:-true}
       Storage__Minio__Region: ${Storage__Minio__Region:-auto}
+      # How long check-in and site-visit selfies are kept (days) before the nightly job deletes them.
+      Storage__Minio__RetentionDays: ${Storage__Minio__RetentionDays:-90}
       Rekognition__AccessKey: ${Rekognition__AccessKey:-}
       Rekognition__SecretKey: ${Rekognition__SecretKey:-}
       Rekognition__Region: ${Rekognition__Region:-us-east-1}

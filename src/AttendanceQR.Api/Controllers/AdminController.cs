@@ -1526,6 +1526,11 @@ public class AdminController : ControllerBase
             visit.CheckOutPhotoKey = null;
             visit.WorkPhotoKey = null;
         }
+        // «Sahə ziyarəti» selfies: the rows cascade with the person, the objects in the bucket would not.
+        photoKeys.AddRange(await _db.SiteVisits
+            .Where(v => v.EmployeeId == id && v.PhotoKey != null)
+            .Select(v => v.PhotoKey!)
+            .ToListAsync());
 
         // Their own rows go with them; rows they merely reviewed or resolved belong to someone else — kept,
         // with the name cleared (as the database does for AuditLogs). Removals first, so a request they

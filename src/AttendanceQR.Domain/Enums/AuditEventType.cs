@@ -151,5 +151,14 @@ public enum AuditEventType
     // An hourly leave was decided: approved (paid or unpaid), rejected, revoked, entered directly by a manager, or
     // withdrawn by the employee. Written against the person whose leave it is, in the same save as the decision; the
     // reason names which, the day and hours, the decider and their note.
-    HourlyLeaveDecided = 48
+    HourlyLeaveDecided = 48,
+
+    // A manager accepted or rejected a site visit («sahə ziyarəti») the face check could not confirm by itself. Written
+    // against the visitor; the reason names the visit's day and time, the face status, the decision and the note.
+    SiteVisitReviewed = 49,
+
+    // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
+    // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
+    // the attempt. No photo is kept.
+    SiteVisitRefused = 50
 }

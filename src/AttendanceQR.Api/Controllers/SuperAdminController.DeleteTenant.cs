@@ -183,7 +183,7 @@ public partial class SuperAdminController
         return (null, usage);
     }
 
-    /// <summary>Every photo this company put in the bucket: enrolment selfies, check-ins, field visits.</summary>
+    /// <summary>Every photo this company put in the bucket: enrolment selfies, check-ins, field visits, site visits.</summary>
     private async Task<List<string>> PhotoKeysAsync(Guid tenantId, CancellationToken ct)
     {
         var keys = new List<string>();
@@ -205,6 +205,10 @@ public partial class SuperAdminController
             .SelectMany(v => new[] { v.CheckInPhotoKey, v.CheckOutPhotoKey, v.WorkPhotoKey })
             .Where(k => !string.IsNullOrWhiteSpace(k))
             .Select(k => k!));
+        keys.AddRange(await _db.SiteVisits.IgnoreQueryFilters()
+            .Where(v => v.TenantId == tenantId && v.PhotoKey != null)
+            .Select(v => v.PhotoKey!)
+            .ToListAsync(ct));
         return keys.Distinct().ToList();
     }
 }
