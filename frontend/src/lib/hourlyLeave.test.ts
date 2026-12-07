@@ -26,6 +26,8 @@ describe('hourly leave helpers', () => {
   it('turns a server refusal into a sentence and keeps a fallback for the unknown', () => {
     expect(errorText('Overlaps')).toBe('Bu saatlarda artıq başqa icazə var.')
     expect(errorText('CoversWholeShift')).toContain('məzuniyyət')
+    // A support session is refused by the server; the screen says why instead of «Alınmadı».
+    expect(errorText('NotDuringImpersonation')).toContain('Dəstək sessiyasında')
     expect(errorText('Nonsense')).toBe('Alınmadı. Yenidən cəhd edin.')
     expect(errorText(undefined, 'X')).toBe('X')
     expect(dateLabel('2026-12-14')).toBe('14.12.2026')

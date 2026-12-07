@@ -23,7 +23,7 @@ vi.mock('./siteVisitQueue', () => ({
   dropVisit: async (id: string) => { store.items.delete(id) },
 }))
 
-const { classifyAnswer, isRetake, queued, refusalText, retryDelayMs, syncSiteVisits } = await import('./siteVisits')
+const { ABANDONED_AFTER_MS, classifyAnswer, isRetake, queued, refusalText, retryDelayMs, syncSiteVisits } = await import('./siteVisits')
 
 function body(id: string): SiteVisitBody {
   return {
@@ -154,5 +154,33 @@ describe('sending what waits', () => {
     put(queued('me', body('v1')))
     await syncSiteVisits()
     expect(net.record).not.toHaveBeenCalled()
+  })
+
+  it('a visit nobody on this phone can send goes after thirty days — never one whose account is still here', async () => {
+    // A shared crew phone: «gone» signed out and was removed from it. Their selfie is not kept for good; a colleague
+    // still saved here, and the person signed in, keep theirs however old — they see it, and it is sent.
+    const now = Date.now()
+    const old = now - ABANDONED_AFTER_MS - 60_000
+    const later = now + 60 * 60_000
+    put({ ...queued('gone', body('gone-old')), queuedAtMs: old, nextAttemptAtMs: later })
+    put({ ...queued('gone', body('gone-recent')), queuedAtMs: now - 60_000, nextAttemptAtMs: later })
+    put({ ...queued('colleague', body('saved-old')), queuedAtMs: old, nextAttemptAtMs: later })
+    put({ ...queued('me', body('mine-old')), queuedAtMs: old, refused: { code: 'MockLocation', atMs: old } })
+    net.profiles = [{ employeeId: 'colleague', token: 'tok-colleague' }]
+
+    await syncSiteVisits()
+
+    expect(item('gone-old')).toBeUndefined()
+    expect(item('gone-recent')).toBeDefined()
+    expect(item('saved-old')).toBeDefined()
+    expect(item('mine-old')?.refused?.code).toBe('MockLocation')
+    expect(net.record).not.toHaveBeenCalled()
+  })
+
+  it('with nobody signed in nothing is dropped — the next person to sign in may be the one it belongs to', async () => {
+    net.token = null
+    put({ ...queued('gone', body('v1')), queuedAtMs: Date.now() - ABANDONED_AFTER_MS - 60_000 })
+    await syncSiteVisits()
+    expect(item('v1')).toBeDefined()
   })
 })

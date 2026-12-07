@@ -90,6 +90,20 @@ export function newVisitId(): string {
     })
 }
 
+/**
+ * How long a visit stays on the phone once nobody here can send it — its account signed out and no longer saved on the
+ * phone. The scan queue's thirty days (offlineQueue's MAX_QUEUED_AGE_MS). Past it the visit is dropped: a shared crew
+ * phone must not keep another person's selfie and position for good, and nobody on it can see or send that visit. While
+ * the account is still on the phone a visit is never dropped by age — it is that person's, shown to them, and sent.
+ */
+export const ABANDONED_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+
+/** A visit whose account is not among those on this phone (<paramref name="here"/>: the signed-in one and the saved
+ * ones) and that was made more than ABANDONED_AFTER_MS ago. */
+export function isAbandoned(visit: Pick<QueuedVisit, 'employeeId' | 'queuedAtMs'>, here: ReadonlySet<string>, nowMs: number): boolean {
+  return !here.has(visit.employeeId) && nowMs - visit.queuedAtMs > ABANDONED_AFTER_MS
+}
+
 /** A visit made now that could not be sent now: on the phone, due at once. */
 export function queued(employeeId: string, body: QueuedVisit['body'], nowMs = Date.now()): QueuedVisit {
   return { employeeId, body: { ...body, offline: true }, queuedAtMs: nowMs, attempts: 0, nextAttemptAtMs: nowMs }
@@ -114,7 +128,12 @@ async function drain(): Promise<void> {
   // Each visit goes as the account that made it: the one signed in, or another one saved on this phone. A visit of an
   // account that is not here waits — it is never sent in somebody else's name.
   const tokens = new Map(listProfiles().map((p) => [p.employeeId, p.token]))
+  const here = new Set<string>(me ? [me, ...tokens.keys()] : tokens.keys())
   for (const visit of queue) {
+    if (isAbandoned(visit, here, Date.now())) {
+      await dropVisit(visit.body.clientVisitId).catch(() => {})
+      continue
+    }
     if (visit.refused || visit.nextAttemptAtMs > Date.now()) continue
     const token = visit.employeeId === me ? undefined : tokens.get(visit.employeeId)
     if (visit.employeeId !== me && !token) continue

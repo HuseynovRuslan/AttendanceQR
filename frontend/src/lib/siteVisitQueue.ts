@@ -2,9 +2,11 @@
 // and never answered. Its own IndexedDB database, apart from the scan queue (qrlog-offline): neither can break the
 // other, and a visit is never mistaken for a check-in.
 //
-// A visit leaves this queue only when the server has it, or when the person dismisses one the server refused. It is
-// never dropped by age: the server still takes an old one (with its own clock, flagged), and the selfie and the
-// position are the person's proof of a visit they made.
+// A visit leaves this queue when the server has it, or when the person dismisses one the server refused. It is not
+// dropped by age while its account is on the phone: the server still takes an old one (with its own clock, flagged),
+// and the selfie and the position are the person's proof of a visit they made. Only a visit nobody here can send — its
+// account signed out and no longer saved on the phone — goes after thirty days (siteVisits.isAbandoned), so a shared
+// phone does not keep another person's selfie for good.
 
 import type { SiteVisitBody } from '../api/siteVisits'
 

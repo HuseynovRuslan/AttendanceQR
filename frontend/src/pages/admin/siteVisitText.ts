@@ -43,6 +43,8 @@ export function reviewErrorText(code: string | undefined): string {
     case 'NoteRequired': return 'Rədd etmə səbəbini yazın — işçi onu görəcək.'
     case 'NoteTooLong': return 'Qeyd çox uzundur — 500 simvoldan az yazın.'
     case 'VisitNotFound': return 'Ziyarət tapılmadı və ya sizin filiallarınıza aid deyil.'
+    case 'OutOfScope': return 'Bu işçinin ziyarəti barədə qərar vermək səlahiyyətiniz yoxdur.'
+    case 'NotDuringImpersonation': return 'Dəstək sessiyasında ziyarət barədə qərar vermək olmaz.'
     default: return 'Alınmadı. Yenidən cəhd edin.'
   }
 }

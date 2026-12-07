@@ -60,6 +60,7 @@ const ERRORS: Record<string, string> = {
   FeatureDisabled: 'Saatlıq icazə şirkətiniz üçün aktiv deyil.',
   EmployeeNotFound: 'İşçi tapılmadı.',
   LeaveNotFound: 'Müraciət tapılmadı.',
+  NotDuringImpersonation: 'Dəstək sessiyasında icazə yazmaq və icazəyə qərar vermək olmaz.',
 }
 
 /** A server refusal as a sentence. */
