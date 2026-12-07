@@ -1,4 +1,6 @@
 import { fmtTime, toCompanyInputValue } from '../../lib/format'
+import type { DayBlockSpan } from '../../api/admin'
+import { fmtDayClock, offlineBlocks } from '../../lib/offlineFlags'
 import { bucketOf } from './todayCounts'
 import { formatWorked } from './todayShift'
 
@@ -33,9 +35,17 @@ export interface ExportableRow {
   lateArrivalReason?: string | null
   earlyDepartureReason?: string | null
   wasOffline?: boolean
+  /** SEC-003: when the server received each offline side (null = scanned online), why it is doubted, and whether
+   *  nobody has checked it yet. See DayAttendanceRow. */
+  checkInReceivedAtUtc?: string | null
+  checkOutReceivedAtUtc?: string | null
+  checkInOfflineFlags?: readonly string[] | null
+  checkOutOfflineFlags?: readonly string[] | null
+  offlineNeedsReview?: boolean
   hasPhoto?: boolean
-  /** Each session, only on a day worked in more than one (the server sends nothing for an ordinary day). */
-  blockSpans?: { inAtUtc: string | null; outAtUtc: string | null }[] | null
+  /** Each session, only on a day worked in more than one (the server sends nothing for an ordinary day). Since
+   *  SEC-003 each one also says whether it came from the offline queue — see DayBlockSpan. */
+  blockSpans?: DayBlockSpan[] | null
   /** The server's own count for the day — closed sessions only. See DayAttendanceRow.workedMinutes. */
   workedMinutes?: number | null
 }
@@ -116,8 +126,14 @@ export function sessionsText(r: ExportableRow, date: string): string {
   const sessions = sessionsOf(r)
   if (!sessions) return ''
   return sessions
-    .map((s) => `${cellTime(s.inAtUtc, date) || '—'}–${s.outAtUtc ? cellTime(s.outAtUtc, date) : 'açıq'}`)
+    .map((s) => `${cellTime(s.inAtUtc, date) || '—'}–${s.outAtUtc ? cellTime(s.outAtUtc, date) : 'açıq'}${sessionMark(s)}`)
     .join(', ')
+}
+
+/** « (oflayn)» / « (oflayn, ŞÜBHƏLİ)» after a session that came from the offline queue — SEC-003. */
+function sessionMark(s: DayBlockSpan): string {
+  if (!s.wasOffline) return ''
+  return s.offlineNeedsReview ? ' (oflayn, ŞÜBHƏLİ)' : ' (oflayn)'
 }
 
 /**
@@ -133,6 +149,66 @@ export function workedText(r: ExportableRow): string {
   if (minutes > 0) return open ? `${formatWorked(minutes)} + açıq` : formatWorked(minutes)
   if (open) return 'açıq'
   return entryOf(r) ? formatWorked(0) : ''
+}
+
+/**
+ * The offline note after a time cell: « (oflayn · server 07.12 10:02)», with « · ŞÜBHƏLİ» while the server doubts that
+ * side's phone time and nobody has checked it. Only on the side that came from the queue, and only when the cell shows
+ * that side's own time (not a field visit's). On a day of several sessions the cell's time is matched to its own
+ * session, whose record says whether it was offline — the row's own fields are the first session's only. A record from
+ * before the per-side times — or from an older server — keeps the old « (oflayn)» on the arrival, as it always had.
+ */
+export function offlineNote(r: ExportableRow, side: 'in' | 'out', shown: string | null | undefined): string {
+  const blocks = offlineBlocks(r)
+  if (blocks) {
+    const own = shown ? blocks.find((b) => (side === 'in' ? b.inAtUtc : b.outAtUtc) === shown) : undefined
+    return own ? blockNote(own, side) : ''
+  }
+  if (!r.wasOffline) return ''
+  const at = side === 'in' ? r.checkInAtUtc : r.checkOutAtUtc
+  const received = side === 'in' ? r.checkInReceivedAtUtc : r.checkOutReceivedAtUtc
+  const flags = side === 'in' ? r.checkInOfflineFlags : r.checkOutOfflineFlags
+  const perSide = r.checkInReceivedAtUtc != null || r.checkOutReceivedAtUtc != null
+  if (!perSide) return side === 'in' ? ' (oflayn)' : ''
+  if (!received || !shown || shown !== at) return ''
+  const doubt = r.offlineNeedsReview && (flags?.length ?? 0) > 0 ? ' · ŞÜBHƏLİ' : ''
+  return ` (oflayn · server ${fmtDayClock(received)}${doubt})`
+}
+
+/** The same note for one session of a split day, from that session's own record. */
+function blockNote(b: DayBlockSpan, side: 'in' | 'out'): string {
+  if (!b.wasOffline) return ''
+  const received = side === 'in' ? b.inReceivedAtUtc : b.outReceivedAtUtc
+  const flags = side === 'in' ? b.inOfflineFlags : b.outOfflineFlags
+  if (b.inReceivedAtUtc == null && b.outReceivedAtUtc == null) return side === 'in' ? ' (oflayn)' : ''
+  if (!received) return ''
+  const doubt = b.offlineNeedsReview && (flags?.length ?? 0) > 0 ? ' · ŞÜBHƏLİ' : ''
+  return ` (oflayn · server ${fmtDayClock(received)}${doubt})`
+}
+
+/**
+ * The doubtful, unchecked offline times of the OTHER sessions of a split day, after a time cell: « · 2. sessiya
+ * 22:10 (oflayn · server 09.12 08:01 · ŞÜBHƏLİ)».
+ *
+ * A fixed shift's file prints the first session's times (owner's decision, 17.11), and the «Sessiyalar» column is
+ * printed only for a company with «Elastik qrafik» — so a backdated evening session behind an honest morning one
+ * appeared nowhere in the morning file. Only the doubtful ones nobody has checked: an ordinary offline session is
+ * marked in «Sessiyalar» where that column exists, and a long list of honest ones in every cell would bury the few
+ * that need a look. Empty on an ordinary day.
+ */
+export function otherSessionsDoubt(
+  r: ExportableRow, side: 'in' | 'out', shown: string | null | undefined, date: string,
+): string {
+  const blocks = offlineBlocks(r)
+  if (!blocks) return ''
+  return blocks
+    .map((b, i) => {
+      const at = side === 'in' ? b.inAtUtc : b.outAtUtc
+      const flags = side === 'in' ? b.inOfflineFlags : b.outOfflineFlags
+      if (!at || at === shown || !b.wasOffline || !b.offlineNeedsReview || !(flags?.length)) return ''
+      return ` · ${i + 1}. sessiya ${cellTime(at, date)}${blockNote(b, side)}`
+    })
+    .join('')
 }
 
 export interface ExportRowOut {
@@ -167,12 +243,16 @@ export function exportRow(
     location: areaOf(r, view),
     status: statusLabel,
     // «oflayn» rides along because the board flags it: that time is the phone's clock, not the
-    // server's, and a reader of the file has no other way to know.
+    // server's, and a reader of the file has no other way to know. Since SEC-003 each offline side also
+    // says when the server received it, and a doubtful one nobody has checked says «ŞÜBHƏLİ».
     checkIn: cellTime(entryOf(r), date)
-      + (r.wasOffline ? ' (oflayn)' : '')
-      + (r.lateArrivalReason ? ` (gec: ${r.lateArrivalReason})` : ''),
+      + offlineNote(r, 'in', entryOf(r))
+      + (r.lateArrivalReason ? ` (gec: ${r.lateArrivalReason})` : '')
+      + otherSessionsDoubt(r, 'in', entryOf(r), date),
     checkOut: cellTime(exitOf(r), date)
-      + (r.earlyDepartureReason ? ` (tez: ${r.earlyDepartureReason})` : ''),
+      + offlineNote(r, 'out', exitOf(r))
+      + (r.earlyDepartureReason ? ` (tez: ${r.earlyDepartureReason})` : '')
+      + otherSessionsDoubt(r, 'out', exitOf(r), date),
     // A field day carries no selfie by design (the field routes send no photo at all), so «yox»
     // there would read as a missing one rather than one that was never asked for.
     photo: r.hasPhoto ? 'var' : r.checkInAtUtc ? 'yox' : '—',

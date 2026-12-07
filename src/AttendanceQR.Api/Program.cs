@@ -446,7 +446,10 @@ builder.Services.AddCors(options =>
         policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()
             // A cross-origin page reads only the response headers it is told it may. The phone reads this one to tell
             // the server's time from the line's (see ServerTiming).
-            .WithExposedHeaders(ServerTiming.Header)
+            .WithExposedHeaders(ServerTiming.Header,
+                // SEC-003: the server's own clock, which the phone keeps (lib/serverClock.ts) and sends with a queued scan —
+                // a scan timed before a server time the phone had already seen was taken on a clock moved back.
+                "Date")
             // Before every signed-in call the browser asks whether it may (OPTIONS) — one more round trip. Told
             // nothing, it forgets the answer after five seconds and asks again, which a weak line feels on every
             // call. Chrome keeps it for two hours at most, Safari for ten minutes.

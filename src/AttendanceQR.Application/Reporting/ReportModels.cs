@@ -66,7 +66,12 @@ public sealed record EmployeeReportRow(
     // yet — today, or yesterday for the minutes a late-night grace runs past midnight. NOT in
     // AbsentDays, so nothing is deducted for them; added back into the payroll's count of working
     // days (PayrollMath), so the daily rate does not move while a shift has not started.
-    int PendingDays = 0);
+    int PendingDays = 0,
+    // SEC-003. Days in the period with a record scanned OFFLINE (its time is the phone's clock), and of those, the
+    // days whose phone time is in doubt and nobody has checked yet. Neither changes any figure above — the days count
+    // as the records say until somebody voids one — they tell the reader which figures rest on a phone's clock.
+    int OfflineDays = 0,
+    int OfflineSuspectDays = 0);
 
 /// <summary>Column totals across all rows.</summary>
 public sealed record ReportTotals(
@@ -165,7 +170,19 @@ public sealed record PayrollRow(
     // explicitly rather than computed, or the sheet would print that residue under «Ezamiyyət».
     int TripDays = 0,
     /// <summary>Days in the period the person corrected themselves — the accountant sees them before paying.</summary>
-    int SelfCorrectedDays = 0);
+    int SelfCorrectedDays = 0,
+    // SEC-003 — a WARNING beside the pay, never a change to it. The pay counts every recorded day as worked, an offline
+    // one included: an honest crew without signal must be paid for its day, and only a person can tell honest from
+    // backdated. So the accountant is told how much of the line rests on offline times nobody has checked yet.
+    /// <summary>Days with a doubtful offline time nobody has checked («Yoxlanıldı») or voided — either side.</summary>
+    int OfflineSuspectDays = 0,
+    /// <summary>Of those, the days whose very PRESENCE rests on a doubtful offline arrival alone (no other arrival that
+    /// day that is ordinary or already checked). Only these can move money: a doubtful departure moves hours, and hours
+    /// are never paid. Never more than WorkDays.</summary>
+    int OfflineDoubtfulPresenceDays = 0,
+    /// <summary>OfflineDoubtfulPresenceDays × PerDay — the most the deduction would grow if every one of those days were
+    /// voided as false (each would then read Qayıb). An upper bound for the accountant, NOT part of Payable.</summary>
+    decimal OfflineAtStake = 0m);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
@@ -175,7 +192,11 @@ public sealed record PayrollReport(
     IReadOnlyList<PayrollRow> Rows,
     decimal TotalMonthlySalary,
     decimal TotalDeduction,
-    decimal TotalPayable);
+    decimal TotalPayable,
+    // SEC-003: the period's warning in one line — see PayrollRow.OfflineSuspectDays. Informational; Totals above are
+    // computed exactly as before.
+    int TotalOfflineSuspectDays = 0,
+    decimal TotalOfflineAtStake = 0m);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(
@@ -316,11 +337,59 @@ public sealed record DayAttendanceRow(
     /// so; null from a browser, an older app, or a phone that could not say (audit P1-6; owner's answer 04.12.2026).
     /// </summary>
     bool? CheckInMockLocation = null,
-    bool? CheckOutMockLocation = null);
+    bool? CheckOutMockLocation = null,
+    /// <summary>
+    /// SEC-003: when the server RECEIVED each side, for a side scanned offline — the times above are then the phone's
+    /// clock. Null for a side scanned online (its time is the server's). The board shows the two side by side.
+    /// </summary>
+    DateTime? CheckInReceivedAtUtc = null,
+    DateTime? CheckOutReceivedAtUtc = null,
+    /// <summary>SEC-003: why each side's phone time is in doubt — OfflineScanFlags names («LateSync», …); empty when
+    /// it is not. Null on a day with no record.</summary>
+    IReadOnlyList<string>? CheckInOfflineFlags = null,
+    IReadOnlyList<string>? CheckOutOfflineFlags = null,
+    /// <summary>SEC-003: a doubtful offline time on this day that nobody has checked yet («Yoxlanıldı») or voided.</summary>
+    bool OfflineNeedsReview = false);
+
+/// <summary>
+/// SEC-003: one attendance record with an offline (phone) time in doubt that nobody has checked yet — a row of the list
+/// at the top of «Problemlər». Each side carries the phone's time, the server's receipt and the reasons; a side scanned
+/// online has a null receipt and no reasons. Never a refused scan: the record stands and counts until it is voided.
+/// </summary>
+public sealed record OfflineSuspectRow(
+    Guid RecordId,
+    Guid EmployeeId,
+    string EmployeeName,
+    string LocationName,
+    DateOnly Date,
+    DateTime? CheckInAtUtc,
+    DateTime? CheckInReceivedAtUtc,
+    IReadOnlyList<string> CheckInFlags,
+    DateTime? CheckOutAtUtc,
+    DateTime? CheckOutReceivedAtUtc,
+    IReadOnlyList<string> CheckOutFlags,
+    /// <summary>Somebody already changed the times by hand (Əl ilə) — their name; null for the scan's own times.</summary>
+    string? ManualBy,
+    /// <summary>The caller's OWN record: they may see it, never mark it checked — a day's pay is not settled by the
+    /// person it pays (the owner's rule, 2026-10-15).</summary>
+    bool IsOwn);
 
 /// <summary>One stretch of presence within a day — a check-in and, once it has happened, its
-/// check-out. Only ever sent for a day worked in more than one stretch.</summary>
-public sealed record DayBlock(DateTime? InAtUtc, DateTime? OutAtUtc);
+/// check-out. Only ever sent for a day worked in more than one stretch.
+///
+/// SEC-003: each stretch is its own record, and any of them can have come from the offline queue. The row's own
+/// offline fields describe the FIRST stretch only (its times are the row's), so each stretch carries its own — or a
+/// doubtful evening block behind an ordinary morning one would show nowhere on the board or in the day's file.</summary>
+public sealed record DayBlock(
+    DateTime? InAtUtc,
+    DateTime? OutAtUtc,
+    Guid? RecordId = null,
+    bool WasOffline = false,
+    DateTime? InReceivedAtUtc = null,
+    DateTime? OutReceivedAtUtc = null,
+    IReadOnlyList<string>? InOfflineFlags = null,
+    IReadOnlyList<string>? OutOfflineFlags = null,
+    bool OfflineNeedsReview = false);
 
 /// <summary>One rejected scan — a row of the "Problems" screen (who couldn't scan, when, and why).</summary>
 public sealed record ProblemRow(
@@ -456,7 +525,13 @@ public sealed record TabelRow(
     /// </summary>
     IReadOnlyList<TabelNormWeek>? NormWeeks = null,
     /// <summary>The weekly norm in hours (the latest in the month), for the «Norma» column; null without one.</summary>
-    double? WeeklyNormHours = null);
+    double? WeeklyNormHours = null,
+    /// <summary>
+    /// SEC-003: days of the month (1-based) with an offline (phone) time in doubt that nobody has checked yet — «!» on
+    /// those cells, on screen and on paper. The code stands: the day is counted as the record says until somebody voids
+    /// it. Null when there are none.
+    /// </summary>
+    IReadOnlyList<int>? OfflineSuspectDays = null);
 
 /// <summary>
 /// One Monday-to-Sunday week of an «Elastik qrafik» weekly norm: the norm as set (never divided into days), the hours

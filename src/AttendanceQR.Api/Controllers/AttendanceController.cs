@@ -791,6 +791,16 @@ public class AttendanceController : ControllerBase
     /// <summary>The scan's idempotency key and a digest of what it asked for (Faza 1, audit P2-d; see ProcessedScan).</summary>
     private (Guid? Id, string Hash) _ledger;
 
+    /// <summary>
+    /// SEC-003: this request's offline scan — when the server received it, and what is doubtful about the time the phone
+    /// gave it (OfflineScanRules). Null for an online scan. A field for the reason <see cref="_place"/> is one: it
+    /// describes this one request, and CheckInAsync / CheckOutAsync — reached from a dozen branches — write it onto
+    /// whichever side of whichever record the scan turns out to be.
+    /// </summary>
+    private OfflineAssessment? _offline;
+
+    private sealed record OfflineAssessment(DateTime ReceivedAtUtc, OfflineScanFlags Flags);
+
     // The photo is 2 MB at most once decoded (DecodeImage's check) — under 2.8 MB as base64 in JSON. Anything bigger is
     // refused before it is read into memory, not after (audit 03.12.2026, P2-6). A real selfie is 40–100 KB.
     [HttpPost("scan")]
@@ -991,6 +1001,10 @@ public class AttendanceController : ControllerBase
             }
             nowUtc = clientUtc;
         }
+        // SEC-003. Inside the window an offline scan is still written at the phone's time — somebody who really had no
+        // internet must not lose the day — but that time is the person's to change, so it is weighed here and the record
+        // is MARKED when it is in doubt (never refused). Assessed once, for whichever record the scan goes on to write.
+        _offline = request.Offline ? await AssessOfflineAsync(employee.Id, request, nowUtc, serverNow) : null;
         // Which day this scan belongs to, by the clock on the wall in Baku.
         //
         // It used to be the UTC day, and Baku is four hours ahead of it: between midnight and 04:00
@@ -1492,6 +1506,9 @@ public class AttendanceController : ControllerBase
             Status = DetermineStatus(today, shift.HoursOn(today).Start, shift.LateThresholdMinutes, nowUtc, _timeZone),
             WasOffline = wasOffline,
             SubmittedAtUtc = wasOffline ? submittedAtUtc : null,
+            // SEC-003: the phone's time is CheckInAtUtc above; when the server received it, and what is in doubt about it.
+            CheckInReceivedAtUtc = wasOffline ? _offline?.ReceivedAtUtc ?? submittedAtUtc : null,
+            CheckInOfflineFlags = wasOffline ? _offline?.Flags ?? OfflineScanFlags.None : OfflineScanFlags.None,
             // The position their scan passed the geofence with — for the dashboard map.
             CheckInLatitude = latitude,
             CheckInLongitude = longitude,
@@ -1509,6 +1526,8 @@ public class AttendanceController : ControllerBase
         // answered «Serverdə xəta», or stood without the row that tells its replay it is a replay.
         var ledger = StageLedger(clientScanId, employee.Id, "CheckIn", record, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.CheckInSuccess, qrless ? "Qrless" : null, ip);
+        // In the same commit: a doubtful offline arrival is on «Problemlər» exactly when it is on the books.
+        var doubt = StageOfflineDoubt(record, checkOut: false, nowUtc, ip);
 
         bool saved;
         try
@@ -1544,6 +1563,7 @@ public class AttendanceController : ControllerBase
                 _db.Entry(notice).State = EntityState.Detached;
             Detach(ledger);
             Detach(line);
+            Detach(doubt);
             // What the database refused may be the scan id rather than the day: another request recorded this very scan.
             // The ledger answers that one, with what it did.
             if (await LedgerAnswerAsync(employee.Id, ip) is { } recorded)
@@ -1904,6 +1924,11 @@ public class AttendanceController : ControllerBase
             record.WasOffline = true;
             record.SubmittedAtUtc = submittedAtUtc;
         }
+        // SEC-003: this side's own received time and doubts — the check-in's stay as they were. Written on EVERY check-out,
+        // online ones too: a record whose earlier check-out was cleared must not lend that scan's receipt and doubts to
+        // this one.
+        record.CheckOutReceivedAtUtc = wasOffline ? _offline?.ReceivedAtUtc ?? submittedAtUtc : null;
+        record.CheckOutOfflineFlags = wasOffline ? _offline?.Flags ?? OfflineScanFlags.None : OfflineScanFlags.None;
         // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it. Its read on a savepoint,
         // as the check-in's (LookupGuard).
         var notice = _outbox is null ? null
@@ -1911,6 +1936,7 @@ public class AttendanceController : ControllerBase
         // With the check-out, in its commit: the idempotency row and the audit line (Faza 1 — see CheckInAsync).
         var ledger = StageLedger(clientScanId, employee.Id, "CheckOut", record, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.CheckOutSuccess, null, ip);
+        var doubt = StageOfflineDoubt(record, checkOut: true, nowUtc, ip);
         try
         {
             await _db.SaveChangesAsync();
@@ -1929,6 +1955,7 @@ public class AttendanceController : ControllerBase
             Detach(notice);
             Detach(ledger);
             Detach(line);
+            Detach(doubt);
             if (await LedgerAnswerAsync(employee.Id, ip) is { } answered)
                 return answered;
             throw;
@@ -2080,9 +2107,77 @@ public class AttendanceController : ControllerBase
             RecordId = record.Id,
             RecordedAtUtc = atUtc,
             RequestHash = _ledger.Hash,
+            // When the SERVER took it — the clock this controller reads (TimeProvider.System in production, so the same as
+            // the constructor's default). SEC-003 reads it as «this person's phone was online then» (OnlineSinceScan).
+            ProcessedAtUtc = _clock.GetUtcNow().UtcDateTime,
         };
         _db.ProcessedScans.Add(row);
         return row;
+    }
+
+    /// <summary>
+    /// SEC-003: weighs an offline scan's phone time (OfflineScanRules). The one thing it asks the database — did another
+    /// scan of this person reach the server after this scan's time, long before this one? — is optional, so it runs on
+    /// the scan's savepoint (LookupGuard): a read that fails costs the mark, never the check-in.
+    /// </summary>
+    private async Task<OfflineAssessment> AssessOfflineAsync(
+        Guid employeeId, ScanRequest request, DateTime scanAtUtc, DateTime receivedAtUtc)
+    {
+        DateTime? otherScan = null;
+        var (from, to) = OfflineScanRules.OnlineEvidenceWindow(scanAtUtc, receivedAtUtc);
+        if (from < to)
+        {
+            var thisScan = request.ClientScanId;
+            var ct = HttpContext.RequestAborted;
+            // ONLINE evidence only: a scan timed when it reached the server (its recorded time within the clock tolerance of
+            // its receipt). Another scan from the same queue — sent by a drain that stopped halfway and went on later — was
+            // timed by the phone long before it arrived and proves nothing about the phone being online.
+            var tolerance = OfflineScanRules.ClockTolerance;
+            async Task Ask() => otherScan = await _db.ProcessedScans.AsNoTracking()
+                .Where(p => p.EmployeeId == employeeId && p.ProcessedAtUtc > from && p.ProcessedAtUtc < to
+                            && p.RecordedAtUtc != null && p.RecordedAtUtc >= p.ProcessedAtUtc - tolerance
+                            && (thisScan == null || p.ClientScanId != thisScan.Value))
+                .OrderBy(p => p.ProcessedAtUtc)
+                .Select(p => (DateTime?)p.ProcessedAtUtc)
+                .FirstOrDefaultAsync(ct);
+            Exception? failed = null;
+            if (LookupGuard() is { } guard)
+                failed = await guard(Ask);
+            else
+            {
+                try { await Ask(); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { failed = ex; }
+            }
+            if (failed is not null)
+                _logger.LogWarning(failed, "Offline scan: could not look for later scans of {EmployeeId}; not marked for it", employeeId);
+        }
+
+        // The app sends ISO strings with «Z»; one sent with an offset binds as Local and is converted, not relabelled.
+        static DateTime? Utc(DateTime? t) => t is DateTime v
+            ? v.Kind == DateTimeKind.Local ? v.ToUniversalTime() : DateTime.SpecifyKind(v, DateTimeKind.Utc)
+            : null;
+        var flags = OfflineScanRules.Assess(scanAtUtc, receivedAtUtc,
+            Utc(request.ClientSentAtUtc), Utc(request.LastServerTimeUtc), otherScan);
+        if (flags != OfflineScanFlags.None)
+            _logger.LogInformation("Offline scan of {EmployeeId} at {ScanAt:o} received {ReceivedAt:o}: {Flags}",
+                employeeId, scanAtUtc, receivedAtUtc, flags);
+        return new OfflineAssessment(receivedAtUtc, flags);
+    }
+
+    /// <summary>
+    /// SEC-003: when this request is a doubtful offline scan, re-opens the record's review (a doubtful side arrived that
+    /// nobody has looked at) and stages the «OfflineSuspicious» line for «Problemlər» into the record's own save. Null —
+    /// nothing staged — for an online scan and an ordinary offline one.
+    /// </summary>
+    private AuditLog? StageOfflineDoubt(AttendanceRecord record, bool checkOut, DateTime scanAtUtc, string? ip)
+    {
+        if (_offline is not { Flags: not OfflineScanFlags.None } doubt)
+            return null;
+        record.OfflineReviewedAtUtc = null;
+        record.OfflineReviewedByEmployeeId = null;
+        return StageAudit(record.EmployeeId, AuditEventType.OfflineScanSuspicious,
+            "OfflineSuspicious|" + OfflineScanRules.Describe(
+                checkOut, record.AttendanceDate, scanAtUtc, doubt.ReceivedAtUtc, doubt.Flags, _timeZone), ip);
     }
 
     /// <summary>Adds an audit line to the next save (not saved here).</summary>
