@@ -1,4 +1,4 @@
-import type { OfflineScanFlag } from '../api/admin'
+import type { DayBlockSpan, OfflineScanFlag } from '../api/admin'
 import { toCompanyInputValue } from './format'
 
 /**
@@ -49,18 +49,67 @@ export interface OfflineSides {
   checkOutOfflineFlags?: readonly string[] | null
 }
 
+/** A whole board row as far as offline goes: its first stretch (the row's own fields) and, on a split day, every stretch. */
+export interface OfflineDay extends OfflineSides {
+  wasOffline?: boolean
+  offlineNeedsReview?: boolean
+  blockSpans?: readonly DayBlockSpan[] | null
+}
+
+/**
+ * The stretches of a split day, when the server says per stretch whether it came from the offline queue — else null:
+ * an ordinary day (the row's own fields say it all), or an older server that sends the two times alone.
+ */
+export function offlineBlocks(r: { blockSpans?: readonly DayBlockSpan[] | null }): readonly DayBlockSpan[] | null {
+  const blocks = r.blockSpans
+  if (!blocks || blocks.length < 2) return null
+  return blocks.some((b) => typeof b.wasOffline === 'boolean') ? blocks : null
+}
+
+/**
+ * Whether ANY stretch of the day came from the offline queue, and whether any doubtful one is still unchecked. The row's
+ * own wasOffline/offlineNeedsReview are the FIRST stretch's, so on a split day an evening block synced two days late
+ * behind an ordinary morning one read as an ordinary day.
+ */
+export function dayOffline(r: OfflineDay): { offline: boolean; doubt: boolean } {
+  const blocks = offlineBlocks(r)
+  return {
+    offline: !!r.wasOffline || (blocks?.some((b) => !!b.wasOffline) ?? false),
+    doubt: !!r.offlineNeedsReview || (blocks?.some((b) => !!b.offlineNeedsReview) ?? false),
+  }
+}
+
 /**
  * The board's tooltip for an offline record: each side that came from the queue, phone time beside server time, and why
- * it is doubted. Falls back to the old sentence for a row from a backend that does not send the times.
+ * it is doubted — on a split day, every stretch's. Falls back to the old sentence for a row from a backend that does
+ * not send the times.
  */
-export function offlineTitle(r: OfflineSides): string {
+export function offlineTitle(r: OfflineDay): string {
   const lines: string[] = []
-  const side = (name: string, at: string | null, received: string | null | undefined, flags: readonly string[] | null | undefined) => {
+  const side = (
+    name: string, at: string | null, received: string | null | undefined, flags: readonly string[] | null | undefined,
+    checked = false,
+  ) => {
     if (!at || !received) return
     const why = offlineFlagLabels(flags)
-    lines.push(`${name}: ${phoneVsServer(at, received)}${why.length ? ` — ${why.join('; ')}` : ''}`)
+    const done = checked && why.length ? ' (yoxlanılıb)' : ''
+    lines.push(`${name}: ${phoneVsServer(at, received)}${why.length ? ` — ${why.join('; ')}` : ''}${done}`)
   }
-  side('Giriş', r.checkInAtUtc, r.checkInReceivedAtUtc, r.checkInOfflineFlags)
-  side('Çıxış', r.checkOutAtUtc, r.checkOutReceivedAtUtc, r.checkOutOfflineFlags)
+  const blocks = offlineBlocks(r)
+  if (blocks) {
+    blocks.forEach((b, i) => {
+      if (!b.wasOffline) return
+      const before = lines.length
+      // A doubtful stretch somebody already checked says so — the badge above is about the ones nobody has.
+      const checked = !b.offlineNeedsReview
+      side(`${i + 1}. blok, giriş`, b.inAtUtc, b.inReceivedAtUtc, b.inOfflineFlags, checked)
+      side(`${i + 1}. blok, çıxış`, b.outAtUtc, b.outReceivedAtUtc, b.outOfflineFlags, checked)
+      // A record from before the per-side times: it is known to be offline, not which side or when it arrived.
+      if (lines.length === before) lines.push(`${i + 1}. blok: oflayn`)
+    })
+  } else {
+    side('Giriş', r.checkInAtUtc, r.checkInReceivedAtUtc, r.checkInOfflineFlags)
+    side('Çıxış', r.checkOutAtUtc, r.checkOutReceivedAtUtc, r.checkOutOfflineFlags)
+  }
   return ['Oflayn qeydə alınıb — vaxt telefonun saatı ilədir', ...lines].join('\n')
 }

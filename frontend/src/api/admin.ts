@@ -8,6 +8,23 @@ import {
 
 // --- reports / today -------------------------------------------------------
 
+/**
+ * One stretch of a day worked in more than one (DayBlock on the server). SEC-003: each stretch is its own record and
+ * may have come from the offline queue, so it carries its own offline times and doubts — the row's offline fields are
+ * the FIRST stretch's only. Older backends send the two times alone.
+ */
+export interface DayBlockSpan {
+  inAtUtc: string | null
+  outAtUtc: string | null
+  recordId?: string | null
+  wasOffline?: boolean
+  inReceivedAtUtc?: string | null
+  outReceivedAtUtc?: string | null
+  inOfflineFlags?: OfflineScanFlag[] | null
+  outOfflineFlags?: OfflineScanFlag[] | null
+  offlineNeedsReview?: boolean
+}
+
 export interface DayAttendanceRow {
   /** The person corrected this day themselves — only where nobody else could; «öz düzəlişi» on the row. */
   selfCorrected?: boolean
@@ -70,7 +87,7 @@ export interface DayAttendanceRow {
   /** How many stretches this day was worked in. 1 for everybody but a split-shift crew. */
   blocks?: number
   /** Each stretch, in order — sent only when there is more than one, so an ordinary row is untouched. */
-  blockSpans?: { inAtUtc: string | null; outAtUtc: string | null }[] | null
+  blockSpans?: DayBlockSpan[] | null
   /** When the LAST stretch ended — on a split day the night's departure, not the morning block's. */
   lastCheckOutAtUtc?: string | null
   /** Minutes worked as the SERVER counts them: closed sessions added up, the breaks between them unpaid, an open
@@ -557,6 +574,12 @@ export interface PayrollRow {
   payable: number
   /** Days in the period the person corrected themselves — the accountant sees them before paying. */
   selfCorrectedDays?: number
+  /** SEC-003 — a warning beside the pay, never part of it: days with a doubtful offline time nobody has checked. */
+  offlineSuspectDays?: number
+  /** Of those, the days whose presence rests on a doubtful offline arrival alone — the only ones that could move money. */
+  offlineDoubtfulPresenceDays?: number
+  /** The most the deduction would grow if those days were voided as false. NOT part of `payable`. */
+  offlineAtStake?: number
 }
 
 export interface PayrollReport {
@@ -567,6 +590,9 @@ export interface PayrollReport {
   totalMonthlySalary: number
   totalDeduction: number
   totalPayable: number
+  /** SEC-003 — see PayrollRow.offlineSuspectDays. Older backends omit. */
+  totalOfflineSuspectDays?: number
+  totalOfflineAtStake?: number
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */

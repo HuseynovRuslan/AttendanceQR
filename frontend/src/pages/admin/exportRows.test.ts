@@ -314,3 +314,64 @@ describe('a FIXED two-block day (ikiqat gün) keeps exactly what main showed', (
     expect(boardExitOf(flexible)).toBe('2026-10-05T16:00:00Z')
   })
 })
+
+describe('SEC-003: a split day whose LATER session came from the offline queue', () => {
+  // 08:00–11:00 scanned online; 16:00–20:00 tapped offline, the phone's date set back — received two days later.
+  // The row's own offline fields are the FIRST session's, so before this the evening session showed nowhere.
+  const morning = { inAtUtc: '2026-10-05T04:00:00Z', outAtUtc: '2026-10-05T07:00:00Z', recordId: 'a', wasOffline: false }
+  const evening = {
+    inAtUtc: '2026-10-05T12:00:00Z', outAtUtc: '2026-10-05T16:00:00Z', recordId: 'b', wasOffline: true,
+    inReceivedAtUtc: '2026-10-07T06:00:00Z', outReceivedAtUtc: '2026-10-07T06:00:05Z',
+    inOfflineFlags: ['LateSync' as const], outOfflineFlags: ['LateSync' as const], offlineNeedsReview: true,
+  }
+  const split = row({
+    checkInAtUtc: '2026-10-05T04:00:00Z', checkOutAtUtc: '2026-10-05T07:00:00Z',
+    lastCheckOutAtUtc: '2026-10-05T16:00:00Z', wasOffline: false, offlineNeedsReview: false,
+    blockSpans: [morning, evening], workedMinutes: 420,
+  })
+
+  it("a fixed shift's file keeps the first session's times and names the doubtful evening one in both cells", () => {
+    const out = exportRow(split, '2026-10-05', 'Tamamlayıb')
+    expect(out.checkIn).toBe('08:00 · 2. sessiya 16:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+    expect(out.checkOut).toBe('11:00 · 2. sessiya 20:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+  })
+
+  it('the «Sessiyalar» column marks the offline session', () => {
+    expect(sessionsText(split, '2026-10-05')).toBe('08:00–11:00, 16:00–20:00 (oflayn, ŞÜBHƏLİ)')
+  })
+
+  it("a flexible shift's exit IS the evening session's, so its note sits on the time and is not repeated", () => {
+    const out = exportRow({ ...split, isFlexible: true }, '2026-10-05', 'Tamamlayıb')
+    expect(out.checkOut).toBe('20:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+    expect(out.checkIn).toBe('08:00 · 2. sessiya 16:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+  })
+
+  it('once somebody checked it, the cells go quiet and «Sessiyalar» keeps a plain «oflayn»', () => {
+    const checked = { ...split, blockSpans: [morning, { ...evening, offlineNeedsReview: false }] }
+    const out = exportRow(checked, '2026-10-05', 'Tamamlayıb')
+    expect(out.checkIn).toBe('08:00')
+    expect(out.checkOut).toBe('11:00')
+    expect(sessionsText(checked, '2026-10-05')).toBe('08:00–11:00, 16:00–20:00 (oflayn)')
+  })
+
+  it("an offline FIRST session is noted from its own record, not the row's", () => {
+    const first = row({
+      checkInAtUtc: evening.inAtUtc, checkOutAtUtc: evening.outAtUtc, wasOffline: true,
+      checkInReceivedAtUtc: evening.inReceivedAtUtc, checkOutReceivedAtUtc: evening.outReceivedAtUtc,
+      checkInOfflineFlags: ['LateSync'], checkOutOfflineFlags: ['LateSync'], offlineNeedsReview: true,
+      blockSpans: [evening, { inAtUtc: '2026-10-05T17:00:00Z', outAtUtc: null, recordId: 'c', wasOffline: false }],
+    })
+    const out = exportRow(first, '2026-10-05', 'İşdə')
+    expect(out.checkIn).toBe('16:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+    expect(out.checkOut).toBe('20:00 (oflayn · server 07.10 10:00 · ŞÜBHƏLİ)')
+  })
+
+  it('an older server (times only per session) prints exactly what it printed before', () => {
+    const old = { ...split, blockSpans: [{ inAtUtc: morning.inAtUtc, outAtUtc: morning.outAtUtc },
+      { inAtUtc: evening.inAtUtc, outAtUtc: evening.outAtUtc }] }
+    const out = exportRow(old, '2026-10-05', 'Tamamlayıb')
+    expect(out.checkIn).toBe('08:00')
+    expect(out.checkOut).toBe('11:00')
+    expect(sessionsText(old, '2026-10-05')).toBe('08:00–11:00, 16:00–20:00')
+  })
+})

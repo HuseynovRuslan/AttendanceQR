@@ -170,7 +170,19 @@ public sealed record PayrollRow(
     // explicitly rather than computed, or the sheet would print that residue under «Ezamiyyət».
     int TripDays = 0,
     /// <summary>Days in the period the person corrected themselves — the accountant sees them before paying.</summary>
-    int SelfCorrectedDays = 0);
+    int SelfCorrectedDays = 0,
+    // SEC-003 — a WARNING beside the pay, never a change to it. The pay counts every recorded day as worked, an offline
+    // one included: an honest crew without signal must be paid for its day, and only a person can tell honest from
+    // backdated. So the accountant is told how much of the line rests on offline times nobody has checked yet.
+    /// <summary>Days with a doubtful offline time nobody has checked («Yoxlanıldı») or voided — either side.</summary>
+    int OfflineSuspectDays = 0,
+    /// <summary>Of those, the days whose very PRESENCE rests on a doubtful offline arrival alone (no other arrival that
+    /// day that is ordinary or already checked). Only these can move money: a doubtful departure moves hours, and hours
+    /// are never paid. Never more than WorkDays.</summary>
+    int OfflineDoubtfulPresenceDays = 0,
+    /// <summary>OfflineDoubtfulPresenceDays × PerDay — the most the deduction would grow if every one of those days were
+    /// voided as false (each would then read Qayıb). An upper bound for the accountant, NOT part of Payable.</summary>
+    decimal OfflineAtStake = 0m);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
@@ -180,7 +192,11 @@ public sealed record PayrollReport(
     IReadOnlyList<PayrollRow> Rows,
     decimal TotalMonthlySalary,
     decimal TotalDeduction,
-    decimal TotalPayable);
+    decimal TotalPayable,
+    // SEC-003: the period's warning in one line — see PayrollRow.OfflineSuspectDays. Informational; Totals above are
+    // computed exactly as before.
+    int TotalOfflineSuspectDays = 0,
+    decimal TotalOfflineAtStake = 0m);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(
@@ -359,8 +375,21 @@ public sealed record OfflineSuspectRow(
     bool IsOwn);
 
 /// <summary>One stretch of presence within a day — a check-in and, once it has happened, its
-/// check-out. Only ever sent for a day worked in more than one stretch.</summary>
-public sealed record DayBlock(DateTime? InAtUtc, DateTime? OutAtUtc);
+/// check-out. Only ever sent for a day worked in more than one stretch.
+///
+/// SEC-003: each stretch is its own record, and any of them can have come from the offline queue. The row's own
+/// offline fields describe the FIRST stretch only (its times are the row's), so each stretch carries its own — or a
+/// doubtful evening block behind an ordinary morning one would show nowhere on the board or in the day's file.</summary>
+public sealed record DayBlock(
+    DateTime? InAtUtc,
+    DateTime? OutAtUtc,
+    Guid? RecordId = null,
+    bool WasOffline = false,
+    DateTime? InReceivedAtUtc = null,
+    DateTime? OutReceivedAtUtc = null,
+    IReadOnlyList<string>? InOfflineFlags = null,
+    IReadOnlyList<string>? OutOfflineFlags = null,
+    bool OfflineNeedsReview = false);
 
 /// <summary>One rejected scan — a row of the "Problems" screen (who couldn't scan, when, and why).</summary>
 public sealed record ProblemRow(

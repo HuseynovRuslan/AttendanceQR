@@ -450,7 +450,11 @@ public sealed class ReportQueryService : IReportQueryService
                 dayBlocks is { Count: > 1 } ? dayBlocks[^1].CheckOutAtUtc : record?.CheckOutAtUtc,
                 // Only for a split day: an ordinary row already says everything in its two cells.
                 dayBlocks is { Count: > 1 }
-                    ? dayBlocks.Select(b => new DayBlock(b.CheckInAtUtc, b.CheckOutAtUtc)).ToList()
+                    ? dayBlocks.Select(b => new DayBlock(
+                        b.CheckInAtUtc, b.CheckOutAtUtc, b.Id, b.WasOffline,
+                        b.CheckInReceivedAtUtc, b.CheckOutReceivedAtUtc,
+                        OfflineScanRules.Names(b.CheckInOfflineFlags), OfflineScanRules.Names(b.CheckOutOfflineFlags),
+                        b.OfflineNeedsReview)).ToList()
                     : null));
         }
 
@@ -1508,6 +1512,8 @@ public sealed class ReportQueryService : IReportQueryService
         var salaries = await _db.Employees
             .Where(e => ids.Contains(e.Id))
             .ToDictionaryAsync(e => e.Id, e => e.MonthlySalary, ct);
+        // SEC-003: days whose presence rests on a doubtful, unchecked offline arrival alone — the warning's money side.
+        var doubtfulPresence = await DoubtfulPresenceDaysAsync(from, to, ids, ct);
 
         var rows = summary.Rows.Select(r =>
         {
@@ -1525,12 +1531,18 @@ public sealed class ReportQueryService : IReportQueryService
                 scheduled = r.WorkDays + r.AbsentDays + r.LeaveDays + r.PermissionDays + r.TripDays
                             - r.OffDayLeaveDays + r.PendingDays;
 
+            // Read beside the pay, never into it (the owner's payroll rule is unchanged): a doubtful day stays a worked
+            // day until a person voids it. Capped at the worked days — only a day counted as worked can turn into Qayıb.
+            var presenceInDoubt = Math.Min(doubtfulPresence.GetValueOrDefault(r.EmployeeId), r.WorkDays);
             return new PayrollRow(
                 r.EmployeeId, r.EmployeeName, r.LocationName, salary,
                 scheduled, r.WorkDays, r.AbsentDays, r.LeaveDays, r.PermissionDays, r.OvertimeHours,
                 perDay, deduction, payable, r.EarlyLeaveHours, r.EarlyArriveHours,
                 r.VacationDays, r.SickDays, r.UnpaidDays, r.RestDays, r.TripDays,
-                selfDays.GetValueOrDefault(r.EmployeeId));
+                selfDays.GetValueOrDefault(r.EmployeeId),
+                OfflineSuspectDays: r.OfflineSuspectDays,
+                OfflineDoubtfulPresenceDays: presenceInDoubt,
+                OfflineAtStake: salary is > 0m ? Math.Round(presenceInDoubt * perDay, 2) : 0m);
         })
         .OrderBy(r => r.EmployeeName)
         .ToList();
@@ -1539,7 +1551,9 @@ public sealed class ReportQueryService : IReportQueryService
             from, to, summary.ScopeLabel, rows,
             TotalMonthlySalary: rows.Sum(r => r.MonthlySalary ?? 0m),
             TotalDeduction: rows.Sum(r => r.Deduction),
-            TotalPayable: rows.Sum(r => r.Payable));
+            TotalPayable: rows.Sum(r => r.Payable),
+            TotalOfflineSuspectDays: rows.Sum(r => r.OfflineSuspectDays),
+            TotalOfflineAtStake: rows.Sum(r => r.OfflineAtStake));
 
         return (ReportAccess.Allowed, report);
     }
@@ -2354,6 +2368,46 @@ public sealed class ReportQueryService : IReportQueryService
             result[key] = (result.TryGetValue(key, out var already) && already) || suspect;
         }
         return result;
+    }
+
+    /// <summary>
+    /// SEC-003 — per person, the days in [from..to] whose presence rests on a doubtful offline ARRIVAL alone: an unvoided
+    /// record with a doubtful check-in nobody has checked, and no other unvoided arrival that day that is ordinary or
+    /// already checked. Only such a day could turn into Qayıb if the doubt proved right; a doubtful departure, or a
+    /// doubtful evening block behind an honest morning, moves hours, not the day. A field visit is not looked at, so
+    /// this is an upper bound — which is what a warning should be.
+    /// </summary>
+    private async Task<Dictionary<Guid, int>> DoubtfulPresenceDaysAsync(
+        DateOnly from, DateOnly to, IReadOnlyCollection<Guid> employeeIds, CancellationToken ct)
+    {
+        if (employeeIds.Count == 0)
+            return [];
+        var ids = employeeIds.ToList();
+        var doubtful = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.VoidedAtUtc == null && r.OfflineReviewedAtUtc == null
+                        && r.CheckInAtUtc != null && r.CheckInOfflineFlags != OfflineScanFlags.None
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate })
+            .Distinct()
+            .ToListAsync(ct);
+        if (doubtful.Count == 0)
+            return [];
+
+        var who = doubtful.Select(d => d.EmployeeId).Distinct().ToList();
+        var when = doubtful.Select(d => d.AttendanceDate).Distinct().ToList();
+        var vouched = (await _db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.VoidedAtUtc == null && r.CheckInAtUtc != null
+                            && (r.CheckInOfflineFlags == OfflineScanFlags.None || r.OfflineReviewedAtUtc != null)
+                            && who.Contains(r.EmployeeId) && when.Contains(r.AttendanceDate))
+                .Select(r => new { r.EmployeeId, r.AttendanceDate })
+                .ToListAsync(ct))
+            .Select(r => (r.EmployeeId, r.AttendanceDate))
+            .ToHashSet();
+
+        return doubtful
+            .Where(d => !vouched.Contains((d.EmployeeId, d.AttendanceDate)))
+            .GroupBy(d => d.EmployeeId)
+            .ToDictionary(g => g.Key, g => g.Count());
     }
 
     /// <summary>The 1-based days of the month with an unchecked doubtful offline time, or null when there are none.</summary>

@@ -11,6 +11,12 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            // Deploy safety (docs/sec003-oflayn-migration.md). The ALTERs take ACCESS EXCLUSIVE on AttendanceRecords and
+            // hold it to COMMIT; while they WAIT for it (behind a long report, a pg_dump) every later query on the table
+            // queues behind them. Measured on 18 MB / 50k rows: the whole migration holds its locks ~0.1 s. So it waits
+            // at most 5 s for them, then fails whole — nothing half-applied — and the startup loop tries again.
+            migrationBuilder.Sql("SET LOCAL lock_timeout = '5s';");
+
             migrationBuilder.AddColumn<int>(
                 name: "CheckInOfflineFlags",
                 table: "AttendanceRecords",
@@ -64,6 +70,8 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql("SET LOCAL lock_timeout = '5s';");
+
             migrationBuilder.DropIndex(
                 name: "IX_ProcessedScans_Employee_ProcessedAt",
                 table: "ProcessedScans");

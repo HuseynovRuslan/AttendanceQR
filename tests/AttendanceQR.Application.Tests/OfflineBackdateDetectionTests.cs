@@ -725,6 +725,201 @@ public class OfflineBackdateDetectionTests
         Assert.Equal(1, row.OfflineSuspectDays);
     }
 
+    // ─── a day of several stretches ──────────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_doubtful_later_stretch_of_a_split_day_shows_on_the_board_behind_an_ordinary_first_one()
+    {
+        // 05.12: 08:00–11:00 scanned online; 16:00–20:00 from the offline queue, received two days later. The row's own
+        // offline fields are the FIRST stretch's — before this the evening stretch was visible nowhere on the board.
+        using var h = new Harness();
+        var day = new DateOnly(2026, 12, 5);
+        var morningId = Guid.NewGuid();
+        var eveningId = Guid.NewGuid();
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = morningId, TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId, AttendanceDate = day,
+            CheckInAtUtc = Utc(2026, 12, 5, 4, 0), CheckOutAtUtc = Utc(2026, 12, 5, 7, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = eveningId, TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId, AttendanceDate = day,
+            CheckInAtUtc = Utc(2026, 12, 5, 12, 0), CheckOutAtUtc = Utc(2026, 12, 5, 16, 0), Status = AttendanceStatus.OnTime,
+            WasOffline = true,
+            CheckInReceivedAtUtc = Now, CheckOutReceivedAtUtc = Now.AddSeconds(4),
+            CheckInOfflineFlags = OfflineScanFlags.LateSync | OfflineScanFlags.ClockBehindServer,
+            CheckOutOfflineFlags = OfflineScanFlags.LateSync,
+        });
+        await h.Db.SaveChangesAsync();
+
+        var row = await BoardRowAsync(h, day);
+        Assert.False(row.WasOffline);                // the first stretch's, as before
+        Assert.False(row.OfflineNeedsReview);
+        Assert.Equal(2, row.BlockSpans!.Count);
+        var (morning, evening) = (row.BlockSpans[0], row.BlockSpans[1]);
+        Assert.Equal(morningId, morning.RecordId);
+        Assert.False(morning.WasOffline);
+        Assert.Empty(morning.InOfflineFlags!);
+        Assert.Equal(eveningId, evening.RecordId);
+        Assert.True(evening.WasOffline);
+        Assert.True(evening.OfflineNeedsReview);
+        Assert.Equal(Now, evening.InReceivedAtUtc);
+        Assert.Equal(["ClockBehindServer", "LateSync"], evening.InOfflineFlags);
+        Assert.Equal(["LateSync"], evening.OutOfflineFlags);
+
+        // Checked on «Problemlər»: the stretch keeps its times and reasons, and stops asking for a look.
+        Assert.Equal(200, Status(await h.Admin().OfflineReview(eveningId, null)));
+        var after = (await BoardRowAsync(h, day)).BlockSpans![1];
+        Assert.True(after.WasOffline);
+        Assert.False(after.OfflineNeedsReview);
+        Assert.Equal(["ClockBehindServer", "LateSync"], after.InOfflineFlags);
+    }
+
+    [Fact]
+    public async Task Each_stretch_of_a_split_day_is_its_own_row_on_the_list_to_check()
+    {
+        using var h = new Harness();
+        var day = new DateOnly(2026, 12, 5);
+        foreach (var (inAt, outAt) in new[] { (Utc(2026, 12, 5, 4, 0), Utc(2026, 12, 5, 7, 0)), (Utc(2026, 12, 5, 12, 0), Utc(2026, 12, 5, 16, 0)) })
+            h.Db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId, AttendanceDate = day,
+                CheckInAtUtc = inAt, CheckOutAtUtc = outAt, Status = AttendanceStatus.OnTime, WasOffline = true,
+                CheckInReceivedAtUtc = Now, CheckInOfflineFlags = OfflineScanFlags.LateSync,
+            });
+        await h.Db.SaveChangesAsync();
+
+        var (access, rows) = await h.Reports(Now).GetOfflineSuspectsAsync(h.AdminId, EmployeeRole.Admin);
+
+        Assert.Equal(ReportAccess.Allowed, access);
+        Assert.Equal(2, rows!.Count(r => r.Date == day));
+    }
+
+    private static async Task<DayAttendanceRow> BoardRowAsync(Harness h, DateOnly day)
+    {
+        var rows = await h.Reports(Now).GetTodayAttendanceAsync(h.AdminId, EmployeeRole.Admin, day);
+        return Assert.Single(rows, r => r.EmployeeId == h.EmployeeId);
+    }
+
+    // ─── payroll: a warning beside the pay, never a change to it ─────────────────────────────────────────────────────
+
+    /// <summary>04.12 and 05.12 as the nightly summary leaves them, and a salary — the payroll reads both.</summary>
+    private static async Task SeedPayrollAsync(Harness h)
+    {
+        var person = await h.Db.Employees.SingleAsync(e => e.Id == h.EmployeeId);
+        person.MonthlySalary = 600m;
+        foreach (var day in new[] { 4, 5 })
+            h.Db.DailySummaries.Add(new DailySummary
+            {
+                TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+                SummaryDate = new DateOnly(2026, 12, day), Status = DailySummaryStatus.OnTime,
+            });
+        await h.Db.SaveChangesAsync();
+    }
+
+    private static async Task<PayrollRow> PayrollRowAsync(Harness h)
+    {
+        var (access, report) = await h.Reports(Now).GetPayrollAsync(
+            new DateOnly(2026, 12, 4), new DateOnly(2026, 12, 5), null, h.AdminId, EmployeeRole.Admin);
+        Assert.Equal(ReportAccess.Allowed, access);
+        return Assert.Single(report!.Rows, r => r.EmployeeId == h.EmployeeId);
+    }
+
+    [Fact]
+    public async Task Payroll_pays_a_doubtful_day_exactly_as_before_and_says_how_much_rests_on_it()
+    {
+        using var h = new Harness();
+        await SeedPayrollAsync(h);
+        await h.Scanner(Now).Scan(Backdated(h));                       // 05.12 — the arrival itself is doubtful
+
+        var row = await PayrollRowAsync(h);
+
+        // The pay: two worked days of two, nothing deducted — the same as for an ordinary day. Owner's rule, unchanged.
+        Assert.Equal(2, row.WorkDays);
+        Assert.Equal(0m, row.Deduction);
+        Assert.Equal(600m, row.Payable);
+        // The warning beside it: one unchecked doubtful day, it is the day's only arrival, and voiding it would cost a day.
+        Assert.Equal(1, row.OfflineSuspectDays);
+        Assert.Equal(1, row.OfflineDoubtfulPresenceDays);
+        Assert.Equal(row.PerDay, row.OfflineAtStake);
+        Assert.Equal(300m, row.OfflineAtStake);
+
+        // Checked: the warning goes, the pay does not move.
+        var record = await h.Db.AttendanceRecords.AsNoTracking().SingleAsync();
+        await h.Admin().OfflineReview(record.Id, null);
+        var after = await PayrollRowAsync(h);
+        Assert.Equal((0, 0, 0m), (after.OfflineSuspectDays, after.OfflineDoubtfulPresenceDays, after.OfflineAtStake));
+        Assert.Equal(row.Payable, after.Payable);
+        Assert.Equal(row.Deduction, after.Deduction);
+    }
+
+    [Fact]
+    public async Task A_doubtful_departure_or_a_doubtful_second_stretch_is_warned_about_but_puts_no_money_at_stake()
+    {
+        using var h = new Harness();
+        await SeedPayrollAsync(h);
+        // 04.12: arrived online at 08:00; the departure came from the queue, doubtful. Presence is not in question.
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = new DateOnly(2026, 12, 4), CheckInAtUtc = Utc(2026, 12, 4, 4, 0),
+            CheckOutAtUtc = Utc(2026, 12, 4, 14, 0), Status = AttendanceStatus.OnTime, WasOffline = true,
+            CheckOutReceivedAtUtc = Now, CheckOutOfflineFlags = OfflineScanFlags.LateSync,
+        });
+        // 05.12: an ordinary morning, then a doubtful evening stretch. The day is worked whatever the evening was.
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = new DateOnly(2026, 12, 5), CheckInAtUtc = Utc(2026, 12, 5, 4, 0),
+            CheckOutAtUtc = Utc(2026, 12, 5, 7, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = new DateOnly(2026, 12, 5), CheckInAtUtc = Utc(2026, 12, 5, 12, 0),
+            CheckOutAtUtc = Utc(2026, 12, 5, 16, 0), Status = AttendanceStatus.OnTime, WasOffline = true,
+            CheckInReceivedAtUtc = Now, CheckInOfflineFlags = OfflineScanFlags.LateSync,
+        });
+        await h.Db.SaveChangesAsync();
+
+        var row = await PayrollRowAsync(h);
+
+        Assert.Equal(600m, row.Payable);
+        Assert.Equal(2, row.OfflineSuspectDays);
+        Assert.Equal(0, row.OfflineDoubtfulPresenceDays);
+        Assert.Equal(0m, row.OfflineAtStake);
+    }
+
+    [Fact]
+    public async Task The_payroll_sheet_carries_the_warning_only_when_there_is_one()
+    {
+        using var h = new Harness();
+        await SeedPayrollAsync(h);
+        var exporter = new ExcelReportExporter();
+        async Task<ClosedXML.Excel.IXLWorksheet> Sheet()
+        {
+            var (_, report) = await h.Reports(Now).GetPayrollAsync(
+                new DateOnly(2026, 12, 4), new DateOnly(2026, 12, 5), null, h.AdminId, EmployeeRole.Admin);
+            var wb = new ClosedXML.Excel.XLWorkbook(new MemoryStream(exporter.BuildPayroll(report!)));
+            return wb.Worksheet("Maaş");
+        }
+
+        var plain = await Sheet();
+        Assert.True(plain.Cell(4, 1).IsEmpty());
+        Assert.True(plain.Cell(5, 19).IsEmpty());              // eighteen columns, as before
+
+        await h.Scanner(Now).Scan(Backdated(h));
+        var warned = await Sheet();
+        Assert.StartsWith("⚠ Diqqət: 1 işçinin 1 günü yoxlanılmamış şübhəli oflayn", warned.Cell(4, 1).GetString());
+        Assert.Contains("ən çox 300.00 ₼", warned.Cell(4, 1).GetString());
+        Assert.Equal("Şübhəli oflayn gün (yoxlanılmayıb)", warned.Cell(5, 19).GetString());
+        Assert.Equal("Təsir, ən çox (₼)", warned.Cell(5, 20).GetString());
+        Assert.Equal(1, warned.Cell(6, 19).GetValue<int>());
+        Assert.Equal(300m, warned.Cell(6, 20).GetValue<decimal>());
+        Assert.Equal(600m, warned.Cell(6, 16).GetValue<decimal>());   // «Ödəniləcək» — unchanged
+        Assert.True(warned.Column(1).Width < 60, "the merged warning must not stretch column A");
+    }
+
     private static async Task<TabelRow> TabelRowAsync(Harness h)
     {
         var (access, report) = await h.Reports(Now).GetTabelAsync(2026, 12, null, h.AdminId, EmployeeRole.Admin);

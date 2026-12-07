@@ -380,6 +380,60 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             }
         }
 
+        // SEC-003 — the warning beside the pay, never in it. Only when there is something to warn about: every other
+        // sheet keeps the layout the accountants copy from. Payable above is computed exactly as without it.
+        if (report.Rows.Any(x => x.OfflineSuspectDays > 0))
+        {
+            var people = report.Rows.Count(x => x.OfflineSuspectDays > 0);
+            var warning = ws.Range(4, 1, 4, PayrollHeaders.Length).Merge();
+            // Money only when some day's presence rests on a doubtful arrival alone; a doubtful departure moves hours, never pay.
+            var stake = report.TotalOfflineAtStake > 0
+                ? "Qeydlər saxta çıxsa, tutulma ən çox "
+                  + $"{report.TotalOfflineAtStake.ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture)} ₼ artardı. "
+                : "Məbləğə təsir yoxdur: şübhə yalnız çıxış vaxtında və ya günün ikinci sessiyasındadır. ";
+            warning.Value = $"⚠ Diqqət: {people} işçinin {report.TotalOfflineSuspectDays} günü yoxlanılmamış şübhəli oflayn "
+                            + "qeydə əsaslanır (vaxt telefonun saatı ilədir). «Ödəniləcək» bu günləri iş günü sayır — maaş "
+                            + "qaydası dəyişməyib. " + stake
+                            + "Ödənişdən əvvəl yoxlayın: «Problemlər» → «Şübhəli oflayn qeydlər».";
+            warning.Style.Font.Bold = true;
+            warning.Style.Font.FontColor = XLColor.FromHtml("#9A3412");
+            warning.Style.Fill.BackgroundColor = XLColor.FromHtml("#FDE68A");
+            warning.Style.Alignment.WrapText = true;
+            ws.Row(4).Height = 45;
+
+            var first = PayrollHeaders.Length + 1 + (report.Rows.Any(x => x.SelfCorrectedDays > 0) ? 1 : 0);
+            string[] heads = ["Şübhəli oflayn gün (yoxlanılmayıb)", "Təsir, ən çox (₼)"];
+            for (var i = 0; i < heads.Length; i++)
+            {
+                var head = ws.Cell(headerRow, first + i);
+                head.Value = heads[i];
+                head.Style.Font.Bold = true;
+                head.Style.Fill.BackgroundColor = XLColor.LightGray;
+                head.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            }
+            var line = headerRow + 1;
+            foreach (var row in report.Rows)
+            {
+                if (row.OfflineSuspectDays > 0)
+                {
+                    ws.Cell(line, first).Value = row.OfflineSuspectDays;
+                    ws.Cell(line, first).Style.Fill.BackgroundColor = XLColor.FromHtml("#FDE68A");
+                    if (row.MonthlySalary is not null)
+                    {
+                        ws.Cell(line, first + 1).Value = row.OfflineAtStake;
+                        ws.Cell(line, first + 1).Style.NumberFormat.Format = Money;
+                    }
+                }
+                ws.Cell(line, first).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                ws.Cell(line, first + 1).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                line++;
+            }
+            ws.Cell(r, first).Value = report.TotalOfflineSuspectDays;
+            ws.Cell(r, first + 1).Value = report.TotalOfflineAtStake;
+            ws.Cell(r, first + 1).Style.NumberFormat.Format = Money;
+            ws.Range(r, first, r, first + 1).Style.Font.Bold = true;
+        }
+
         ws.Cell(r, 1).Value = "CƏMİ";
         ws.Cell(r, 3).Value = report.TotalMonthlySalary;
         ws.Cell(r, 15).Value = report.TotalDeduction;

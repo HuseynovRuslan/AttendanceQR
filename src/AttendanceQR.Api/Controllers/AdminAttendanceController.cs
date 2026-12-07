@@ -753,22 +753,69 @@ public class AdminAttendanceController : ControllerBase
             return Conflict(new { error = "Changed" });
 
         var requesterId = User.EmployeeId();
-        record.OfflineReviewedAtUtc = DateTime.UtcNow;
-        record.OfflineReviewedByEmployeeId = requesterId;
+        var now = DateTime.UtcNow;
+        var (seenIn, seenOut) = (record.CheckInOfflineFlags, record.CheckOutOfflineFlags);
         var note = CorrectionReason.Clean(request?.Reason);
-        _db.AuditLogs.Add(new AuditLog
+        var audit = new AuditLog
         {
             EmployeeId = record.EmployeeId,
             EventType = AuditEventType.RecordEditedByAdmin,
             // «Səbəb:» like every other line here, so one search finds them all; the reasons as they were when checked.
             Reason = Cap($"Offline time reviewed by {requesterId}: {record.AttendanceDate:yyyy-MM-dd} "
-                         + $"giriş {record.CheckInAtUtc:HH:mm} UTC ({record.CheckInOfflineFlags}), "
-                         + $"çıxış {(record.CheckOutAtUtc is DateTime outAt ? outAt.ToString("HH:mm") : "—")} UTC ({record.CheckOutOfflineFlags})"
+                         + $"giriş {record.CheckInAtUtc:HH:mm} UTC ({seenIn}), "
+                         + $"çıxış {(record.CheckOutAtUtc is DateTime outAt ? outAt.ToString("HH:mm") : "—")} UTC ({seenOut})"
                          + (note is null ? "" : $". Səbəb: {note}")),
             IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
-        });
+        };
+
+        if (_db.Database.IsRelational())
+        {
+            // Everything above was decided on a READ. Between it and this write the row can move: a second admin pressing
+            // the same button (the bulk «Hamısı yoxlanıldı» runs one of these per record), a doubtful check-out from the
+            // queue, a void. So the mark is one statement that re-checks it all on the row itself — under the row lock,
+            // where Postgres re-reads a row another transaction has just changed — and the audit line commits with it or
+            // not at all. Exactly one press wins and writes one line; the loser is told why, nothing is double-counted.
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            var marked = await _db.AttendanceRecords
+                .Where(r => r.Id == recordId && r.OfflineReviewedAtUtc == null && r.VoidedAtUtc == null
+                            && r.CheckInOfflineFlags == seenIn && r.CheckOutOfflineFlags == seenOut)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(r => r.OfflineReviewedAtUtc, now)
+                    .SetProperty(r => r.OfflineReviewedByEmployeeId, requesterId), ct);
+            if (marked == 0)
+            {
+                await tx.RollbackAsync(ct);
+                return await LostReviewRaceAsync(recordId, ct);
+            }
+            _db.AuditLogs.Add(audit);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return Ok(new { reviewed = recordId, at = now, already = false });
+        }
+
+        // The in-memory test store has no ExecuteUpdate and no transactions: the same decision, made on the tracked row.
+        record.OfflineReviewedAtUtc = now;
+        record.OfflineReviewedByEmployeeId = requesterId;
+        _db.AuditLogs.Add(audit);
         await _db.SaveChangesAsync(ct);
-        return Ok(new { reviewed = recordId, at = record.OfflineReviewedAtUtc, already = false });
+        return Ok(new { reviewed = recordId, at = now, already = false });
+    }
+
+    /// <summary>The answer when the conditional mark above found the row changed since it was read — the same answers
+    /// as if this request had arrived a moment later.</summary>
+    private async Task<IActionResult> LostReviewRaceAsync(Guid recordId, CancellationToken ct)
+    {
+        var now = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.Id == recordId)
+            .Select(r => new { r.VoidedAtUtc, r.OfflineReviewedAtUtc })
+            .FirstOrDefaultAsync(ct);
+        if (now is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (now.VoidedAtUtc is not null)
+            return Conflict(new { error = "AlreadyVoided" });
+        if (now.OfflineReviewedAtUtc is not null)
+            return Ok(new { reviewed = recordId, at = now.OfflineReviewedAtUtc, already = true });
+        return Conflict(new { error = "Changed" });
     }
 
     /// <summary>Undo of the above. It exists because the judgement being undone is a judgement about
