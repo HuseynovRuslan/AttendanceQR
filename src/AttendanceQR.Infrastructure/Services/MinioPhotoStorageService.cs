@@ -60,7 +60,13 @@ public sealed class MinioPhotoStorageService : IPhotoStorageService
 
     public async Task<string> UploadReferencePhotoAsync(Guid employeeId, byte[] webpBytes, CancellationToken ct = default)
     {
-        var key = $"{ReferencePrefix}{employeeId}.jpg";
+        // An object of its own for every upload, never one fixed object per person (SEC-020). The reference is
+        // claimed in the database AFTER the upload (ReferencePhoto.StoreIfNoneAsync), so with a fixed object two
+        // writers at once could each upload, one win the claim, and the other's bytes land on top — the row naming
+        // one face while the bucket held another. Whatever is not kept is deleted by the caller; a reference an
+        // admin clears is deleted by the reset. References stored before this keep their old key and stay valid:
+        // every reader takes the key from the database, never builds it.
+        var key = $"{ReferencePrefix}{employeeId}/{Guid.NewGuid():N}.jpg";
         await PutAsync(key, webpBytes, ct);
         return key;
     }

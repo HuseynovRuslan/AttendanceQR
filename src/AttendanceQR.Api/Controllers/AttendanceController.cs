@@ -422,7 +422,23 @@ public class AttendanceController : ControllerBase
 
     // POST /api/attendance/me/reference-photo — the caller sets their OWN reference selfie (the
     // face-audit baseline). Used by the first-login flow for temp-PIN accounts, which never took an
-    // activation selfie; overwrites any existing reference.
+    // activation selfie.
+    //
+    // Only while the account HAS no reference (full audit 06.12.2026, SEC-020). The reference is what
+    // every check-in selfie is judged against, and one of the two factors of self-service PIN recovery;
+    // a person who could replace their own whenever they liked could point it at the colleague who clocks
+    // in for them, or at a picture of nothing, and the check would go on passing — or go grey — with no
+    // trace. The «first login only» rule used to live in the client alone (SetPinPage shows the step only
+    // when set-initial-pin says needsReferencePhoto); it is the server's rule now. A changed face goes
+    // through an admin: «Referansı sıfırla» clears it, and the next good check-in selfie seeds it again
+    // (PhotoUploadWorker).
+    //
+    // And held to the bar that seeding is held to (ReferencePhoto.JudgeAsync): with face matching on, exactly
+    // one face, or it is not kept; when the service cannot say (an AWS error), nothing is kept either, so the
+    // reference then seeds from a later check-in. With face matching switched off a real image is enough.
+    //
+    // «Only while there is none» is decided by the write itself (ReferencePhoto.StoreIfNoneAsync), not by the
+    // read below: two of these at once, or one and the worker seeding from a check-in, cannot both set it.
     [HttpPost("me/reference-photo")]
     public async Task<IActionResult> SetMyReferencePhoto([FromBody] ReferencePhotoRequest request)
     {
@@ -432,14 +448,41 @@ public class AttendanceController : ControllerBase
         if (employee is null)
             return Unauthorized(new { error = "InvalidToken" });
 
+        // Early and cheap — no paid face detection for an account that already has one. Not the guarantee.
+        if (!string.IsNullOrEmpty(employee.ReferencePhotoKey))
+            return Conflict(new { error = "ReferenceAlreadySet" });
+
         var bytes = DecodeImage(request.PhotoBase64);
-        if (bytes.Length is <= 0 or > 2 * 1024 * 1024)
+        if (bytes.Length is <= 0 or > 2 * 1024 * 1024 || !ReferencePhoto.LooksLikeImage(bytes))
             return BadRequest(new { error = "InvalidPhoto" });
 
+        // Each look is a paid face detection, and until a reference is set this endpoint answers as often as it
+        // is asked. The same hourly budget as me/photo-check, counted before the call so a failing call still
+        // spends it. Over budget is a «not now», which the first-login screen treats like any other: it moves on.
+        if (_faceMatch.Enabled)
+        {
+            var budgetKey = $"facecheck:{employeeId}";
+            var used = _cache.TryGetValue(budgetKey, out int n) ? n : 0;
+            if (used >= MaxFaceChecksPerHour)
+                return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "TooManyAttempts" });
+            _cache.Set(budgetKey, used + 1, FaceCheckWindow);
+        }
+
         var ct = HttpContext.RequestAborted;
-        employee.ReferencePhotoKey = await _photoStorage.UploadReferencePhotoAsync(employee.Id, bytes, ct);
-        employee.ReferencePhotoTakenAtUtc = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
+        switch (await ReferencePhoto.JudgeAsync(bytes, _faceMatch, ct))
+        {
+            case ReferencePhotoVerdict.NotAnImage:
+                return BadRequest(new { error = "InvalidPhoto" });
+            case ReferencePhotoVerdict.NoFace:
+                return BadRequest(new { error = "NoFace" });
+            case ReferencePhotoVerdict.MultipleFaces:
+                return BadRequest(new { error = "MultipleFaces" });
+            case ReferencePhotoVerdict.CannotSay:
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "FaceCheckUnavailable" });
+        }
+
+        if (!await ReferencePhoto.StoreIfNoneAsync(_db, _photoStorage, employee, bytes, DateTime.UtcNow, ct, _logger))
+            return Conflict(new { error = "ReferenceAlreadySet" });
         return Ok(new { ok = true });
     }
 

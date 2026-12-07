@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Application.Common;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
@@ -150,6 +151,12 @@ public partial class AuthController : ControllerBase
         // 8b. Store the deliberate enrollment selfie as the reference photo (best-effort — a storage
         // failure must NOT fail activation). This is a far better reference than the silent
         // first-check-in fallback: the employee is looking at the camera on purpose.
+        //
+        // Held to the same rules as every other way a reference is set (ReferencePhoto, SEC-020): a real
+        // image, exactly one face while face matching is on, and written only if the account has none at
+        // that moment. It used to be stored unchecked and unconditionally — the one way round the rule.
+        // A selfie that does not pass is simply not kept; the activation still succeeds and the reference
+        // seeds from a later good check-in, as it does for anyone who skipped the camera here.
         if (!string.IsNullOrWhiteSpace(request.PhotoBase64))
         {
             try
@@ -157,10 +164,13 @@ public partial class AuthController : ControllerBase
                 var bytes = DecodeImage(request.PhotoBase64);
                 if (bytes.Length is > 0 and <= 2 * 1024 * 1024)
                 {
-                    employee.ReferencePhotoKey = await _photoStorage.UploadReferencePhotoAsync(
-                        employee.Id, bytes, HttpContext.RequestAborted);
-                    employee.ReferencePhotoTakenAtUtc = now;
-                    await _db.SaveChangesAsync(HttpContext.RequestAborted);
+                    var verdict = await ReferencePhoto.JudgeAsync(bytes, _faceMatch, HttpContext.RequestAborted);
+                    if (verdict == ReferencePhotoVerdict.Fit)
+                        await ReferencePhoto.StoreIfNoneAsync(
+                            _db, _photoStorage, employee, bytes, now, HttpContext.RequestAborted, _logger);
+                    else
+                        _logger.LogInformation(
+                            "Activation: selfie not kept as the reference for {EmployeeId} ({Verdict})", employee.Id, verdict);
                 }
             }
             catch (Exception ex)
@@ -443,6 +453,36 @@ public partial class AuthController : ControllerBase
         return candidates[0];
     }
 
+    /// <summary>
+    /// Accounts that self-service PIN recovery (forgot-pin/verify) never resets — they get their PIN back
+    /// from a person: another admin through the «PIN-i unutdum» queue, or an operator.
+    ///
+    /// Both of that path's factors can be read by somebody with power over the account. A company admin
+    /// sees every bound device and every reference photo; a branch manager sees those of everybody at
+    /// their branch, an admin who clocks in there included. For an ordinary employee that hands nobody
+    /// anything new — the same admin or manager can reset that PIN from the panel anyway. For an account
+    /// with power over OTHERS it was a way up (full audit 06.12.2026, SEC-001 / SEC-004): a manager into
+    /// the company admin, a company admin into the platform operator, whose console governs every
+    /// company. Every other way of minting a PIN already refuses those targets (AdminController.ResetPin,
+    /// AdminPinResetController.Resolve, ManagerController); this is the same rule on the one path that
+    /// did not have it.
+    ///
+    /// Fail-closed on the role: anything but a plain Employee is refused, so a role added later starts
+    /// on the safe side. A company on the permission model can also hand an ordinary account powers over
+    /// others (a structure operator, a PIN helper) without changing its Role, so any live access-role
+    /// assignment counts too. The tenant is already resolved from the account, so the query stays under
+    /// the normal company filter.
+    /// </summary>
+    private async Task<bool> RecoversOnlyThroughAPersonAsync(Employee employee, AppOptions options, CancellationToken ct)
+    {
+        if (options.SuperAdminIdList().Contains(employee.Id))
+            return true;
+        if (employee.Role != EmployeeRole.Employee)
+            return true;
+        return await _db.RoleAssignments
+            .AnyAsync(a => a.EmployeeId == employee.Id && a.RevokedAtUtc == null, ct);
+    }
+
     // POST /api/auth/forgot-pin — an employee who forgot their PIN, and so cannot sign in, asks for a
     // reset from the login screen. Anonymous, like Login: on a company subdomain the tenant is resolved
     // from the host by middleware, so _db is already scoped; from the native app shell there is no
@@ -578,8 +618,13 @@ public partial class AuthController : ControllerBase
     // device already bound to that account — so a stray photo of an employee is not enough on its own
     // (you also need their bound phone). On success a fresh temp PIN is returned on the spot; on ANY
     // failure the response is a uniform { verified: false } and the client offers the admin-queue path.
+    //
+    // Ordinary staff only. An account with power over other people (a platform operator, a company
+    // admin, a branch manager, anybody holding an access role) is refused here and recovers through a
+    // person instead — see RecoversOnlyThroughAPersonAsync.
     [HttpPost("forgot-pin/verify")]
-    public async Task<IActionResult> ForgotPinVerify([FromBody] ForgotPinVerifyRequest request)
+    public async Task<IActionResult> ForgotPinVerify(
+        [FromBody] ForgotPinVerifyRequest request, [FromServices] AppOptions options)
     {
         // Same per-IP throttle as forgot-pin: bounds brute-forcing the face check and enumeration.
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -625,6 +670,13 @@ public partial class AuthController : ControllerBase
         if (!deviceBound)
             return Miss();
 
+        // After the device, before the face. After: a caller without the bound phone takes exactly the
+        // same path whatever the account is, so the time an answer takes cannot sort numbers into admins
+        // and operators. Before: no Rekognition call and nothing from the account's face budget is spent
+        // on an account this path never resets. The answer is the same false as every other miss.
+        if (await RecoversOnlyThroughAPersonAsync(employee, options, HttpContext.RequestAborted))
+            return Miss();
+
         // Per-account face-attempt cap (independent of IP, which an attacker can rotate): someone
         // holding the bound device must not get unlimited tries to fish for a photo/angle that clears
         // the bar. Over the cap, the self-service path is closed for a while and they use the admin queue.
@@ -645,6 +697,15 @@ public partial class AuthController : ControllerBase
             var selfie = DecodeImage(request.PhotoBase64);
             if (selfie.Length is 0 or > 4 * 1024 * 1024)
                 return Miss();
+            // The stored reference sent straight back is not a face in front of a camera — it is the one
+            // picture certain to score 100, and whoever may look at the reference can download it. Refused
+            // and counted like any near-miss. (A re-encoded copy is not caught by this; the role rule above
+            // is what keeps the people who can download it out.)
+            if (selfie.AsSpan().SequenceEqual(refBytes))
+            {
+                _cache.Set(faceLockKey, fails + 1, FaceVerifyLockWindow);
+                return Miss();
+            }
             outcome = await _faceMatch.CompareAsync(refBytes, selfie, HttpContext.RequestAborted);
         }
         catch (Exception ex)

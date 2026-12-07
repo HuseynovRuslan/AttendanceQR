@@ -42,6 +42,12 @@ public class AdminDeviceBindingController : ControllerBase
 
     // GET /api/admin/device-bindings — every active binding, newest first, so a freshly adopted
     // device is at the top where an admin will actually see it.
+    //
+    // Never the device fingerprint itself (full audit 06.12.2026, SEC-004). It is the value a phone
+    // proves possession with — at the scan, and as one of the two factors of self-service PIN recovery
+    // (forgot-pin/verify) — so a list that printed it handed every admin, and every manager for their
+    // branch, one half of somebody else's credential. Nothing on the screen needs it: a row is named
+    // by its id, and a handset by the label and the times.
     [Permission(AccessPermissions.DevicesView)]
     [HttpGet]
     public async Task<IActionResult> List()
@@ -59,7 +65,6 @@ public class AdminDeviceBindingController : ControllerBase
                 employeeId = e.Id,
                 employeeName = e.FullName,
                 deviceLabel = d.DeviceLabel,
-                deviceFingerprint = d.DeviceFingerprint,
                 boundVia = d.BoundVia.ToString(),
                 boundAtUtc = d.BoundAtUtc,
                 lastSeenAtUtc = d.LastSeenAtUtc
@@ -99,6 +104,10 @@ public class AdminDeviceBindingController : ControllerBase
                 bindingId = d.Id, employeeId = e.Id, e.FullName, e.Position, e.CanShareDevice,
             }).ToListAsync(ct);
 
+        // Grouped by the fingerprint here, on the server, and the fingerprint stays here: the handset is
+        // named to the screen by one of its own bindings (deviceKey), which is also what revoke-all takes.
+        // See List for why the raw value never leaves (SEC-004). The key is a binding the caller can see —
+        // the rows were already narrowed to their branches above.
         var devices = rows
             .GroupBy(r => r.DeviceFingerprint)
             .Where(g => g.Select(r => r.employeeId).Distinct().Count() > 1)
@@ -106,7 +115,7 @@ public class AdminDeviceBindingController : ControllerBase
             .OrderByDescending(g => g.Select(r => r.employeeId).Distinct().Count())
             .Select(g => new
             {
-                fingerprint = g.Key,
+                deviceKey = g.Min(r => r.bindingId),
                 // The label comes from the user agent, so every binding on one handset agrees; taking
                 // the first is not a guess.
                 label = g.First().DeviceLabel,
@@ -142,15 +151,26 @@ public class AdminDeviceBindingController : ControllerBase
     /// This does NOT sign anyone out. Bumping TokenVersion would, and mass sign-out is the one thing
     /// this product does not do: the people on a shared phone are the people who cannot re-enter a PIN.
     /// Revoking the bindings stops that handset scanning while every account stays exactly as it was.
+    ///
+    /// The handset is named by one of its bindings (the deviceKey from GET shared), not by its fingerprint,
+    /// which no longer leaves the server (SEC-004, see List). Any binding on the handset will do; scope is
+    /// decided per account below, never from how the key was obtained.
     /// </summary>
     [Permission(AccessPermissions.DevicesRevoke)]
     [HttpPost("device/revoke-all")]
-    public async Task<IActionResult> RevokeDevice([FromQuery] string fingerprint)
+    public async Task<IActionResult> RevokeDevice([FromQuery] Guid? bindingId)
     {
-        if (string.IsNullOrWhiteSpace(fingerprint))
-            return BadRequest(new { error = "FingerprintRequired" });
+        if (bindingId is null || bindingId == Guid.Empty)
+            return BadRequest(new { error = "DeviceRequired" });
 
         var ct = HttpContext.RequestAborted;
+        var fingerprint = await _db.DeviceBindings
+            .Where(d => d.Id == bindingId.Value)
+            .Select(d => d.DeviceFingerprint)
+            .FirstOrDefaultAsync(ct);
+        if (string.IsNullOrEmpty(fingerprint))
+            return NotFound(new { error = "DeviceNotFound" });
+
         var bindings = await _db.DeviceBindings
             .Where(d => d.DeviceFingerprint == fingerprint && d.RevokedAtUtc == null)
             .ToListAsync(ct);

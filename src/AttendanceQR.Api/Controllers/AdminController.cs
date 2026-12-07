@@ -436,8 +436,12 @@ public class AdminController : ControllerBase
 
     // Photo audit: clear ONE employee's reference selfie so their next check-in re-seeds it with the
     // correct face. Needed because the reference is auto-seeded from the first check-in photo — if
-    // that first scan was an admin's (their face), the reference is wrong. Nulling the key is enough:
-    // the next check-in overwrites the object at reference/{id}.
+    // that first scan was an admin's (their face), the reference is wrong.
+    //
+    // The cleared picture is deleted too. It used to be overwritten in place by the next seed; every
+    // reference is an object of its own now (SEC-020, ReferencePhoto), so nothing would ever replace it,
+    // and a face nobody uses must not stay in the bucket — the account-deletion page promises it goes.
+    // Best-effort and after the row is saved: a storage hiccup never undoes the reset.
     [Permission(AccessPermissions.EmployeesReferencePhoto)]
     [HttpPost("{id:guid}/reset-reference-photo")]
     public async Task<IActionResult> ResetReferencePhoto(Guid id)
@@ -446,10 +450,25 @@ public class AdminController : ControllerBase
         if (employee is null)
             return NotFound(new { error = "EmployeeNotFound" });
 
+        var cleared = employee.ReferencePhotoKey;
         employee.ReferencePhotoKey = null;
         employee.ReferencePhotoTakenAtUtc = null;
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        if (!string.IsNullOrEmpty(cleared))
+            await DeleteClearedReferencesAsync([cleared]);
         return Ok(new { id = employee.Id });
+    }
+
+    private async Task DeleteClearedReferencesAsync(IReadOnlyCollection<string> keys)
+    {
+        try
+        {
+            await _photoStorage.DeleteObjectsAsync(keys, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Reference reset: {Count} cleared picture(s) could not be deleted", keys.Count);
+        }
     }
 
     // Bulk version — clears every employee's reference selfie in one shot (e.g. all references were
@@ -461,12 +480,16 @@ public class AdminController : ControllerBase
         var employees = await _db.Employees
             .Where(e => e.ReferencePhotoKey != null)
             .ToListAsync(HttpContext.RequestAborted);
+        var cleared = employees.Select(e => e.ReferencePhotoKey!).Where(k => k.Length > 0).ToList();
         foreach (var e in employees)
         {
             e.ReferencePhotoKey = null;
             e.ReferencePhotoTakenAtUtc = null;
         }
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        // Deleted as well — see ResetReferencePhoto.
+        if (cleared.Count > 0)
+            await DeleteClearedReferencesAsync(cleared);
         return Ok(new { reset = employees.Count });
     }
 

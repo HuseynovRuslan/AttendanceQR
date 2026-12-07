@@ -1190,8 +1190,11 @@ export interface PendingDeviceChange {
   requestId: string
   employeeId: string
   employeeName: string
-  currentDeviceFingerprint: string | null
-  newDeviceFingerprint: string
+  /** A short one-way tag of the device on the account now — never the device id itself, which is half
+   *  of a PIN-recovery credential and does not leave the server. */
+  currentDeviceTag: string | null
+  /** The same tag for the device asking to be added. */
+  newDeviceTag: string | null
   requestedAtUtc: string
   /** New devices this person arrived with in the last 30 days, adopted at a poster or approved. */
   recentNewDevices: number
@@ -1251,7 +1254,6 @@ export interface DeviceBinding {
   employeeId: string
   employeeName: string
   deviceLabel: string | null
-  deviceFingerprint: string
   /** How the binding came to exist — "AutoBind" is the one worth a second look. */
   boundVia: 'Activation' | 'AutoBind' | 'AdminApproval'
   boundAtUtc: string
@@ -1267,7 +1269,9 @@ export function getDeviceBindings() {
 /** A handset carrying more than one employee — a brigade's shared phone. Invisible until now: every
  *  device limit is per EMPLOYEE, so nothing bounded or displayed how many accounts one phone held. */
 export interface SharedDevice {
-  fingerprint: string
+  /** One of the handset's bindings — names the handset for revoke-all. The device id itself stays on the
+   *  server. */
+  deviceKey: string
   label: string | null
   accountCount: number
   lastSeenAtUtc: string | null
@@ -1289,9 +1293,9 @@ export function getSharedDevices() {
 
 /** Revoke every account on one handset — the answer to a lost brigade phone. Does NOT sign anyone
  *  out; it stops that device scanning and leaves every account exactly as it was. */
-export function revokeSharedDevice(fingerprint: string) {
+export function revokeSharedDevice(deviceKey: string) {
   return apiRequest<{ revoked: number } | { error: string }>(
-    `/api/admin/device-bindings/device/revoke-all?fingerprint=${encodeURIComponent(fingerprint)}`,
+    `/api/admin/device-bindings/device/revoke-all?bindingId=${encodeURIComponent(deviceKey)}`,
     { method: 'POST' },
   )
 }
