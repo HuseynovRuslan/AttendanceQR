@@ -264,6 +264,12 @@ public class EmployeeDeletePurgesPhotosTests
         var day = await h.Db.AttendanceRecords.SingleAsync();
         day.CheckOutAtUtc = DateTime.UtcNow;
         day.CheckOutPhotoKey = $"checkins/2026/08/10/{h.EmployeeId}/exit.jpg";
+        // A later check-out's selfie still in the queue: their face as bytes in the database, under no foreign key.
+        h.Db.PendingCheckOutPhotos.Add(new PendingCheckOutPhoto
+        {
+            TenantId = TenantId, RecordId = Guid.NewGuid(), EmployeeId = h.EmployeeId, Bytes = [0xFF, 0xD8, 0xFF],
+            NextAttemptUtc = DateTime.UtcNow,
+        });
         await h.Db.SaveChangesAsync();
         var arrival = day.CheckInPhotoKey!;
 
@@ -272,6 +278,7 @@ public class EmployeeDeletePurgesPhotosTests
         Assert.Contains(arrival, h.Photos.Deleted);
         Assert.Contains($"checkins/2026/08/10/{h.EmployeeId}/exit.jpg", h.Photos.Deleted);
         Assert.False(await h.Db.Employees.AnyAsync(e => e.Id == h.EmployeeId));
+        Assert.False(await h.Db.PendingCheckOutPhotos.AnyAsync(p => p.EmployeeId == h.EmployeeId));
     }
 
     [Fact]

@@ -1536,6 +1536,9 @@ public class AdminController : ControllerBase
             .Where(v => v.EmployeeId == id && v.PhotoKey != null)
             .Select(v => v.PhotoKey!)
             .ToListAsync());
+        // «Çıxış selfisi» not yet in storage: the bytes wait in PendingCheckOutPhotos, which names the person by no
+        // foreign key — nothing else would take them with the person. Removed in the same save as everything else.
+        _db.PendingCheckOutPhotos.RemoveRange(await _db.PendingCheckOutPhotos.Where(p => p.EmployeeId == id).ToListAsync());
 
         // Their own rows go with them; rows they merely reviewed or resolved belong to someone else — kept,
         // with the name cleared (as the database does for AuditLogs). Removals first, so a request they
@@ -1596,6 +1599,8 @@ public class AdminController : ControllerBase
             return NotFound(new { error = "EmployeeNotFound" });
 
         var recordsDeleted = await _db.AttendanceRecords.Where(a => a.EmployeeId == id).ExecuteDeleteAsync();
+        // Exit selfies still waiting for those records: bytes in the database under no foreign key.
+        await _db.PendingCheckOutPhotos.Where(p => p.EmployeeId == id).ExecuteDeleteAsync();
         var summariesDeleted = await _db.DailySummaries.Where(d => d.EmployeeId == id).ExecuteDeleteAsync();
         return Ok(new { attendanceRecordsDeleted = recordsDeleted, summariesDeleted });
     }

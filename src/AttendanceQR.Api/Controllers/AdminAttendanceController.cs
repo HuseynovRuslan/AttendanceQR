@@ -430,6 +430,7 @@ public class AdminAttendanceController : ControllerBase
             }
             var beforeOut = record.CheckOutAtUtc;
             record.CheckOutAtUtc = null;
+            await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record);
             var requesterId = User.EmployeeId();
             record.ManualByEmployeeId = requesterId; // undoing a check-out is a manual touch
             if (self == SelfCorrectionAnswer.Apply)
@@ -817,6 +818,8 @@ public class AdminAttendanceController : ControllerBase
 
         // The arrival's selfie and, where the exit face check took one, the check-out's — two objects.
         var photoKeys = new[] { record.CheckInPhotoKey, record.CheckOutPhotoKey }.OfType<string>().ToArray();
+        // An exit selfie still waiting in the queue is this record's too — bytes in the database, under no foreign key.
+        _db.PendingCheckOutPhotos.RemoveRange(await _db.PendingCheckOutPhotos.Where(p => p.RecordId == record.Id).ToListAsync());
         _db.AttendanceRecords.Remove(record);
         await PlanRebuilds.SaveWithNotesAsync(_db, [date], default);
 
@@ -965,8 +968,12 @@ public class AdminAttendanceController : ControllerBase
                 record.AttendanceDate, shift.HoursOn(record.AttendanceDate).Start, shift.LateThresholdMinutes,
                 checkIn.Value, _timeZone);
         }
-        if (checkOut is not null)
+        if (checkOut is not null && checkOut != record.CheckOutAtUtc)
+        {
             record.CheckOutAtUtc = checkOut;
+            // A typed check-out is not the one an exit selfie was taken at: its verdict goes, and a queued selfie with it.
+            await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record);
+        }
         record.ManualByEmployeeId = manualBy; // this record was touched by hand — attribute it
     }
 
@@ -1112,6 +1119,7 @@ public class AdminAttendanceController : ControllerBase
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });
                     record.CheckOutAtUtc = null;
+                    await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record, ct);
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
                 else

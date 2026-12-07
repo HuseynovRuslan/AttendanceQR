@@ -127,6 +127,26 @@ public class ExitFaceCheckTests
         }
     }
 
+    [Theory]
+    [InlineData(7)]       // a JPEG's first and last marks and nothing between — not a photo of anybody
+    [InlineData(4096)]    // a photo's size, but zeros: no image header at all
+    public async Task What_is_not_a_photograph_is_not_kept_and_the_check_out_stands(int size)
+    {
+        using var h = await AtWorkAsync(exitCheck: true);
+        var bytes = size == 7 ? new byte[] { 0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9 } : new byte[size];
+
+        var answer = await h.Controller.Scan(h.Scan() with { PhotoBase64 = Convert.ToBase64String(bytes) });
+
+        // The check-out is the pay record: it goes. What came with it is not stored, not queued, and never judged.
+        Assert.Equal("CheckOut", Field(answer, "action"));
+        Assert.Equal(false, Field(answer, "exitPhotoStored"));
+        var day = await h.Db.AttendanceRecords.SingleAsync();
+        Assert.NotNull(day.CheckOutAtUtc);
+        Assert.Equal(ExitPhotoMissing.Invalid, day.CheckOutPhotoMissing);
+        Assert.Equal(FaceMatchStatus.NotChecked, day.CheckOutFaceMatchStatus);
+        Assert.Empty(h.Db.PendingCheckOutPhotos);
+    }
+
     [Fact]
     public async Task Somebody_exempt_from_photos_is_not_asked_for_one_at_the_exit_either()
     {
@@ -163,7 +183,7 @@ public class ExitFaceCheckTests
         day.CheckOutAtUtc = null;                       // «çıxışı geri al» — an admin's undo
         await h.Db.SaveChangesAsync();
 
-        byte[] second = [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
+        byte[] second = [0xFF, 0xD8, 0xFF, .. Enumerable.Repeat((byte)0x33, 2000), 0xFF, 0xD9];
         var answer = await h.Controller.Scan(h.Scan() with { PhotoBase64 = Convert.ToBase64String(second) });
 
         Assert.Equal("CheckOut", Field(answer, "action"));
@@ -402,15 +422,7 @@ public class ExitFaceCheckTests
             await db.SaveChangesAsync();
         }
 
-        var services = new ServiceCollection();
-        services.AddScoped<TenantContext>();
-        services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<TenantContext>());
-        services.AddScoped(sp => w.Context(sp.GetRequiredService<ITenantContext>()));
-        services.AddSingleton<IFaceMatchService>(face);
-        services.AddSingleton<IPhotoStorageService>(photos);
-        using var provider = services.BuildServiceProvider();
-        await new CheckOutPhotoWorker(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<CheckOutPhotoWorker>.Instance)
-            .SweepAsync(CancellationToken.None);
+        await SweepAsync(w, face, photos);
 
         using (var a = w.Context(AccessWorld.TenantA))
         {
@@ -427,6 +439,88 @@ public class ExitFaceCheckTests
             Assert.Empty(b.PendingCheckOutPhotos);
         }
         Assert.Equal(1, face.Calls);
+    }
+
+    [Fact]
+    public async Task A_company_switched_off_entirely_has_its_queue_stored_and_never_judged()
+    {
+        // A suspended company keeps its switch as it was — and the sweep still empties its queue: the selfie is put
+        // away under retention like any other, but no face call is paid for a company that is not running.
+        using var w = new AccessWorld();
+        var face = new SiteVisitTests.FakeFace { Compare = () => new FaceMatchOutcome(95, 1, FaceMatchStatus.Ok) };
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var queued = SeedExit(w, AccessWorld.TenantA, w.E1, photos, DateTime.UtcNow.AddMinutes(-1));
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            var company = db.Tenants.Single(t => t.Id == AccessWorld.TenantA);
+            company.EnabledFeatures = TenantFeatures.ExitFaceCheck;
+            company.IsActive = false;
+            db.Employees.Single(e => e.Id == w.E1).ReferencePhotoKey = photos.Put("reference/e1.webp");
+            await db.SaveChangesAsync();
+        }
+
+        await SweepAsync(w, face, photos);
+
+        using var a = w.Context(AccessWorld.TenantA);
+        var day = a.AttendanceRecords.AsNoTracking().Single(r => r.Id == queued);
+        Assert.NotNull(day.CheckOutPhotoKey);
+        Assert.Equal(FaceMatchStatus.NotChecked, day.CheckOutFaceMatchStatus);
+        Assert.Empty(a.PendingCheckOutPhotos);
+        Assert.Equal(0, face.Calls);
+    }
+
+    // ---- a check-out changed by hand --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_check_out_typed_or_cleared_by_hand_drops_the_exit_verdict_and_the_selfie_still_waiting()
+    {
+        // The verdict was about the moment the selfie was taken. A time somebody typed is not that moment — so the
+        // verdict goes (null: «the check did not apply», as on any hand-made check-out), the photograph no longer opens
+        // as evidence against it, and a selfie still in the queue cannot land on the typed time later.
+        using var w = new AccessWorld();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var now = DateTime.UtcNow;
+        var judged = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-2), stored: true,
+            verdict: FaceMatchStatus.Mismatch, score: 41);
+        var waiting = SeedExit(w, AccessWorld.TenantA, w.E2, photos, now.AddDays(-1));
+        SwitchOn(w);
+        var admin = Corrector(w, w.Admin1, photos);
+
+        var typedOut = now.AddDays(-2).AddHours(-1);
+        Assert.IsType<OkObjectResult>(await admin.Update(judged, new AdminAttendanceUpdateRequest(null, typedOut, "Düzəliş")));
+        Assert.IsType<OkObjectResult>(await Corrector(w, w.Admin1, photos).ClearCheckOut(waiting, new AttendanceCorrectionRequest("Səhv çıxış")));
+
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            var typed = db.AttendanceRecords.AsNoTracking().Single(r => r.Id == judged);
+            Assert.Equal(typedOut, typed.CheckOutAtUtc);
+            Assert.Null(typed.CheckOutFaceMatchStatus);
+            Assert.Null(typed.CheckOutFaceMatchScore);
+            // The photograph itself is still kept under retention, and the deletes still find it by this key.
+            Assert.NotNull(typed.CheckOutPhotoKey);
+
+            var cleared = db.AttendanceRecords.AsNoTracking().Single(r => r.Id == waiting);
+            Assert.Null(cleared.CheckOutAtUtc);
+            Assert.Null(cleared.CheckOutFaceMatchStatus);
+            Assert.Empty(db.PendingCheckOutPhotos);
+        }
+        Assert.Equal("NotFlagged", Error(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(judged)));
+    }
+
+    [Fact]
+    public async Task A_record_deleted_by_hand_takes_its_waiting_selfie_with_it()
+    {
+        using var w = new AccessWorld();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var waiting = SeedExit(w, AccessWorld.TenantA, w.E1, photos, DateTime.UtcNow.AddDays(-1));
+        var other = SeedExit(w, AccessWorld.TenantA, w.E2, photos, DateTime.UtcNow.AddDays(-1));
+
+        Assert.IsType<OkObjectResult>(await Corrector(w, w.Admin1, photos).Delete(waiting, new AttendanceCorrectionRequest("Səhv qeyd")));
+
+        using var db = w.Context(AccessWorld.TenantA);
+        Assert.False(db.AttendanceRecords.Any(r => r.Id == waiting));
+        // Its selfie, bytes in the database under no foreign key, goes with it; somebody else's stays in the queue.
+        Assert.Equal(other, Assert.Single(db.PendingCheckOutPhotos).RecordId);
     }
 
     // ---- the photograph, for a manager ------------------------------------------------------------------------------
@@ -570,6 +664,40 @@ public class ExitFaceCheckTests
             });
         db.SaveChanges();
         return record.Id;
+    }
+
+    /// <summary>One pass of the background worker over every company, as the host runs it.</summary>
+    private static async Task SweepAsync(AccessWorld w, IFaceMatchService face, IPhotoStorageService photos)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<TenantContext>();
+        services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<TenantContext>());
+        services.AddScoped(sp => w.Context(sp.GetRequiredService<ITenantContext>()));
+        services.AddSingleton(face);
+        services.AddSingleton(photos);
+        using var provider = services.BuildServiceProvider();
+        await new CheckOutPhotoWorker(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<CheckOutPhotoWorker>.Instance)
+            .SweepAsync(CancellationToken.None);
+    }
+
+    /// <summary>The attendance desk of company A — the edit, clear-checkout and delete screens — as <paramref name="who"/>.</summary>
+    private static AdminAttendanceController Corrector(AccessWorld w, Guid who, IPhotoStorageService photos) =>
+        new(w.Context(AccessWorld.TenantA), new NoSummary(), new FaceMatchQueue(), photos,
+            NullLogger<AdminAttendanceController>.Instance, new AppOptions { TimeZone = "Asia/Baku" })
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim("sub", who.ToString()), new Claim("role", "Admin")], "test")),
+                },
+            },
+        };
+
+    private sealed class NoSummary : IDailySummaryService
+    {
+        public Task<int> GenerateForDateAsync(DateOnly date, CancellationToken ct = default) => Task.FromResult(0);
     }
 
     private static void SwitchOn(AccessWorld w)

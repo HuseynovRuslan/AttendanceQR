@@ -1,11 +1,18 @@
+using System.Security.Claims;
+using AttendanceQR.Api.Controllers;
 using AttendanceQR.Api.Jobs;
+using AttendanceQR.Application.Common;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
 using AttendanceQR.Infrastructure.Persistence;
+using AttendanceQR.Infrastructure.Security;
 using AttendanceQR.Infrastructure.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Xunit;
 using static AttendanceQR.Application.Tests.Postgres.PgScanRig;
 
@@ -123,6 +130,50 @@ public class ExitFaceCheckPgTests
     }
 
     /// <summary>The rig's company with the module switched on, and its first employee checked in at 08:00.</summary>
+    [PgFact]
+    public async Task Resetting_a_persons_attendance_takes_their_waiting_selfies_and_nobody_elses()
+    {
+        // «Davamiyyəti sıfırla» deletes in SQL (ExecuteDelete), which the in-memory store cannot run: the queue's bytes
+        // sit under no foreign key, so without their own delete they would outlive the records they belonged to.
+        await using var rig = await CheckedInWithTheModuleOnAsync();
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning, rig.OtherEmployeeId)
+                .Scan(rig.Scan(Guid.NewGuid(), fingerprint: "device-fp-2"))));
+        foreach (var (who, phone) in new[] { (rig.EmployeeId, "device-fp-1"), (rig.OtherEmployeeId, "device-fp-2") })
+        {
+            await using var db = rig.Db();
+            var answer = await rig.Controller(db, Evening, who)
+                .Scan(rig.Scan(Guid.NewGuid(), fingerprint: phone, photoBase64: Convert.ToBase64String(Selfie)));
+            Assert.Equal("CheckOut", Action(answer));
+        }
+
+        await using (var db = rig.Db())
+        {
+            var admin = new AdminController(
+                db, Options.Create(new InvitationOptions()), new PasswordHasher(),
+                new MemoryCacheLoginLockoutStore(new Microsoft.Extensions.Caching.Memory.MemoryCache(
+                    new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions())),
+                new AppOptions { TimeZone = "Asia/Baku" }, new AttendanceQR.Application.Tests.SiteVisitTests.MemoryPhotos(),
+                NullLogger<AdminController>.Instance)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity(
+                            [new Claim("sub", Guid.NewGuid().ToString()), new Claim("role", "Admin")], "test")),
+                    },
+                },
+            };
+            Assert.IsType<OkObjectResult>(await admin.ResetAttendance(rig.EmployeeId));
+        }
+
+        await using var check = rig.Db();
+        Assert.False(await check.AttendanceRecords.AnyAsync(r => r.EmployeeId == rig.EmployeeId));
+        var left = await check.PendingCheckOutPhotos.AsNoTracking().SingleAsync();
+        Assert.Equal(rig.OtherEmployeeId, left.EmployeeId);
+    }
+
     private static async Task<PgScanRig> CheckedInWithTheModuleOnAsync()
     {
         var rig = await CreateAsync();

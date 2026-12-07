@@ -2100,8 +2100,11 @@ public class AttendanceController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(_exitAsk.Photo))
             return (true, null, ExitPhotoMissing.FromClient(_exitAsk.Reason));
+        // A photograph by its first bytes and its size, as a site visit's selfie is held to: anything else is not stored,
+        // not sent to storage as a JPEG and not offered to the face service seven times — the check-out reads «invalid».
         var bytes = DecodeImage(_exitAsk.Photo);
-        return bytes.Length is > 0 and <= 2 * 1024 * 1024
+        return bytes.Length is >= SiteVisits.SiteVisitRules.PhotoMinBytes and <= SiteVisits.SiteVisitRules.PhotoMaxBytes
+               && SiteVisits.SiteVisitRules.LooksLikeImage(bytes)
             ? (true, bytes, null)
             : (true, null, ExitPhotoMissing.Invalid);
     }

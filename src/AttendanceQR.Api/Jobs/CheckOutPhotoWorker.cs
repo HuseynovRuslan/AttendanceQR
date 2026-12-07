@@ -11,7 +11,7 @@ namespace AttendanceQR.Api.Jobs;
 /// <summary>
 /// Takes exit selfies («çıxış selfisi», TenantFeatures.ExitFaceCheck) through to a verdict: into storage, then past the
 /// face check. The durable queue is <see cref="PendingCheckOutPhoto"/> — the database, so a deploy or a restart loses
-/// nothing — swept every half minute for every active company, oldest due first.
+/// nothing — swept every half minute for every company, oldest due first.
 ///
 /// Apart from the check-in's queue and FaceMatchWorker on purpose: those stamp the CHECK-IN photo and verdict, and the
 /// exit's own columns, object and schedule keep the arrival's audit exactly as it was.
@@ -53,12 +53,14 @@ public sealed class CheckOutPhotoWorker(IServiceScopeFactory scopes, ILogger<Che
         List<(Guid Id, bool On)> tenants;
         using (var scope = scopes.CreateScope())
         {
+            // Every company, the switched-off ones too: a deactivated company's queue is finished like a company that
+            // switched the module off — stored, never compared — instead of keeping its selfies' bytes in the database
+            // for good. Only an active company with the module on is sent to the face service.
             var rows = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Tenants.AsNoTracking()
-                .Where(t => t.IsActive)
-                .Select(t => new { t.Id, t.EnabledFeatures })
+                .Select(t => new { t.Id, t.IsActive, t.EnabledFeatures })
                 .ToListAsync(ct);
             tenants = rows
-                .Select(t => (t.Id, TenantFeatures.IsEnabled(null, t.EnabledFeatures, TenantFeatures.ExitFaceCheck)))
+                .Select(t => (t.Id, t.IsActive && TenantFeatures.IsEnabled(null, t.EnabledFeatures, TenantFeatures.ExitFaceCheck)))
                 .ToList();
         }
 
@@ -121,6 +123,22 @@ public sealed class CheckOutPhotoCheck(
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(source, hash);
         return new Guid(hash[..16]);
+    }
+
+    /// <summary>
+    /// A check-out cleared, or replaced by a time somebody typed, is no longer the one the exit selfie was taken at. Its
+    /// verdict, score and missing-reason go (null — «the check did not apply», as for any check-out made by hand), and a
+    /// selfie still waiting in the queue is dropped, so the worker cannot hang a verdict on the typed time later. The
+    /// stored photograph's key stays on the record: it is still under retention, and the record and employee deletes
+    /// still find it to remove. Not saved here — it goes in the caller's save, with the change it follows.
+    /// </summary>
+    public static async Task ForgetAsync(AppDbContext db, AttendanceRecord record, CancellationToken ct = default)
+    {
+        record.CheckOutFaceMatchStatus = null;
+        record.CheckOutFaceMatchScore = null;
+        record.CheckOutPhotoMissing = null;
+        var waiting = await db.PendingCheckOutPhotos.Where(p => p.RecordId == record.Id).ToListAsync(ct);
+        db.PendingCheckOutPhotos.RemoveRange(waiting);
     }
 
     /// <summary>The rows due now, oldest first. Returns how many it looked at.</summary>
