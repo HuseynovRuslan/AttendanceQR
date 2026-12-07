@@ -434,6 +434,29 @@ public class Dat001AdminEditUnboundedSpanReproTests
         Assert.Equal(Local(D.AddDays(-3), 18), w.Row(forgotten.Id).CheckOutAtUtc);
     }
 
+    [Fact]
+    public async Task A_check_out_is_undone_only_on_a_check_in_the_next_scan_could_close()
+    {
+        // A row filed under D with its check-in typed at 13:00 the day before — inside the window a closed row may have,
+        // so stored. Its check-out undone, the person's scan at 18:00 on D would close it: 29 hours, and a scan's check-out
+        // judges no length. Refused; the real check-out is typed instead.
+        using var w = new World();
+        var early = w.Record(w.WorkerId, D, Local(D.AddDays(-1), 13), Local(D.AddDays(-1), 22));
+
+        Refused(await w.Desk().ClearCheckOut(early.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.CheckInOutsideDay);
+        Assert.Equal(Local(D.AddDays(-1), 22), w.Row(early.Id).CheckOutAtUtc);
+        Assert.Empty(w.Audit());
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(early.Id, new AdminAttendanceUpdateRequest(null, Local(D.AddDays(-1), 22, 30), Why)));
+
+        // An accidental scan-out after a scan's own check-in is undone as before — and so is a night's, filed after midnight.
+        var tapped = w.Record(w.WorkerId, D.AddDays(1), Local(D.AddDays(1), 9), Local(D.AddDays(1), 9, 2));
+        Assert.IsType<OkObjectResult>(await w.Desk().ClearCheckOut(tapped.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.Null(w.Row(tapped.Id).CheckOutAtUtc);
+        var lateNight = w.Record(w.NightWorkerId, D, Local(D.AddDays(1), 0, 40), Local(D.AddDays(1), 0, 45));
+        Assert.IsType<OkObjectResult>(await w.Desk().ClearCheckOut(lateNight.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.Null(w.Row(lateNight.Id).CheckOutAtUtc);
+    }
+
     // ─────────────────────────── what the edit screens send ───────────────────────────
 
     [Fact]

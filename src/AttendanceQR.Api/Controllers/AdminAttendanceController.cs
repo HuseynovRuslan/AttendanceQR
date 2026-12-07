@@ -460,6 +460,9 @@ public class AdminAttendanceController : ControllerBase
             // same refusal, and the person asking can do something about it now.
             if (await AnotherStretchOpenAsync(record))
                 return Conflict(new { error = AnotherBlockOpen });
+            // DAT-001. The record is closed again by the person's next scan, and a scan's check-out judges no length.
+            if (ReopenedOffItsDay(record))
+                return BadRequest(new { error = ManualTimeRules.CheckInOutsideDay });
 
             var before = Times(record);
             var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1144,6 +1147,9 @@ public class AdminAttendanceController : ControllerBase
                     // The request was filed while no other stretch was open; one may have opened since.
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });
+                    // DAT-001, asked at approval too: a request filed before the rule is held to it.
+                    if (ReopenedOffItsDay(record))
+                        return BadRequest(new { error = ManualTimeRules.CheckInOutsideDay });
                     record.CheckOutAtUtc = null;
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
@@ -1268,6 +1274,19 @@ public class AdminAttendanceController : ControllerBase
 
     private static bool IsSecondOpenStretch(DbUpdateException ex) =>
         ChangeRequestDesk.UniqueViolation(ex) == OneOpenPerDayIndex;
+
+    /// <summary>
+    /// DAT-001: whether undoing this record's check-out would leave open a check-in no scan could have filed. A
+    /// reopened record is closed by the person's next scan, and a scan's check-out judges no length; so it must hold
+    /// what a record left open by hand must — a check-in on its own date, up to noon the day after
+    /// (<see cref="ManualTimeRules.CheckInWindowUtc"/>). A check-in typed onto the evening before is lawful while the
+    /// record is closed (an arrival before midnight), but reopened, the day's scan would close it up to 36 hours later
+    /// and the next morning's up to 48. Every check-in a scan writes passes, so an accidental scan-out can always be
+    /// undone; for the rest the real check-out is typed instead.
+    /// </summary>
+    private bool ReopenedOffItsDay(AttendanceRecord record) =>
+        record.CheckInAtUtc is DateTime checkIn
+        && !ManualTimeRules.CheckInBelongsTo(record.AttendanceDate, checkIn, _timeZone, staysOpen: true);
 
     /// <summary>The 403 for a correction to one's own day, or null when the day is somebody else's. Nobody —
     /// an admin included — corrects the day they are paid for (the owner, 2026-10-15).</summary>
