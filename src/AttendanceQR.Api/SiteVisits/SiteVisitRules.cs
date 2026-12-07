@@ -27,6 +27,29 @@ public static class SiteVisitRules
     /// <summary>A real selfie from the app is tens of kilobytes; anything this small is not a photo of anybody.</summary>
     public const int PhotoMinBytes = 1024;
 
+    /// <summary>The request: a selfie of at most <see cref="PhotoMaxBytes"/> as base64 (a third larger) and a few fields —
+    /// the scan's own limit, not the server's general ten megabytes.</summary>
+    public const int RequestMaxBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Visits one person may send in <see cref="AttemptWindow"/>, counted before anything is paid for — the face
+    /// service, storage, a row, an audit line. A field day's offline queue sent at once fits in it several times over; a
+    /// loop on one account does not. Over it the answer is 429, which the phone's queue keeps and sends again later, so a
+    /// real visit is only ever late, never lost. A visit the server already has is answered before this is counted.
+    /// </summary>
+    public const int MaxAttemptsPerWindow = 60;
+
+    public static readonly TimeSpan AttemptWindow = TimeSpan.FromHours(1);
+
+    /// <summary>Past this the phone's «accuracy» is not a reading but noise: kept as unknown (and so flagged), as the
+    /// scan does.</summary>
+    public const double AccuracyMaxMeters = 100_000;
+
+    /// <summary>The phone's accuracy estimate as stored: a finite reading below <see cref="AccuracyMaxMeters"/>, else
+    /// unknown.</summary>
+    public static double? Accuracy(double? reported) =>
+        reported is double a && double.IsFinite(a) && a is >= 0 and < AccuracyMaxMeters ? a : null;
+
     /// <summary>How long the visit may wait for the face check while the person stands there. Past it, the visit is
     /// recorded as waiting and checked in the background — never lost to a slow service.</summary>
     public static readonly TimeSpan FaceBudget = TimeSpan.FromSeconds(6);
@@ -47,6 +70,7 @@ public static class SiteVisitRules
     public const string PhotoExempt = "PhotoExempt";
     public const string PhotoStoreFailed = "PhotoStoreFailed";
     public const string ClientVisitIdRequired = "ClientVisitIdRequired";
+    public const string TooManyVisits = "TooManyVisits";
 
     /// <summary>
     /// When the visit happened. Online, the server's clock — the person is standing there now. Offline, the phone's

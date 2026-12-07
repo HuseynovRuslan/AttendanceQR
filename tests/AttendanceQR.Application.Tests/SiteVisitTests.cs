@@ -6,14 +6,17 @@ using AttendanceQR.Api.Jobs;
 using AttendanceQR.Api.Multitenancy;
 using AttendanceQR.Api.SiteVisits;
 using AttendanceQR.Application.Common;
+using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
 using AttendanceQR.Infrastructure.Persistence;
 using AttendanceQR.Infrastructure.Services;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -316,10 +319,138 @@ public class SiteVisitTests
         Assert.Equal("AlreadyReviewed", Error(await r.Admin(r.W.M4).ReviewVisit(flagged, new(false, "Gec qaldı"))));
         Assert.Equal("NothingToReview", Error(await r.Admin(r.W.M1).ReviewVisit(verified, new(true))));
         Assert.Equal("OwnVisit", Error(await r.Admin(r.W.M1).ReviewVisit(own, new(true))));
-        // Another manager of the branch may.
-        Assert.IsType<OkObjectResult>(await r.Admin(r.W.M4).ReviewVisit(own, new(false, "Üz uyğun deyil")));
+        // Not a fellow manager, though M4 runs that branch too: a manager's visit is a Structure Manager's or an
+        // Admin's to decide (the owner's hierarchy, LocationScopeRules.FieldVisitReach). The Admin may.
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M4).ReviewVisit(own, new(false, "Üz uyğun deyil")));
+        Assert.Equal(SiteVisitReview.None, r.Visit(own).Review);
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.Admin1, "Admin").ReviewVisit(own, new(false, "Üz uyğun deyil")));
         Assert.Equal(SiteVisitReview.Rejected, r.Visit(own).Review);
     }
+
+    [Fact]
+    public async Task A_manager_reads_the_staff_at_their_branches_never_an_admins_or_a_fellow_managers_visits()
+    {
+        using var r = new Rig();
+        var staff = r.Store(r.W.E1, r.W.B1, SiteVisitFaceStatus.Mismatch);
+        var admin = r.Store(r.W.Admin1, r.W.B1, SiteVisitFaceStatus.Mismatch);   // an Admin whose home is M1's branch
+        var fellow = r.Store(r.W.M2, r.W.B2, SiteVisitFaceStatus.Mismatch);      // a manager at a branch M1 runs too
+        var own = r.Store(r.W.M1, r.W.B1, SiteVisitFaceStatus.Verified);
+
+        Assert.Equal(new HashSet<Guid> { staff, own }, (await r.ListAsync(r.W.M1, "Manager")).Select(v => v.Id).ToHashSet());
+        // Nor the face, nor a decision, nor a place in the badge — the branch alone used to open all three.
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M1).Photo(admin));
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M1).Photo(fellow));
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M1).ReviewVisit(admin, new(false, "Rədd")));
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M1).ReviewVisit(fellow, new(false, "Rədd")));
+        Assert.Equal(1, Count(await r.Admin(r.W.M1).ReviewCount()));
+        Assert.Equal(SiteVisitReview.None, r.Visit(admin).Review);
+        Assert.Equal(SiteVisitReview.None, r.Visit(fellow).Review);
+
+        // The company's administrator reads everybody.
+        Assert.Equal(4, (await r.ListAsync(r.W.Admin1, "Admin")).Count);
+
+        // A Structure Manager over B2 reads the branch manager there — and still never an Admin.
+        GrantStructureManager(r, r.W.M1, r.W.B2);
+        var asStructureManager = (await r.ListAsync(r.W.M1, "Manager")).Select(v => v.Id).ToHashSet();
+        Assert.Contains(fellow, asStructureManager);
+        Assert.DoesNotContain(admin, asStructureManager);
+    }
+
+    [Fact]
+    public async Task A_support_session_reads_the_visits_but_decides_none()
+    {
+        using var r = new Rig();
+        var flagged = r.Store(r.W.E1, r.W.B1, SiteVisitFaceStatus.NoReference);
+
+        Assert.Single(Items(await r.Admin(r.W.Admin1, "Admin", support: true).List(null, null, null, null, null, null)));
+        Assert.Equal("NotDuringImpersonation",
+            Error(await r.Admin(r.W.Admin1, "Admin", support: true).ReviewVisit(flagged, new(true))));
+        Assert.Equal(SiteVisitReview.None, r.Visit(flagged).Review);
+        Assert.Empty(r.Audit(AuditEventType.SiteVisitReviewed));
+    }
+
+    [Fact]
+    public async Task A_loop_on_one_account_is_stopped_before_it_costs_anything_and_a_resend_is_free()
+    {
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        var attempts = new MemoryCache(new MemoryCacheOptions());
+        var first = Guid.NewGuid();
+        Assert.Equal(StatusCodes.Status201Created, Status(await r.RecordAsync(r.W.E1, clientId: first, attempts: attempts)));
+        // Refusals spend the budget too — each one is an audit line.
+        for (var i = 1; i < SiteVisitRules.MaxAttemptsPerWindow; i++)
+            Assert.Equal(StatusCodes.Status422UnprocessableEntity, Status(await r.RecordAsync(r.W.E1, mock: true, attempts: attempts)));
+        var comparisons = r.Face.Calls;
+        var refusals = r.Audit(AuditEventType.SiteVisitRefused).Count;
+
+        var over = await r.RecordAsync(r.W.E1, attempts: attempts);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, Status(over));   // the phone's queue keeps it and retries
+        Assert.Equal(SiteVisitRules.TooManyVisits, Error(over));
+        Assert.Equal(comparisons, r.Face.Calls);
+        Assert.Equal(refusals, r.Audit(AuditEventType.SiteVisitRefused).Count);
+        Assert.Single(r.Visits());
+
+        // A visit the server already has is answered as before: a lost response is not a new attempt.
+        Assert.IsType<OkObjectResult>(await r.RecordAsync(r.W.E1, clientId: first, attempts: attempts));
+        // And the budget is one person's, not the company's.
+        Assert.Equal(StatusCodes.Status201Created, Status(await r.RecordAsync(r.W.E2, attempts: attempts)));
+    }
+
+    [Fact]
+    public void A_visit_request_is_held_to_the_scans_size_not_the_servers_ten_megabytes()
+    {
+        var limit = typeof(SiteVisitsController).GetMethod(nameof(SiteVisitsController.Record))!
+            .GetCustomAttributes(inherit: false).OfType<IRequestSizeLimitMetadata>().Single();
+        Assert.Equal(SiteVisitRules.RequestMaxBytes, limit.MaxRequestBodySize);
+        Assert.Equal(4 * 1024 * 1024, SiteVisitRules.RequestMaxBytes);
+    }
+
+    [Theory]
+    [InlineData(100_000d)]
+    [InlineData(1e300)]
+    public async Task An_accuracy_no_phone_could_mean_is_kept_as_unknown_and_flagged(double reported)
+    {
+        using var r = new Rig();
+        Assert.Equal(StatusCodes.Status201Created, Status(await r.RecordAsync(r.W.E1, accuracy: reported)));
+        var visit = Assert.Single(r.Visits());
+        Assert.Null(visit.AccuracyMeters);
+        Assert.True(visit.LowAccuracy);
+    }
+
+    [Fact]
+    public async Task Without_a_reference_a_face_service_that_cannot_tell_leaves_the_visit_waiting_not_decided()
+    {
+        using var r = new Rig();   // E1 has no reference photo
+        r.Face.Faces = -1;         // the service's «cannot tell»: an error, an open circuit
+
+        Assert.Equal(StatusCodes.Status201Created, Status(await r.RecordAsync(r.W.E1)));
+
+        var visit = Assert.Single(r.Visits());
+        Assert.Equal(SiteVisitFaceStatus.Pending, visit.FaceStatus);   // not NoReference — nothing was checked
+        Assert.Null(visit.FaceCheckedAtUtc);
+        Assert.Equal(r.Now, visit.NextFaceCheckAtUtc);
+    }
+
+    private static int? Status(IActionResult result) => (result as ObjectResult)?.StatusCode;
+
+    /// <summary>A Structure Manager: the structure_operator role, with «fieldvisits.view», over <paramref name="branches"/>.</summary>
+    private static void GrantStructureManager(Rig r, Guid who, params Guid[] branches) => r.Seed(db =>
+    {
+        var role = new AccessRole
+        {
+            Id = Guid.NewGuid(), TenantId = AccessWorld.TenantA, Name = "Struktur operatoru",
+            TemplateKey = AccessRoleTemplates.StructureOperator,
+            Permissions = [AccessPermissions.FieldVisitsView, AccessPermissions.EmployeesView],
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.AccessRoles.Add(role);
+        foreach (var branch in branches)
+            db.RoleAssignments.Add(new RoleAssignment
+            {
+                Id = Guid.NewGuid(), TenantId = AccessWorld.TenantA, EmployeeId = who, AccessRoleId = role.Id,
+                Scope = AccessScopeType.Branch, LocationId = branch, CreatedAtUtc = DateTime.UtcNow,
+            });
+    });
 
     [Fact]
     public async Task A_decision_ends_the_background_check_of_a_waiting_visit()
@@ -634,17 +765,19 @@ public class SiteVisitTests
             Seed(db => db.Employees.Single(e => e.Id == who).ReferencePhotoKey = key);
         }
 
-        public SiteVisitsController Employee(Guid who) =>
-            new(W.Context(AccessWorld.TenantA), NullLogger<SiteVisitsController>.Instance, Face, Photos, Storage, _clock)
+        public SiteVisitsController Employee(Guid who, IMemoryCache? attempts = null) =>
+            new(W.Context(AccessWorld.TenantA), NullLogger<SiteVisitsController>.Instance, Face, Photos, Storage, _clock, attempts)
             { ControllerContext = Ctx(who, "Employee") };
 
-        public AdminSiteVisitsController Admin(Guid who, string role = "Manager") =>
-            new(W.Context(AccessWorld.TenantA), Options, Photos, Storage, _clock) { ControllerContext = Ctx(who, role) };
+        /// <summary><paramref name="support"/>: a support (impersonation) session borrowing <paramref name="who"/>.</summary>
+        public AdminSiteVisitsController Admin(Guid who, string role = "Manager", bool support = false) =>
+            new(W.Context(AccessWorld.TenantA), Options, Photos, Storage, _clock) { ControllerContext = Ctx(who, role, support) };
 
         public Task<IActionResult> RecordAsync(
             Guid who, double lat = 40.41, double lon = 49.87, double? accuracy = 15, bool offline = false,
-            DateTime? capturedAt = null, bool? mock = false, string? note = null, string? photo = null, Guid? clientId = null) =>
-            Employee(who).Record(new SiteVisitRequest(
+            DateTime? capturedAt = null, bool? mock = false, string? note = null, string? photo = null, Guid? clientId = null,
+            IMemoryCache? attempts = null) =>
+            Employee(who, attempts).Record(new SiteVisitRequest(
                 clientId ?? Guid.NewGuid(), lat, lon, accuracy, capturedAt ?? Now, offline, mock, note,
                 photo ?? "data:image/jpeg;base64," + Convert.ToBase64String(Jpeg(4096))));
 
@@ -689,11 +822,15 @@ public class SiteVisitTests
             return db.AuditLogs.AsNoTracking().Where(a => a.EventType == type).ToList();
         }
 
-        private static ControllerContext Ctx(Guid who, string role) => new()
+        private static ControllerContext Ctx(Guid who, string role, bool support = false) => new()
         {
             HttpContext = new DefaultHttpContext
             {
-                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", who.ToString()), new Claim("role", role)], "test")),
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                    support
+                        ? [new Claim("sub", who.ToString()), new Claim("role", role), new Claim("imp", Guid.NewGuid().ToString())]
+                        : [new Claim("sub", who.ToString()), new Claim("role", role)],
+                    "test")),
             },
         };
 

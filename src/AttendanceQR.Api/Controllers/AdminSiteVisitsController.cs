@@ -156,6 +156,9 @@ public class AdminSiteVisitsController : ControllerBase
     {
         var ct = HttpContext.RequestAborted;
         var me = Me;
+        // A support session reads, it does not decide: the decision would be filed under the borrowed admin's name.
+        if (User.IsImpersonating())
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotDuringImpersonation" });
         var note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
         if (!body.Approve && (note is null || note.Length < SiteVisitRules.ReviewNoteMin))
             return BadRequest(new { error = "NoteRequired" });
@@ -170,6 +173,10 @@ public class AdminSiteVisitsController : ControllerBase
         var visit = await _db.SiteVisits.FirstAsync(v => v.Id == id, ct);
         if (visit.EmployeeId == me)
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OwnVisit" });
+        // Reading a visit is not deciding it. Deciding asks what acting on a field visit asks: the visitor is somebody
+        // this caller manages — never an Admin.
+        if (!await LocationScopeRules.CanManageEmployeeAsync(_db, me, User.Role(), visit.EmployeeId, ct))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
         if (visit.Review != SiteVisitReview.None)
             return Conflict(new { error = "AlreadyReviewed" });
         if (visit.FaceStatus == SiteVisitFaceStatus.Verified)
@@ -199,18 +206,36 @@ public class AdminSiteVisitsController : ControllerBase
         return Ok((await SiteVisitViews.ToViewsAsync(_db, [visit], me, now, _retentionDays, ct))[0]);
     }
 
-    /// <summary>The company's visits as far as the caller's scope for <paramref name="permission"/> reaches, by the
-    /// branch each visit was recorded at. Null when it reaches nowhere.</summary>
+    /// <summary>
+    /// The company's visits as far as the caller's scope for <paramref name="permission"/> reaches. Null when it reaches
+    /// nowhere.
+    ///
+    /// Where AND whose. The branch the visit was recorded at must be in reach, and the visitor must be somebody the
+    /// field-visit surface lets this caller read (LocationScopeRules.FieldVisitReach, the owner's hierarchy): the plain
+    /// staff there; a branch manager only for a Structure Manager over that branch, and never another Structure Manager;
+    /// never an Admin. A branch alone said nothing about the person — a manager read, opened and could reject the visits
+    /// of an Admin or a fellow manager whose home was a branch they ran. One's own visits stay in one's list (deciding
+    /// one is refused). An administrator reaches everybody.
+    /// </summary>
     private async Task<IQueryable<SiteVisit>?> ScopedAsync(string permission, CancellationToken ct)
     {
-        var scope = await LocationScopeRules.ScopeAsync(_db, Me, User.Role(), permission, ct);
+        var me = Me;
+        var scope = await LocationScopeRules.ScopeAsync(_db, me, User.Role(), permission, ct);
         if (!scope.Any)
             return null;
         var query = _db.SiteVisits.AsNoTracking();
         if (scope.Company)
             return query;
         var branches = scope.Branches.ToList();
-        return query.Where(v => v.LocationId != null && branches.Contains(v.LocationId.Value));
+        var reach = await LocationScopeRules.FieldVisitReachAsync(_db, me, branches, ct);
+        var timekeepers = reach.TimekeeperBranches.ToList();
+        var structureManagers = reach.StructureManagers.ToList();
+        return query.Where(v => v.EmployeeId == me
+            || (v.LocationId != null && branches.Contains(v.LocationId.Value)
+                && _db.Employees.Any(e => e.Id == v.EmployeeId
+                    && (e.Role == EmployeeRole.Employee
+                        || (e.Role == EmployeeRole.Manager && timekeepers.Contains(v.LocationId.Value)
+                            && !structureManagers.Contains(e.Id))))));
     }
 
     private DateTime StartOfDayUtc(DateOnly day) =>

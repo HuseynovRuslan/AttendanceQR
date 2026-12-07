@@ -8,6 +8,7 @@ using AttendanceQR.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
 namespace AttendanceQR.Api.Controllers;
@@ -35,11 +36,12 @@ public class SiteVisitsController : ControllerBase
     private readonly ILogger<SiteVisitsController> _logger;
     private readonly TimeProvider _clock;
     private readonly int _retentionDays;
+    private readonly IMemoryCache? _attempts;
 
     public SiteVisitsController(
         AppDbContext db, ILogger<SiteVisitsController> logger,
         IFaceMatchService? face = null, IPhotoStorageService? storage = null, IOptions<MinioOptions>? storageOptions = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, IMemoryCache? attempts = null)
     {
         _db = db;
         _face = face;
@@ -47,6 +49,7 @@ public class SiteVisitsController : ControllerBase
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
         _retentionDays = storageOptions?.Value.RetentionDays ?? 90;
+        _attempts = attempts;
     }
 
     private Guid Me => User.EmployeeId();
@@ -69,6 +72,7 @@ public class SiteVisitsController : ControllerBase
 
     // POST /api/site-visits — record a visit. Safe to send again: the same ClientVisitId is the same visit.
     [HttpPost]
+    [RequestSizeLimit(SiteVisitRules.RequestMaxBytes)]
     public async Task<IActionResult> Record([FromBody] SiteVisitRequest body)
     {
         var ct = HttpContext.RequestAborted;
@@ -83,6 +87,11 @@ public class SiteVisitsController : ControllerBase
             .FirstOrDefaultAsync(v => v.EmployeeId == me && v.ClientVisitId == body.ClientVisitId, ct);
         if (existing is not null)
             return Ok(await SingleViewAsync(existing, me, now, ct));
+
+        // Everything below may cost something — a face comparison, an object in storage, a row, an audit line — so a
+        // person's sends are budgeted first (SiteVisitRules.MaxAttemptsPerWindow). 429: the phone keeps it and retries.
+        if (!TakeAttempt(me))
+            return StatusCode(StatusCodes.Status429TooManyRequests, new { error = SiteVisitRules.TooManyVisits });
 
         var employee = await _db.Employees.AsNoTracking().FirstOrDefaultAsync(e => e.Id == me && e.IsActive, ct);
         if (employee is null)
@@ -109,7 +118,7 @@ public class SiteVisitsController : ControllerBase
             return BadRequest(new { error = SiteVisitRules.PhotoInvalid });
 
         var (visitedAt, adjusted) = SiteVisitRules.VisitTime(body.Offline, body.CapturedAtUtc, now);
-        var accuracy = body.AccuracyMeters is double a && double.IsFinite(a) && a >= 0 ? a : (double?)null;
+        var accuracy = SiteVisitRules.Accuracy(body.AccuracyMeters);
         var branch = await _db.Locations.AsNoTracking()
             .Where(l => l.Id == employee.LocationId)
             .Select(l => new { l.Id, l.StructureId })
@@ -201,6 +210,9 @@ public class SiteVisitsController : ControllerBase
                 // Nothing to compare with — but whether a face is there at all is still worth asking while they can
                 // take another one. Never approved automatically: a manager decides.
                 var faces = await _face.DetectFaceCountAsync(photo, budget.Token);
+                // -1: the service could not tell (an error, an open circuit, an image it would not read) — not «no
+                // reference» yet. The visit waits for the background check, which asks again before a manager is.
+                if (faces < 0) return null;
                 if (faces == 0) return SiteVisitRules.NoFace;
                 if (faces > 1) return SiteVisitRules.MultiFace;
                 visit.FaceStatus = SiteVisitFaceStatus.NoReference;
@@ -238,6 +250,20 @@ public class SiteVisitsController : ControllerBase
             _logger.LogInformation(ex, "Site visit face check for {EmployeeId} deferred", employee.Id);
             return null;
         }
+    }
+
+    /// <summary>One send out of this person's budget; false when it is spent. Counted before the work, so a send that
+    /// then fails still spends it — otherwise forcing failures would be a free loop. No cache (a test): no budget.</summary>
+    private bool TakeAttempt(Guid employeeId)
+    {
+        if (_attempts is null)
+            return true;
+        var key = $"sitevisit-attempts:{employeeId:N}";
+        var used = _attempts.TryGetValue(key, out int n) ? n : 0;
+        if (used >= SiteVisitRules.MaxAttemptsPerWindow)
+            return false;
+        _attempts.Set(key, used + 1, SiteVisitRules.AttemptWindow);
+        return true;
     }
 
     /// <summary>A refusal leaves no visit behind, so the attempt itself is the record: who, when and why. No photo.</summary>
