@@ -14,6 +14,7 @@ import { getVoteStatus } from '../api/vote'
 import { getMyAccess } from '../api/me'
 import { useAuth } from '../auth/AuthContext'
 import { useFeatureEnabled } from '../branding/BrandingContext'
+import { COMPANY_FEATURE, useCompanyFeature } from '../lib/companyFeatures'
 import { getDeviceFingerprint } from '../lib/device'
 import { avatarIsStale, dropAvatar, putAvatar } from '../lib/avatar'
 import { fmtDayMonth } from '../lib/format'
@@ -87,6 +88,7 @@ export function MenuPage() {
     return () => { live = false }
   }, [role, employeeId])
   const assistantOn = useFeatureEnabled('assistant')
+  const hourlyLeaveOn = useCompanyFeature(COMPANY_FEATURE.HourlyLeave)
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [totals, setTotals] = useState<ReportTotals | null>(null)
   const [device, setDevice] = useState<MyDeviceStatus | null>(null)
@@ -264,6 +266,8 @@ export function MenuPage() {
         )}
         {/* Only for workers an admin has marked as field workers — a plain office employee never sees it. */}
         {profile?.canFieldCheckIn && <MenuRow to="/field" Icon={IconMapPin} label="Səyyar / Sahə ziyarəti" />}
+        {/* Company opt-in: only where the operator switched hourly leave on for this company. */}
+        {hourlyLeaveOn && <MenuRow to="/hourly-leave" Icon={IconClock} label="Saatlıq icazə" />}
         <MenuRow to="/stats" Icon={IconClock} label="Skan tarixçəsi" />
         {/* This device's push and, for whoever may see others' attendance, which check-ins, check-outs and late
             arrivals they hear about — a page of its own, no longer a faint line under the menu. */}

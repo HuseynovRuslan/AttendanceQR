@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
 import { FEATURE, useFeatureEnabled } from '../../branding/BrandingContext'
+import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { useAccess } from '../../auth/AccessContext'
 import { groupPermissions, SCOPE_LABEL, TEMPLATE_HINT } from '../../lib/accessGroups'
 import { PANEL_PAGES, pagesAfterSwitch, pagesFor } from '../../lib/panelAccess'
@@ -27,6 +28,7 @@ export function MyAreaPage() {
   const switchedOff: Record<string, boolean> = {
     payroll: !useFeatureEnabled(FEATURE.Payroll),
     announcements: !useFeatureEnabled(FEATURE.Announcements),
+    'hourly-leaves': !useCompanyFeature(COMPANY_FEATURE.HourlyLeave),
   }
 
   if (loading && !access) return <div className="muted">Yüklənir…</div>

@@ -96,6 +96,8 @@ const SelfCorrectionsPage = lazyRoute(() => import('./pages/admin/SelfCorrection
 const BulkInvitePage = lazyRoute(() => import('./pages/admin/BulkInvitePage').then(m => ({ default: m.BulkInvitePage })))
 const FieldVisitsAdminPage = lazyRoute(() => import('./pages/admin/FieldVisitsAdminPage').then(m => ({ default: m.FieldVisitsAdminPage })))
 const FieldVisitsPage = lazyRoute(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
+const HourlyLeavePage = lazyRoute(() => import('./pages/HourlyLeavePage').then(m => ({ default: m.HourlyLeavePage })))
+const HourlyLeavesAdminPage = lazyRoute(() => import('./pages/admin/HourlyLeavesAdminPage').then(m => ({ default: m.HourlyLeavesAdminPage })))
 // Şirkət qeydiyyatını yeni müştəri açır, işçi yox — ona görə işçinin telefonuna yüklənən əsas paketə düşmür.
 const RegisterPage = lazyRoute(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })))
 // The operator console (admin.qrlog.az) is its own chunk — only that host ever loads it.
@@ -263,6 +265,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <HistoryPage />
+          </ProtectedRoute>
+        }
+      />
+      {/* «Saatlıq icazə» — the employee's hourly leave requests (company opt-in feature; the page says so when off). */}
+      <Route
+        path="/hourly-leave"
+        element={
+          <ProtectedRoute>
+            <HourlyLeavePage />
           </ProtectedRoute>
         }
       />
@@ -483,6 +494,14 @@ function AppRoutes() {
           element={
               <PanelPage path="leaves">
                 <LeavesPage />
+              </PanelPage>
+          }
+        />
+        <Route
+          path="hourly-leaves"
+          element={
+              <PanelPage path="hourly-leaves">
+                <HourlyLeavesAdminPage />
               </PanelPage>
           }
         />
