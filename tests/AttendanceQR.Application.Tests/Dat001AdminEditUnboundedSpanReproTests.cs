@@ -493,20 +493,63 @@ public class Dat001AdminEditUnboundedSpanReproTests
     }
 
     [Fact]
-    public async Task A_check_out_undone_on_a_day_no_scan_closes_any_more_is_left_as_it_was()
+    public async Task A_check_out_undone_where_only_an_offline_scan_could_close_it_is_refused_too()
     {
-        // The same shape ten days back. No scan closes a record that old — only a person does, and that close is judged
-        // then — so undoing its check-out is not refused for what it claims until now.
+        // The same shape ten days back. No live scan reaches a record that old, but an offline scan is filed by its
+        // phone's clock, trusted thirty days back: undone, a queued — or forged — offline scan stamped 23:45 that day
+        // closed the morning over the evening, 16¾ hours, measured on the code that judged only two days back.
         using var w = new World();
         var morning = w.Record(w.WorkerId, D, Local(D, 7), Local(D, 11));
         w.Record(w.WorkerId, D, Local(D, 22), Local(D, 23, 30));
 
+        Refused(await w.Desk().ClearCheckOut(morning.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Assert.Equal(Local(D, 11), w.Row(morning.Id).CheckOutAtUtc);
+        Assert.Empty(w.Audit());
+        // The real end is written instead, judged as every typed one is.
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(D, 15), Why)));
+    }
+
+    [Fact]
+    public async Task A_check_out_undone_is_judged_only_as_far_as_a_scan_could_close_it()
+    {
+        // The claim of a reopened record ends where the last scan that could close it does — noon of the next day, or 28
+        // hours after its check-in — not at now. A gate double-scan five days back (09:00–09:05), the person's day two
+        // days later open since 09:00: no scan closes the old day over that one, so it is undone as it always was
+        // (OpenRecordsManagerScopeTests pins the same case).
+        using var w = new World();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Baku));
+        var day = today.AddDays(-5);
+        var tapped = w.Record(w.WorkerId, day, Local(day, 9), Local(day, 9, 5));
+        w.Record(w.WorkerId, day.AddDays(2), Local(day.AddDays(2), 9), null);
+        Assert.IsType<OkObjectResult>(await w.Desk().ClearCheckOut(tapped.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.Null(w.Row(tapped.Id).CheckOutAtUtc);
+
+        // The next morning is still in reach: a stretch there, 08:00–10:00, refuses the undo.
+        var earlier = today.AddDays(-12);
+        var second = w.Record(w.WorkerId, earlier, Local(earlier, 9), Local(earlier, 9, 5));
+        w.Record(w.WorkerId, earlier.AddDays(1), Local(earlier.AddDays(1), 8), Local(earlier.AddDays(1), 10));
+        Refused(await w.Desk().ClearCheckOut(second.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Assert.Equal(Local(earlier, 9, 5), w.Row(second.Id).CheckOutAtUtc);
+    }
+
+    [Fact]
+    public async Task A_check_out_undone_on_a_day_no_scan_closes_any_more_is_left_as_it_was()
+    {
+        // The same shape forty days back: past the two days a live scan reaches and the thirty an offline scan's clock is
+        // trusted for. No scan closes a record that old — only a person does, and that close is judged then — so undoing
+        // its check-out is not refused for what it claims until now.
+        using var w = new World();
+        var old = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Baku))
+            .AddDays(-(2 + AttendanceController.OfflineTrustWindowHours / 24 + 8));
+        var morning = w.Record(w.WorkerId, old, Local(old, 7), Local(old, 11));
+        w.Record(w.WorkerId, old, Local(old, 22), Local(old, 23, 30));
+
         Assert.IsType<OkObjectResult>(await w.Desk().ClearCheckOut(morning.Id, new AttendanceCorrectionRequest(Why)));
         Assert.Null(w.Row(morning.Id).CheckOutAtUtc);
         // Its close comes back through the guard: over the evening, refused; the real end, written.
-        Refused(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(D, 23), Why)),
+        Refused(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(old, 23), Why)),
             ManualTimeRules.OverlapsAnotherRecord);
-        Assert.IsType<OkObjectResult>(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(D, 15), Why)));
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(old, 15), Why)));
     }
 
     // ─────────────────────────── what the edit screens send ───────────────────────────

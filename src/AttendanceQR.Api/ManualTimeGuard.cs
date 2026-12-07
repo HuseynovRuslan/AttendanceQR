@@ -35,13 +35,20 @@ public static class ManualTimeGuard
     /// moment, which it says the person has been at work — against the person's other stretches. It is not added into
     /// the day: an open stretch has no minutes until it is closed, and a close typed by hand comes back here.
     /// </summary>
+    /// <param name="openUntilUtc">The latest a stretch left open can still be closed by a scan, where the caller knows it
+    /// (a reopened record, AdminAttendanceController.ReopenRefusalAsync): its claim is judged up to there when that comes
+    /// before now. Null: until now.</param>
     public static async Task<string?> CheckAsync(
         AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
-        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, CancellationToken ct = default)
+        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, CancellationToken ct = default,
+        DateTime? openUntilUtc = null)
     {
         if (ManualTimeRules.AsUtc(newIn) is not DateTime @in)
             return null;
         var now = DateTime.UtcNow;
+        // A claim no scan can carry past a moment is not judged past it.
+        if (ManualTimeRules.AsUtc(openUntilUtc) is DateTime cap && cap < now)
+            now = cap;
         static DateTime Until(DateTime start, DateTime now) => now > start ? now : start;
         var closedAt = ManualTimeRules.AsUtc(newOut);
         var open = closedAt is null;

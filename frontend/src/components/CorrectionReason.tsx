@@ -68,7 +68,7 @@ export const UNDO_ERROR: Record<string, string> = {
     'Bu qeydin girişi öz günündən əvvəldir: çıxışı silinsə, növbəti skan onu bağlayar və gün həddən uzun alınar. '
     + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
   OverlapsAnotherRecord:
-    'Çıxışı silinsə, qeyd indiyədək açıq sayılar və işçinin sonrakı qeydinin üstünə düşər. '
+    'Çıxışı silinsə, qeyd yenidən açıq qalar və növbəti skan onu işçinin sonrakı qeydinin üstündən bağlayar. '
     + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
 }
 
