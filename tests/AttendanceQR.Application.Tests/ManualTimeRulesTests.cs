@@ -169,6 +169,28 @@ public class ManualTimeRulesTests
     }
 
     [Fact]
+    public void A_scan_reaches_a_record_until_midnight_noon_or_sixteen_hours_and_a_field_visit_while_28_hours_last()
+    {
+        var nineOnTheTenth = Local(Day, 9);
+        // While 28 hours from the check-in are still ahead, a field visit's check-out — the server's clock — may close it
+        // at any moment from now on: the reach is those 28 hours, never before now.
+        Assert.Equal(nineOnTheTenth.AddHours(28), ManualTimeRules.LastScanCloseUtc(Day, nineOnTheTenth, nineOnTheTenth.AddHours(5), Baku));
+        Assert.Equal(nineOnTheTenth.AddHours(28), ManualTimeRules.LastScanCloseUtc(Day, nineOnTheTenth, nineOnTheTenth.AddHours(28), Baku));
+        // Once they have passed, only a scan, filed by its own clock: noon of the next day (a night's morning scan) —
+        Assert.Equal(Local(Day.AddDays(1), 12), ManualTimeRules.LastScanCloseUtc(Day, nineOnTheTenth, Now, Baku));
+        Assert.Equal(Local(Day.AddDays(1), 12),
+            ManualTimeRules.LastScanCloseUtc(Day, nineOnTheTenth, nineOnTheTenth.AddHours(28).AddTicks(1), Baku));
+        Assert.Equal(Local(Day.AddDays(1), 12), ManualTimeRules.LastScanCloseUtc(Day, Local(Day, 20), Now, Baku));
+        // — or sixteen hours on (a flexible session of an earlier day), when that is later: an arrival after midnight,
+        // filed under the night before.
+        Assert.Equal(Local(Day.AddDays(1), 2, 30).AddHours(16), ManualTimeRules.LastScanCloseUtc(Day, Local(Day.AddDays(1), 2, 30), Now, Baku));
+        Assert.Equal(FlexibleScanRules.MaxSession, TimeSpan.FromHours(16));
+        // On the company's clock: the 11th's noon in Baku is 08:00 UTC.
+        Assert.Equal(new DateTime(2026, 11, 11, 8, 0, 0, DateTimeKind.Utc), ManualTimeRules.LastScanCloseUtc(Day, nineOnTheTenth, Now, Baku));
+        Assert.Equal(new DateTime(2026, 11, 10, 20, 0, 0, DateTimeKind.Utc), ManualTimeRules.DayEndUtc(Day, Baku)); // 00:00 on the 11th
+    }
+
+    [Fact]
     public void Overlap_is_the_time_two_stretches_share_and_touching_is_none()
     {
         Assert.Equal(TimeSpan.Zero, ManualTimeRules.Overlap(Local(Day, 9), Local(Day, 12), Local(Day, 12), Local(Day, 18)));

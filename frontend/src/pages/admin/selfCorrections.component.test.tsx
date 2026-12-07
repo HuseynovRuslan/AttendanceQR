@@ -111,4 +111,12 @@ describe('DAT-001: an impossible day is named, and on a decision screen the way 
     // An open day typed onto the evening before is told where it belongs.
     expect(CORRECTION_ERROR.CheckInOutsideDay).toContain('girişin olduğu günə yazın')
   })
+
+  it('tells whoever types a stretch beside a day left open to type that day’s real check-out first', () => {
+    // The server refuses it (ManualTimeGuard): the day's next scan could close the open day over the stretch.
+    expect(CORRECTION_ERROR.OverlapsAnotherRecord).toContain('çıxışı yazılmamış (açıq) qeyd')
+    expect(CORRECTION_ERROR.OverlapsAnotherRecord).toContain('real çıxış vaxtını yazın')
+    expect(DECISION_ERROR.OverlapsAnotherRecord).toContain('çıxışı yazılmamış (açıq) qeyd')
+    expect(DECISION_ERROR.OverlapsAnotherRecord).toMatch(/rədd edin/)
+  })
 })

@@ -362,7 +362,7 @@ public class AdminAttendanceController : ControllerBase
 
     /// <summary>How long a shift with these hours is, across midnight when it crosses it.</summary>
     private static TimeSpan ShiftLength((TimeOnly Start, TimeOnly End) hours) => hours.End < hours.Start
-        ? (TimeOnly.MaxValue - hours.Start) + hours.End.ToTimeSpan()
+        ? (TimeSpan.FromDays(1) - hours.Start.ToTimeSpan()) + hours.End.ToTimeSpan()
         : hours.End - hours.Start;
 
     // Open to a manager, scoped exactly as the edit beside it is.
@@ -410,7 +410,7 @@ public class AdminAttendanceController : ControllerBase
 
         // DAT-001: not over a stretch of theirs on a neighbouring day, and not past a day for this one with its visits.
         if (await ManualTimeGuard.CheckAsync(_db, request.EmployeeId, request.Date, null, null, null, checkIn, checkOut,
-                HttpContext.RequestAborted) is { } clash)
+                _timeZone, HttpContext.RequestAborted) is { } clash)
             return BadRequest(new { error = clash });
 
         var requesterId = User.EmployeeId();
@@ -1284,40 +1284,26 @@ public class AdminAttendanceController : ControllerBase
         ChangeRequestDesk.UniqueViolation(ex) == OneOpenPerDayIndex;
 
     /// <summary>
-    /// The latest moment a scan can still close an open record of <paramref name="date"/> checked in at
-    /// <paramref name="checkInUtc"/>, by the scan's own clock. The day's scans read only their own date, so until
-    /// midnight; the morning scan of an overnight shift closes yesterday's until noon; «Elastik qrafik» closes a session
-    /// of an earlier day only within <see cref="FlexibleScanRules.MaxSessionHours"/> hours of its check-in; a field
-    /// visit's own check-out closes its day's record only within <see cref="ManualTimeRules.MaxSpanHours"/> hours of it
-    /// (FieldVisitController.TryCloseOpenAttendanceAsync). So: noon of the day after, or MaxSpanHours after the
-    /// check-in, whichever is later.
-    /// </summary>
-    private DateTime LastScanCloseUtc(DateOnly date, DateTime checkInUtc)
-    {
-        var noonAfter = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(
-            date.AddDays(1).ToDateTime(new TimeOnly(NightScanRules.MorningBefore, 0)), DateTimeKind.Unspecified), _timeZone);
-        var spanAfter = ManualTimeRules.AsUtc(checkInUtc) + ManualTimeRules.MaxSpan;
-        return spanAfter > noonAfter ? spanAfter : noonAfter;
-    }
-
-    /// <summary>
     /// DAT-001: the refusal for undoing this record's check-out, or null. A reopened record is closed by the person's
     /// next scan, and a scan's check-out judges no length, so it is held to what a record left open by hand is:
     /// <list type="bullet">
     /// <item>its check-in on its own date, up to noon the day after (<see cref="ManualTimeRules.CheckInWindowUtc"/>) —
     /// where every scan files one. A check-in typed onto the afternoon before is lawful while the record is closed (an
     /// arrival before midnight); reopened, the day's scan would close it up to 36 hours on, the next morning's up to 48.</item>
-    /// <item>its claim — at work from its check-in until now, or until the latest a scan could still close it if that
-    /// comes first (<see cref="LastScanCloseUtc"/>) — over none of the person's other stretches, never more than before
-    /// (<see cref="ManualTimeGuard.CheckAsync"/>). Undone under a later stretch, the next scan closed it over that
-    /// stretch: a morning reopened under the evening's block and closed by the 23:45 scan was paid 16¾ hours for 5½. Ten
-    /// days on the same: an OFFLINE scan is filed by its phone's clock, which the server trusts
-    /// <see cref="AttendanceController.OfflineTrustWindowHours"/> back, so a queued — or forged — scan stamped 23:45
-    /// that day still closes it. A stretch past the scan's reach (the person's next working day) is no scan's to close
-    /// over and refuses nothing; a record past the offline reach is closed by no scan at all, only by a person, whose
-    /// close is judged then — undoing it is left as it was.</item>
+    /// <item>its claim — at work from its check-in until now, or until the latest anything but a person could still close
+    /// it if that comes first (<see cref="ManualTimeRules.LastScanCloseUtc"/>) — over none of the person's other
+    /// stretches, never more than before (<see cref="ManualTimeGuard.CheckAsync"/>). Undone under a later stretch, the
+    /// next scan closed it over that stretch: a morning reopened under the evening's block and closed by the 23:45 scan
+    /// was paid 16¾ hours for 5½. Ten days on the same: an OFFLINE scan is filed by its phone's clock, which the server
+    /// trusts <see cref="AttendanceController.OfflineTrustWindowHours"/> back, so a queued — or forged — scan stamped
+    /// 23:45 that day still closes it. A stretch past that reach (a day worker's next working day, a night worker's next
+    /// night) is nothing's to close over and refuses nothing; a record past the offline reach is closed by no scan at
+    /// all, only by a person, whose close is judged then — undoing it is left as it was.</item>
     /// </list>
-    /// An accidental scan-out on the latest stretch passes both; for the rest the real check-out is typed instead.
+    /// An accidental scan-out on the latest stretch passes both; for the rest the real check-out is typed instead. The
+    /// other order — the undo first, the later stretch typed after it — is refused where that stretch is typed, on the
+    /// record's own date: an open row claims its date until midnight against it (ManualTimeGuard). Past that midnight
+    /// (a night's morning scan, a flexible session, a field visit's check-out) only the undo itself is judged.
     /// </summary>
     private async Task<string?> ReopenRefusalAsync(AttendanceRecord record, CancellationToken ct)
     {
@@ -1325,11 +1311,12 @@ public class AdminAttendanceController : ControllerBase
             return null;
         if (!ManualTimeRules.CheckInBelongsTo(record.AttendanceDate, checkIn, _timeZone, staysOpen: true))
             return ManualTimeRules.CheckInOutsideDay;
-        var lastClose = LastScanCloseUtc(record.AttendanceDate, checkIn);
-        if (lastClose < DateTime.UtcNow.AddHours(-AttendanceController.OfflineTrustWindowHours))
+        var now = DateTime.UtcNow;
+        var lastClose = ManualTimeRules.LastScanCloseUtc(record.AttendanceDate, checkIn, now, _timeZone);
+        if (lastClose < now.AddHours(-AttendanceController.OfflineTrustWindowHours))
             return null;
         return await ManualTimeGuard.CheckAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
-            checkIn, record.CheckOutAtUtc, checkIn, null, ct, openUntilUtc: lastClose);
+            checkIn, record.CheckOutAtUtc, checkIn, null, _timeZone, ct, openUntilUtc: lastClose);
     }
 
     /// <summary>The 403 for a correction to one's own day, or null when the day is somebody else's. Nobody —

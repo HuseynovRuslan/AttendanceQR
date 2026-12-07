@@ -40,7 +40,9 @@ export const CORRECTION_ERROR: Record<string, string> = {
     'Giriş vaxtı qeydin gününə aid deyil. Giriş həmin gün olmalıdır: gecə növbəsində ən gec növbəti gün saat 12:00-dək, '
     + 'çıxışı yazılan qeyddə ən tez əvvəlki gün saat 12:00-dan. Çıxışı yazılmayan (açıq) qeydin girişi qeydin günündən tez ola bilməz '
     + '— belə qeydi girişin olduğu günə yazın.',
-  OverlapsAnotherRecord: 'Bu vaxt işçinin başqa qeydi ilə üst-üstə düşür — əvvəlcə o qeydi düzəldin.',
+  OverlapsAnotherRecord:
+    'Bu vaxt işçinin başqa qeydi ilə üst-üstə düşür — əvvəlcə o qeydi düzəldin. Həmin gün çıxışı yazılmamış (açıq) qeyd '
+    + 'varsa, növbəti skan onu bu vaxtın üstündən bağlaya bilər: əvvəlcə onun real çıxış vaxtını yazın.',
   DayTooLong:
     `Bu günün qeydləri və sahə ziyarətləri birlikdə ${MAX_SPAN_HOURS} saatdan çox olur — saatları yoxlayın. `
     + 'Gecə növbəsi səhv tarixdə yazılıbsa, o qeydi silin və növbəni başladığı günə əlavə edin.',
@@ -55,7 +57,9 @@ export const DECISION_ERROR: Record<string, string> = {
   ...CORRECTION_ERROR,
   SpanTooLong: `Tələb ${MAX_SPAN_HOURS} saatdan uzun qeyd yaradır — rədd edin və günü real vaxtla bağlayın.`,
   CheckInOutsideDay: 'Tələbdəki giriş vaxtı qeydin gününə aid deyil — rədd edin və günü real vaxtla düzəldin.',
-  OverlapsAnotherRecord: 'Tələb işçinin başqa qeydi ilə üst-üstə düşən gün yaradır — rədd edin və ya əvvəlcə o qeydi düzəldin.',
+  OverlapsAnotherRecord:
+    'Tələb işçinin başqa qeydi ilə üst-üstə düşən gün yaradır — rədd edin və ya əvvəlcə o qeydi düzəldin. Həmin gün çıxışı '
+    + 'yazılmamış (açıq) qeyd varsa, əvvəlcə onun real çıxış vaxtını yazın.',
   DayTooLong: `Tələb bu günün qeydlərini birlikdə ${MAX_SPAN_HOURS} saatdan çox edir — rədd edin və günü real vaxtla bağlayın.`,
 }
 
@@ -65,10 +69,10 @@ export const DECISION_ERROR: Record<string, string> = {
  */
 export const UNDO_ERROR: Record<string, string> = {
   CheckInOutsideDay:
-    'Bu qeydin girişi öz günündən əvvəldir: çıxışı silinsə, növbəti skan onu bağlayar və gün həddən uzun alınar. '
+    'Bu qeydin girişi öz gününə aid deyil: çıxışı silinsə, növbəti skan onu bağlayanda gün həddən uzun ola bilər. '
     + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
   OverlapsAnotherRecord:
-    'Çıxışı silinsə, qeyd yenidən açıq qalar və növbəti skan onu işçinin sonrakı qeydinin üstündən bağlayar. '
+    'Çıxışı silinsə, qeyd yenidən açıq qalar və növbəti skan onu işçinin sonrakı qeydinin üstündən bağlaya bilər. '
     + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
 }
 

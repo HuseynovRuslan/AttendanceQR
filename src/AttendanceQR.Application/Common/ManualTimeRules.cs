@@ -25,7 +25,8 @@ namespace AttendanceQR.Application.Common;
 /// stretch that STAYS OPEN is held to the dates a scan itself files a check-in under, from midnight of the record's
 /// own date: it is closed later by a scan, and a scan's check-out judges no length, so the hand-written check-in is what
 /// bounds that close — to 36 hours at most, not to <see cref="MaxSpanHours"/> (see <see cref="CheckInWindowUtc"/>; the
-/// guard also holds an open stretch, up to now, clear of the person's other stretches). A check-in moved further than
+/// guard also holds an open stretch, up to now, clear of the person's other stretches, and a stretch typed beside a
+/// record still open clear of what the day's scans can still close that record to). A check-in moved further than
 /// that does not correct this day, it writes another day's work onto it. Judged only when the check-in is being
 /// written: a stored one is never re-judged by an edit that leaves it alone.</item>
 /// <item>A night that crosses midnight is ONE stretch, filed under the day it began: in at 22:00 on the 5th, out at
@@ -138,6 +139,43 @@ public static class ManualTimeRules
         var (from, until) = CheckInWindowUtc(date, timeZone, staysOpen);
         var at = AsUtc(checkInUtc);
         return at >= from && at < until;
+    }
+
+    /// <summary>Midnight after <paramref name="date"/> on the company's clock, as UTC: where the day's own scans stop
+    /// reading the records filed under that date.</summary>
+    public static DateTime DayEndUtc(DateOnly date, TimeZoneInfo timeZone) => TimeZoneInfo.ConvertTimeToUtc(
+        DateTime.SpecifyKind(date.AddDays(1).ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), timeZone);
+
+    /// <summary>
+    /// The latest moment anything but a person can still close an open record of <paramref name="date"/> checked in at
+    /// <paramref name="checkInUtc"/>, as things stand at <paramref name="nowUtc"/>: how far a record left open — or
+    /// opened again — can still be carried by something nobody types.
+    /// <list type="bullet">
+    /// <item>A scan files its check-out at its own clock — an offline one at its phone's, trusted a month back
+    /// (AttendanceController.OfflineTrustWindowHours) — so what bounds it is the date it is filed under, not when it
+    /// reaches the server. The day's scans read only their own date: until midnight. The morning scan of an overnight shift
+    /// closes last night's record: until noon (<see cref="NightScanRules.MorningBefore"/>). «Elastik qrafik» closes a
+    /// session of an earlier day only within <see cref="FlexibleScanRules.MaxSessionHours"/> hours of its check-in.</item>
+    /// <item>A field visit's own check-out is stamped by the server's clock, not the phone's, and closes its day's record
+    /// only within <see cref="MaxSpanHours"/> hours of the check-in (FieldVisitController.TryCloseOpenAttendanceAsync):
+    /// until those have passed it may close it at any moment from now on, and after that never.</item>
+    /// </list>
+    /// So: <see cref="MaxSpanHours"/> after the check-in while that is still ahead; once it has passed, noon of the day
+    /// after or <see cref="FlexibleScanRules.MaxSessionHours"/> after the check-in, whichever is later. Wider than a given
+    /// day may need — the overnight morning scan runs only on a shift that crosses midnight, and only while nothing is filed
+    /// under the new date — and not narrowed for it: the plan for a day can change after the question is asked, and what
+    /// the width refuses has a way round, the real check-out typed instead.
+    /// </summary>
+    public static DateTime LastScanCloseUtc(DateOnly date, DateTime checkInUtc, DateTime nowUtc, TimeZoneInfo timeZone)
+    {
+        var checkIn = AsUtc(checkInUtc);
+        var fieldVisitReach = checkIn + MaxSpan;
+        if (fieldVisitReach >= AsUtc(nowUtc))
+            return fieldVisitReach;
+        var noonAfter = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(
+            date.AddDays(1).ToDateTime(new TimeOnly(NightScanRules.MorningBefore, 0)), DateTimeKind.Unspecified), timeZone);
+        var flexibleReach = checkIn + FlexibleScanRules.MaxSession;
+        return flexibleReach > noonAfter ? flexibleReach : noonAfter;
     }
 
     /// <summary>

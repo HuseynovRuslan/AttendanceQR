@@ -895,7 +895,7 @@ public class FieldVisitController : ControllerBase
             // The admin typed this time, so the close is held to everything a typed close is: not over another stretch
             // of the person's, not a day of more than MaxDayHours with its visits. Refused, the day is left open.
             if (await ManualTimeGuard.CheckAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
-                    record.CheckInAtUtc, null, record.CheckInAtUtc, leftAt, ct) is not null)
+                    record.CheckInAtUtc, null, record.CheckInAtUtc, leftAt, _timeZone, ct) is not null)
                 return false;
         }
 

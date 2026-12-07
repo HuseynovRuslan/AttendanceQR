@@ -1,3 +1,4 @@
+using AttendanceQR.Api.Controllers;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Entities;
@@ -35,17 +36,19 @@ public static class ManualTimeGuard
     /// moment, which it says the person has been at work — against the person's other stretches. It is not added into
     /// the day: an open stretch has no minutes until it is closed, and a close typed by hand comes back here.
     /// </summary>
+    /// <param name="timeZone">The company's clock: where the dates of the person's other rows begin and end.</param>
     /// <param name="openUntilUtc">The latest a stretch left open can still be closed by a scan, where the caller knows it
     /// (a reopened record, AdminAttendanceController.ReopenRefusalAsync): its claim is judged up to there when that comes
     /// before now. Null: until now.</param>
     public static async Task<string?> CheckAsync(
         AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
-        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, CancellationToken ct = default,
-        DateTime? openUntilUtc = null)
+        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, TimeZoneInfo timeZone,
+        CancellationToken ct = default, DateTime? openUntilUtc = null)
     {
         if (ManualTimeRules.AsUtc(newIn) is not DateTime @in)
             return null;
-        var now = DateTime.UtcNow;
+        var realNow = DateTime.UtcNow;
+        var now = realNow;
         // A claim no scan can carry past a moment is not judged past it.
         if (ManualTimeRules.AsUtc(openUntilUtc) is DateTime cap && cap < now)
             now = cap;
@@ -73,10 +76,30 @@ public static class ManualTimeGuard
             .ToListAsync(ct);
 
         // Two places at once. A closed row: the time the two share. An open row: its check-in falling inside the new
-        // stretch — the person scanned in somewhere while this says they were already at work.
-        static TimeSpan Shared(DateTime s, DateTime e, DateTime otherIn, DateTime? otherOut) => otherOut is DateTime oo
-            ? ManualTimeRules.Overlap(s, e, otherIn, oo)
-            : otherIn > s && otherIn < e ? TimeSpan.FromMinutes(1) : TimeSpan.Zero;
+        // stretch — the person scanned in somewhere while this says they were already at work — and what the next scan
+        // can still make of it. The day's own scans close it at their own clock — an offline one at its phone's — at any
+        // moment until its date's midnight, for everybody whatever the shift, over whatever lies between: so it claims
+        // from its check-in until then, or until now if that comes first. A stretch typed there is paid twice once that
+        // scan comes: the morning left open, the evening's block typed beside it, the 23:45 scan closing the morning over
+        // the block (DAT-001's third review). The open row's own close is typed first instead. A date the offline reach
+        // has passed is closed by no scan any more, and its open row claims only its check-in.
+        var offlineFrom = realNow.AddHours(-AttendanceController.OfflineTrustWindowHours);
+        DateTime? ClaimedUntil(DateOnly otherDate, DateTime otherIn)
+        {
+            var midnight = ManualTimeRules.DayEndUtc(otherDate, timeZone);
+            if (midnight <= offlineFrom)
+                return null;
+            var until = midnight < realNow ? midnight : realNow;
+            return until > otherIn ? until : null;
+        }
+        static TimeSpan Shared(DateTime s, DateTime e, DateTime otherIn, DateTime? otherOut, DateTime? claimedUntil)
+        {
+            if (otherOut is DateTime oo)
+                return ManualTimeRules.Overlap(s, e, otherIn, oo);
+            var atCheckIn = otherIn > s && otherIn < e ? TimeSpan.FromMinutes(1) : TimeSpan.Zero;
+            var claimed = claimedUntil is DateTime until ? ManualTimeRules.Overlap(s, e, otherIn, until) : TimeSpan.Zero;
+            return claimed > atCheckIn ? claimed : atCheckIn;
+        }
 
         var overlapAfter = TimeSpan.Zero;
         var overlapBefore = TimeSpan.Zero;
@@ -84,9 +107,10 @@ public static class ManualTimeGuard
         {
             var otherIn = ManualTimeRules.AsUtc(r.CheckInAtUtc!.Value);
             var otherOut = ManualTimeRules.AsUtc(r.CheckOutAtUtc);
-            overlapAfter += Shared(@in, @out, otherIn, otherOut);
+            var claimedUntil = otherOut is null ? ClaimedUntil(r.AttendanceDate, otherIn) : null;
+            overlapAfter += Shared(@in, @out, otherIn, otherOut, claimedUntil);
             if (before is { } b)
-                overlapBefore += Shared(b.In, b.Out, otherIn, otherOut);
+                overlapBefore += Shared(b.In, b.Out, otherIn, otherOut, claimedUntil);
         }
         if (overlapAfter > overlapBefore)
             return ManualTimeRules.OverlapsAnotherRecord;
@@ -134,5 +158,5 @@ public static class ManualTimeGuard
         DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, TimeZoneInfo timeZone,
         bool judgeCheckInDay, bool zeroLengthAllowed = true, CancellationToken ct = default)
         => ManualTimeRules.Check(date, newIn, newOut, DateTime.UtcNow, timeZone, judgeCheckInDay, zeroLengthAllowed)
-           ?? await CheckAsync(db, employeeId, date, recordId, oldIn, oldOut, newIn, newOut, ct);
+           ?? await CheckAsync(db, employeeId, date, recordId, oldIn, oldOut, newIn, newOut, timeZone, ct);
 }

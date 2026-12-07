@@ -225,6 +225,38 @@ public class ManualTimePgTests
         Assert.Equal((Local(dayBefore, 20), (DateTime?)null), await rig.TimesAsync(night));
     }
 
+    [PgFact]
+    public async Task An_undone_check_out_and_a_stretch_typed_beside_an_open_row_are_judged_on_postgres()
+    {
+        // The third review's two orders over the real database: undone under the evening's block, the morning is closed
+        // over the block by the day's next scan; undone first, the block typed after it ends the same way. Both refused,
+        // in either order, and a refusal writes nothing.
+        await using var rig = await Rig.CreateAsync();
+        var block = await rig.RecordAsync(D, Local(D, 5), Local(D, 6));
+        var morning = await rig.RecordAsync(D, Local(D, 7), Local(D, 11));
+
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db).ClearCheckOut(morning, new AttendanceCorrectionRequest(Why)));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).Update(block,
+                new AdminAttendanceUpdateRequest(Local(D, 22), Local(D, 23, 30), Why))));
+        Assert.Equal((Local(D, 5), Local(D, 6)), await rig.TimesAsync(block));
+        Assert.Single(await rig.AuditAsync()); // the undo's own line; nothing for the refusal
+
+        // The morning's real end typed first, the block is written; undone again, the morning is refused while it stands.
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db).Update(morning, new AdminAttendanceUpdateRequest(null, Local(D, 11), Why)));
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db).Update(block,
+                new AdminAttendanceUpdateRequest(Local(D, 22), Local(D, 23, 30), Why)));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).ClearCheckOut(morning,
+                new AttendanceCorrectionRequest(Why))));
+        Assert.Equal((Local(D, 7), Local(D, 11)), await rig.TimesAsync(morning));
+        Assert.Equal((Local(D, 22), Local(D, 23, 30)), await rig.TimesAsync(block));
+        Assert.Equal(3, (await rig.AuditAsync()).Count);
+    }
+
     private sealed class NoSummary : IDailySummaryService
     {
         public Task<int> GenerateForDateAsync(DateOnly date, CancellationToken ct = default) => Task.FromResult(0);
