@@ -1506,6 +1506,11 @@ public class AdminController : ControllerBase
             .Where(a => a.EmployeeId == id && a.CheckInPhotoKey != null)
             .Select(a => a.CheckInPhotoKey!)
             .ToListAsync());
+        // «Çıxış selfisi»: the check-out's own selfie is a separate object from the arrival's.
+        photoKeys.AddRange(await _db.AttendanceRecords
+            .Where(a => a.EmployeeId == id && a.CheckOutPhotoKey != null)
+            .Select(a => a.CheckOutPhotoKey!)
+            .ToListAsync());
         // Field visits: two selfies and, on the check-out, a photo of the WORK. The work photo is
         // evidence for a customer invoice rather than a picture of a person — but it is filed under
         // this employee's visit and nothing else will ever come looking for it.

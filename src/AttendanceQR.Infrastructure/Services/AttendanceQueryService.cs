@@ -76,7 +76,8 @@ public sealed class AttendanceQueryService : IAttendanceQueryService
             {
                 r.Id, r.AttendanceDate, r.LocationId, r.CheckInAtUtc, r.CheckOutAtUtc,
                 Status = r.Status.ToString(), r.FaceMatchScore, FaceMatchStatus = r.FaceMatchStatus.ToString(),
-                r.ManualByEmployeeId, r.ClosedByFieldVisitId
+                r.ManualByEmployeeId, r.ClosedByFieldVisitId,
+                r.CheckOutFaceMatchStatus, r.CheckOutFaceMatchScore, r.CheckOutPhotoMissing
             })
             .ToListAsync(ct);
 
@@ -140,7 +141,10 @@ public sealed class AttendanceQueryService : IAttendanceQueryService
                 r.FaceMatchScore, r.FaceMatchStatus,
                 r.ManualByEmployeeId is Guid mid ? manualNames.GetValueOrDefault(mid) : null,
                 r.ClosedByFieldVisitId != null,
-                SelfCorrected: selfDays.Contains(r.AttendanceDate)))
+                SelfCorrected: selfDays.Contains(r.AttendanceDate),
+                CheckOutFaceMatchStatus: r.CheckOutFaceMatchStatus?.ToString(),
+                CheckOutFaceMatchScore: r.CheckOutFaceMatchScore,
+                CheckOutPhotoMissing: r.CheckOutPhotoMissing))
             .Concat(fieldRows)
             .OrderByDescending(r => r.AttendanceDate)
             .Take(take)

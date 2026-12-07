@@ -815,21 +815,22 @@ public class AdminAttendanceController : ControllerBase
             IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
         });
 
-        var photoKey = record.CheckInPhotoKey;
+        // The arrival's selfie and, where the exit face check took one, the check-out's — two objects.
+        var photoKeys = new[] { record.CheckInPhotoKey, record.CheckOutPhotoKey }.OfType<string>().ToArray();
         _db.AttendanceRecords.Remove(record);
         await PlanRebuilds.SaveWithNotesAsync(_db, [date], default);
 
-        if (photoKey is not null)
+        if (photoKeys.Length > 0)
         {
             try
             {
-                await _photoStorage.DeleteObjectsAsync(new[] { photoKey });
+                await _photoStorage.DeleteObjectsAsync(photoKeys);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex,
-                    "Record {RecordId} deleted, but its selfie {Key} could not be removed from storage",
-                    recordId, photoKey);
+                    "Record {RecordId} deleted, but its selfies {Keys} could not be removed from storage",
+                    recordId, string.Join(", ", photoKeys));
             }
         }
 

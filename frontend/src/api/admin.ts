@@ -26,6 +26,12 @@ export interface DayAttendanceRow {
   // Face audit.
   faceMatchScore?: number | null
   faceMatchStatus?: string
+  /** «Çıxış selfisi»: the exit's own verdict (null where the check did not apply), its score, whether its selfie is in
+   *  storage, and why there is none when there is none (an ExitPhotoMissing code). */
+  checkOutFaceMatchStatus?: string | null
+  checkOutFaceMatchScore?: number | null
+  hasCheckOutPhoto?: boolean
+  checkOutPhotoMissing?: string | null
   // Reasons the employee gave for arriving late / leaving early (null if none/skipped).
   lateArrivalReason?: string | null
   earlyDepartureReason?: string | null

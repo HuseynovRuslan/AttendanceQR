@@ -50,7 +50,15 @@ public sealed record AttendanceRecordDto(
     /// found none, and asked for the arrival selfie (48 morning check-outs went through the selfie on 05.12.2026 alone)
     /// — while the server, rightly, closed last night's shift with that very scan. Faza 1.1, finding N2.
     /// </summary>
-    bool CarriedOver = false);
+    bool CarriedOver = false,
+    /// <summary>
+    /// «Çıxış selfisi» — the exit face check on this day's check-out: the verdict (null where the check did not apply),
+    /// its score, and why there is no selfie when there is none (ExitPhotoMissing). A missing selfie comes as NotChecked
+    /// with its reason — never as a verdict.
+    /// </summary>
+    string? CheckOutFaceMatchStatus = null,
+    int? CheckOutFaceMatchScore = null,
+    string? CheckOutPhotoMissing = null);
 
 /// <summary>Outcome of a resource-level access check for another employee's records.</summary>
 public enum AttendanceAccess

@@ -27,6 +27,8 @@ export function PrivacyPage() {
             items={[
               ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
               ['📸 Giriş şəkli', 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
+              // A company switches the exit check on for itself — said with "if", for everyone, as the visits are.
+              ['📸 Çıxış şəkli', 'Yalnız şirkətiniz çıxışda üz yoxlamasından istifadə edirsə: çıxış skanı anında çəkilən şəkil. Çıxışı sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Kamera açılmasa belə çıxışınız qeydə alınır — şəklin niyə olmadığı rəhbərə göstərilir.'],
               // A company switches visits on for itself, so the line says "if"; it is here for everyone because a
               // notice that changes with a company setting is one an employee cannot quote back.
               ['🧭 Ziyarətlər', 'Yalnız şirkətiniz «Ziyarətlər»dən istifadə edirsə və yalnız «Ziyarəti qeyd et» düyməsini basdığınız an: yeriniz, onun dəqiqliyi və həmin an çəkilən şəkil. Şəkil ziyarəti sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Saxta məkan proqramı aşkarlanarsa ziyarət qeyd olunmur. Ziyarətlər arasında yeriniz yığılmır.'],

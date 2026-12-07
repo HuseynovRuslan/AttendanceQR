@@ -723,6 +723,59 @@ public class AttendanceController : ControllerBase
         });
     }
 
+    // GET /api/attendance/{recordId}/checkout-photo-url — the exit selfie («çıxış selfisi») beside the reference.
+    //
+    // The same gate as the arrival's photo above — the caller's scope over that person, with the photo right — and the
+    // same policy (owner, 2026-08-08): a selfie is opened only where there is a reason to look, a flagged verdict, and
+    // that is enforced here, not only by the button. Refused while the company has the module off: the verdicts stay
+    // on the days as history, the photographs are not opened. Past the retention period the object is gone
+    // (PhotoCleanupJob), and the answer says so instead of handing out a link to nothing.
+    [HttpGet("{recordId:guid}/checkout-photo-url")]
+    public async Task<IActionResult> CheckOutPhotoUrl(
+        Guid recordId, [FromServices] Microsoft.Extensions.Options.IOptions<MinioOptions>? storageOptions = null)
+    {
+        var requesterId = User.EmployeeId();
+        var role = User.Role();
+        var ct = HttpContext.RequestAborted;
+
+        var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
+        if (record is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (!await LocationScopeRules.CanAccessEmployeeAsync(_db, requesterId, role, record.EmployeeId, ct,
+                AccessPermissions.AttendancePhotosView))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
+        var retentionDays = storageOptions?.Value.RetentionDays ?? 90;
+
+        var enabled = await _db.Tenants.AsNoTracking()
+            .Where(t => t.Id == _db.CurrentTenantId)
+            .Select(t => t.EnabledFeatures)
+            .FirstOrDefaultAsync(ct);
+        if (!TenantFeatures.IsEnabled(null, enabled, TenantFeatures.ExitFaceCheck))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "FeatureDisabled", feature = TenantFeatures.ExitFaceCheck });
+        if (record.CheckOutFaceMatchStatus is not (FaceMatchStatus.Mismatch or FaceMatchStatus.MultiFace or FaceMatchStatus.NoFace))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotFlagged" });
+        if (record.CheckOutPhotoKey is null
+            || record.CheckOutPhotoTakenAtUtc < _clock.GetUtcNow().UtcDateTime.AddDays(-retentionDays))
+            return StatusCode(StatusCodes.Status410Gone, new { error = "PhotoExpired" });
+
+        var referenceKey = await _db.Employees
+            .Where(e => e.Id == record.EmployeeId)
+            .Select(e => e.ReferencePhotoKey)
+            .FirstOrDefaultAsync(ct);
+        var checkOutUrl = await _photoStorage.GetPresignedUrlAsync(record.CheckOutPhotoKey, ct);
+        var referenceUrl = referenceKey is null ? null : await _photoStorage.GetPresignedUrlAsync(referenceKey, ct);
+
+        return Ok(new
+        {
+            hasPhoto = true,
+            checkOutPhotoUrl = checkOutUrl,
+            checkOutPhotoTakenAtUtc = record.CheckOutPhotoTakenAtUtc,
+            referencePhotoUrl = referenceUrl,
+            faceMatchScore = record.CheckOutFaceMatchScore,
+            faceMatchStatus = record.CheckOutFaceMatchStatus.ToString(),
+        });
+    }
+
     // POST /api/attendance/scan-failure — the scan never happened: the browser would not give the
     // client a position, so there is no QR token, no coordinates and nothing to validate. Recorded
     // so the employee surfaces in the admin "Problemlər" screen rather than failing silently all
@@ -790,6 +843,12 @@ public class AttendanceController : ControllerBase
     private (int? Accuracy, bool? Mock) _place;
 
     /// <summary>
+    /// What this scan brought for the exit face check («çıxış selfisi»): its selfie, and the phone's word for why there is
+    /// none. Read only by a check-out (ExitPhotoAsync) — a field for the reason <see cref="_place"/> is one.
+    /// </summary>
+    private (string? Photo, string? Reason) _exitAsk;
+
+    /// <summary>
     /// This scan's transaction, and the lock on the person scanning (Faza 1, 04.12.2026 — see <see cref="ScanUnitOfWork"/>).
     /// Open from the moment the scan knows who is scanning until the record is saved, or until the answer when no record
     /// is saved. A field for the same reason <see cref="_place"/> is one: it describes this one request.
@@ -810,6 +869,7 @@ public class AttendanceController : ControllerBase
             request.Accuracy is double accuracy && double.IsFinite(accuracy) && accuracy is >= 0 and < 100_000
                 ? (int)Math.Round(accuracy) : null,
             request.MockLocation);
+        _exitAsk = (request.PhotoBase64, request.PhotoMissingReason);
 
         // Identity comes from the authenticated JWT ("sub" claim), never from the body.
         var employeeId = User.EmployeeId();
@@ -1924,6 +1984,18 @@ public class AttendanceController : ControllerBase
             record.WasOffline = true;
             record.SubmittedAtUtc = submittedAtUtc;
         }
+        // «Çıxış selfisi» (TenantFeatures.ExitFaceCheck): where the company has it on, the check-out carries its own selfie
+        // or the phone's reason for having none, written in this same row update. Whatever became of the camera, the
+        // check-out is saved exactly as it always was; the face is judged later, out of band (CheckOutPhotoWorker).
+        var exit = await ExitPhotoAsync(employee);
+        if (exit.Applies)
+        {
+            record.CheckOutFaceMatchStatus = FaceMatchStatus.NotChecked;
+            record.CheckOutFaceMatchScore = null;
+            record.CheckOutPhotoKey = null;
+            record.CheckOutPhotoTakenAtUtc = null;
+            record.CheckOutPhotoMissing = exit.Bytes is null ? exit.Missing : null;
+        }
         // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it. Its read on a savepoint,
         // as the check-in's (LookupGuard).
         var notice = _outbox is null ? null
@@ -1963,6 +2035,10 @@ public class AttendanceController : ControllerBase
             await _db.SaveChangesAsync();
         }
 
+        // The exit selfie goes into its durable queue in this transaction, on a savepoint of its own — committed with the
+        // check-out, or recorded as missing (NotStored) with the check-out still standing.
+        var exitStored = exit.Bytes is not null && await TryQueueCheckOutPhotoAsync(employee, record, exit.Bytes);
+
         await NoteStaleDayAsync(record.AttendanceDate);
 
         // Saved: nothing after this changes the answer.
@@ -1983,7 +2059,114 @@ public class AttendanceController : ControllerBase
             earlyDeparture = await EarlyDepartureAsync(record, shift, nowUtc),
             // «Elastik qrafik»: the phone's card then does not say «Sabaha qədər!» — another session may start today.
             flexible = shift.IsFlexible,
+            // The exit face check: null where it does not apply; otherwise whether the selfie was kept for the check
+            // (false = recorded as missing, with its reason, for the manager to see).
+            exitPhotoStored = exit.Applies ? exitStored : (bool?)null,
         });
+    }
+
+    // How many exit selfies may wait at once in one company before a new one is refused — and recorded as missing: about
+    // 100 MB of bytea at the observed 50 KB, a morning's check-outs through a storage outage many times over.
+    private const int MaxPendingCheckOutPhotos = 2000;
+
+    /// <summary>
+    /// What this check-out's exit selfie is: whether the check applies — the company has it on, and the person is not
+    /// exempt from photos — and then either the validated photo or the reason there is none. One read of the company's
+    /// switches, on a savepoint while the scan's transaction is open (LookupGuard): a read that fails costs this one exit
+    /// check, never the check-out.
+    /// </summary>
+    private async Task<(bool Applies, byte[]? Bytes, string? Missing)> ExitPhotoAsync(Employee employee)
+    {
+        if (employee.PhotoExempt)
+            return (false, null, null);
+
+        string? enabled = null;
+        async Task Read()
+        {
+            enabled = await _db.Tenants.AsNoTracking()
+                .Where(t => t.Id == _db.CurrentTenantId)
+                .Select(t => t.EnabledFeatures)
+                .FirstOrDefaultAsync();
+        }
+        var guard = LookupGuard();
+        var failed = guard is null ? await GuardedAsync(Read) : await guard(Read);
+        if (failed is not null)
+        {
+            _logger.LogWarning(failed, "Check-out: the company's switches could not be read; no exit face check this time");
+            return (false, null, null);
+        }
+        if (!TenantFeatures.IsEnabled(null, enabled, TenantFeatures.ExitFaceCheck))
+            return (false, null, null);
+
+        if (string.IsNullOrWhiteSpace(_exitAsk.Photo))
+            return (true, null, ExitPhotoMissing.FromClient(_exitAsk.Reason));
+        var bytes = DecodeImage(_exitAsk.Photo);
+        return bytes.Length is > 0 and <= 2 * 1024 * 1024
+            ? (true, bytes, null)
+            : (true, null, ExitPhotoMissing.Invalid);
+    }
+
+    /// <summary>
+    /// Keeps the exit selfie for CheckOutPhotoWorker, in the check-out's transaction on a savepoint of its own. Never
+    /// throws: a selfie that cannot be kept — the company's queue at its cap, the write refused — is recorded as missing
+    /// (NotStored) and the check-out stands. A check-out undone and made again brings its new selfie to the row the first
+    /// one left, never a second row.
+    /// </summary>
+    private async Task<bool> TryQueueCheckOutPhotoAsync(Employee employee, AttendanceRecord record, byte[] bytes)
+    {
+        PendingCheckOutPhoto? row = null;
+        var added = false;
+        async Task Queue()
+        {
+            if (await _db.PendingCheckOutPhotos.CountAsync() >= MaxPendingCheckOutPhotos)
+                throw new InvalidOperationException($"The exit selfie queue is at its cap ({MaxPendingCheckOutPhotos})");
+            row = await _db.PendingCheckOutPhotos.FirstOrDefaultAsync(p => p.RecordId == record.Id);
+            if (row is null)
+            {
+                row = new PendingCheckOutPhoto { RecordId = record.Id, EmployeeId = employee.Id };
+                _db.PendingCheckOutPhotos.Add(row);
+                added = true;
+            }
+            row.Bytes = bytes;
+            row.Attempts = 0;
+            row.UploadedAtUtc = null;
+            row.NextAttemptUtc = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+        }
+        var failed = _scanWork is { } work ? await work.TryOnSavepointAsync("exit_photo", Queue) : await GuardedAsync(Queue);
+        if (failed is null)
+            return true;
+
+        _logger.LogWarning(failed, "Check-out {RecordId}: the exit selfie could not be kept; recorded as missing", record.Id);
+        // Nothing of the refused write may stay behind as a pending change: the next save in this request would try it
+        // again and fail the same way.
+        if (row is not null)
+        {
+            var entry = _db.Entry(row);
+            if (added)
+            {
+                entry.State = EntityState.Detached;
+            }
+            else
+            {
+                entry.CurrentValues.SetValues(entry.OriginalValues);
+                entry.State = EntityState.Unchanged;
+            }
+        }
+        record.CheckOutPhotoMissing = ExitPhotoMissing.NotStored;
+        Task SaveMissing() => _db.SaveChangesAsync();
+        var unsaved = _scanWork is { } again
+            ? await again.TryOnSavepointAsync("exit_photo_missing", SaveMissing)
+            : await GuardedAsync(SaveMissing);
+        if (unsaved is not null)
+        {
+            // The check-out is saved; its exit check reads «no verdict yet» with no photo — said in the log, loudly.
+            var missing = _db.Entry(record).Property(r => r.CheckOutPhotoMissing);
+            missing.CurrentValue = missing.OriginalValue;
+            missing.IsModified = false;
+            _logger.LogError(unsaved, "Check-out {RecordId}: the missing exit selfie could not be recorded either", record.Id);
+        }
+        return false;
     }
 
     /// <summary>

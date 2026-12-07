@@ -28,6 +28,12 @@ export interface QueuedScan {
   latitude: number
   longitude: number
   photoBase64?: string
+  /**
+   * Why a selfie the scan wanted is not there (the camera's answer — «denied», «timeout», …). The server keeps it on a
+   * check-out where the company has the exit face check («çıxış selfisi»), so a manager reads why, never a blank; it
+   * ignores it everywhere else. Absent when there is a photo, when none was wanted, and on everything queued before.
+   */
+  photoMissingReason?: string
   /** The phone's clock (ISO) when the scan was taken — the server uses this as the record time. */
   clientTimestampUtc: string
   queuedAtMs: number

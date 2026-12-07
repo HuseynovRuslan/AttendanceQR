@@ -195,6 +195,11 @@ public partial class SuperAdminController
             .Where(a => a.TenantId == tenantId && a.CheckInPhotoKey != null)
             .Select(a => a.CheckInPhotoKey!)
             .ToListAsync(ct));
+        // «Çıxış selfisi»: the check-out's own selfie, a separate object from the arrival's.
+        keys.AddRange(await _db.AttendanceRecords.IgnoreQueryFilters()
+            .Where(a => a.TenantId == tenantId && a.CheckOutPhotoKey != null)
+            .Select(a => a.CheckOutPhotoKey!)
+            .ToListAsync(ct));
         // Three nullable columns on one row: pulled back and flattened here rather than with a
         // SelectMany over an array literal, which does not translate to SQL.
         var visits = await _db.FieldVisits.IgnoreQueryFilters()

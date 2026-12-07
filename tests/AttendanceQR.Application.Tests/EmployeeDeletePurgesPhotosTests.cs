@@ -255,6 +255,26 @@ public class EmployeeDeletePurgesPhotosTests
     // runs ExecuteDeleteAsync (which the in-memory provider cannot), but tracked deletes in one save.
 
     [Fact]
+    public async Task A_forced_delete_takes_the_exit_selfie_with_the_arrival()
+    {
+        // «Çıxış selfisi» files the check-out's photograph under a key of its own — another home for this person's
+        // face, and the published promise names «giriş/çıxış anındakı selfilər» in so many words.
+        using var h = new Harness();
+        h.GiveThemAttendance();
+        var day = await h.Db.AttendanceRecords.SingleAsync();
+        day.CheckOutAtUtc = DateTime.UtcNow;
+        day.CheckOutPhotoKey = $"checkins/2026/08/10/{h.EmployeeId}/exit.jpg";
+        await h.Db.SaveChangesAsync();
+        var arrival = day.CheckInPhotoKey!;
+
+        await h.Controller.Delete(h.EmployeeId, force: true);
+
+        Assert.Contains(arrival, h.Photos.Deleted);
+        Assert.Contains($"checkins/2026/08/10/{h.EmployeeId}/exit.jpg", h.Photos.Deleted);
+        Assert.False(await h.Db.Employees.AnyAsync(e => e.Id == h.EmployeeId));
+    }
+
+    [Fact]
     public async Task Storage_being_down_does_not_undo_the_deletion()
     {
         // Object storage has no transaction to join. The row is already gone by the time the purge

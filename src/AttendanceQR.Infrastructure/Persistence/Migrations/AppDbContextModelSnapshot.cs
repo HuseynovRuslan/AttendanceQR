@@ -311,8 +311,25 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("CheckOutAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("CheckOutFaceMatchScore")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CheckOutFaceMatchStatus")
+                        .HasColumnType("integer");
+
                     b.Property<bool?>("CheckOutMockLocation")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("CheckOutPhotoKey")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("CheckOutPhotoMissing")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime?>("CheckOutPhotoTakenAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("CheckoutReminderSentAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -2150,6 +2167,49 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.ToTable("OperatorProfiles");
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingCheckOutPhoto", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("NextAttemptUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UploadedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RecordId")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "NextAttemptUtc");
+
+                    b.ToTable("PendingCheckOutPhotos");
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingPhotoUpload", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3744,6 +3804,15 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingCheckOutPhoto", b =>
+                {
                     b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
                         .WithMany()
                         .HasForeignKey("TenantId")

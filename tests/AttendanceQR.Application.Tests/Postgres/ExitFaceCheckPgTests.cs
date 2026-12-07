@@ -1,0 +1,145 @@
+using AttendanceQR.Api.Jobs;
+using AttendanceQR.Domain.Entities;
+using AttendanceQR.Domain.Enums;
+using AttendanceQR.Infrastructure.Multitenancy;
+using AttendanceQR.Infrastructure.Persistence;
+using AttendanceQR.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+using static AttendanceQR.Application.Tests.Postgres.PgScanRig;
+
+namespace AttendanceQR.Application.Tests.Postgres;
+
+/// <summary>
+/// «Çıxış selfisi» on the real schema, where the in-memory store cannot answer. The selfie is queued inside the
+/// check-out's own transaction and committed with it. A queue write the database refuses is rolled back to a savepoint
+/// of its own and costs the selfie — recorded as missing — never the check-out: on PostgreSQL one failed statement
+/// aborts the whole transaction unless it sat on a savepoint, and only a real server shows which. And the background
+/// check's queries run as SQL.
+///
+/// The face service and the storage are fakes here, as everywhere in the suite: this says what QRLog does with an
+/// answer, not that AWS Rekognition gives it.
+/// </summary>
+public class ExitFaceCheckPgTests
+{
+    private static readonly DateTime Morning = new(2026, 11, 10, 4, 0, 0, DateTimeKind.Utc);    // 08:00 in Baku
+    private static readonly DateTime Evening = Morning.AddHours(9);                              // 17:00, the shift's end
+    private static readonly byte[] Selfie = [0xFF, 0xD8, 0xFF, .. Enumerable.Repeat((byte)0x33, 3000), 0xFF, 0xD9];
+
+    [PgFact]
+    public async Task The_selfie_is_committed_with_the_check_out()
+    {
+        await using var rig = await CheckedInWithTheModuleOnAsync();
+        var tap = rig.Scan(Guid.NewGuid(), photoBase64: Convert.ToBase64String(Selfie));
+
+        await using (var db = rig.Db())
+        {
+            var answer = await rig.Controller(db, Evening).Scan(tap);
+            Assert.Equal("CheckOut", Action(answer));
+            Assert.Equal(true, Field(answer, "exitPhotoStored"));
+        }
+        // The same tap sent again, body and all (the phone lost the answer): answered from the ledger, no second selfie.
+        await using (var db = rig.Db())
+            Assert.Equal("AlreadyRecorded", Action(await rig.Controller(db, Evening.AddSeconds(20)).Scan(tap)));
+
+        await using var check = rig.Db();
+        var day = await check.AttendanceRecords.AsNoTracking().SingleAsync();
+        Assert.NotNull(day.CheckOutAtUtc);
+        Assert.Equal(FaceMatchStatus.NotChecked, day.CheckOutFaceMatchStatus);
+        Assert.Null(day.CheckOutPhotoMissing);
+        var queued = await check.PendingCheckOutPhotos.AsNoTracking().SingleAsync();
+        Assert.Equal(day.Id, queued.RecordId);
+        Assert.Equal(TenantId, queued.TenantId);
+        Assert.Equal(Selfie, queued.Bytes);
+    }
+
+    [PgFact]
+    public async Task A_queue_write_the_database_refuses_costs_the_selfie_never_the_check_out()
+    {
+        await using var rig = await CheckedInWithTheModuleOnAsync();
+        Guid recordId;
+        await using (var db = rig.Db())
+            recordId = (await db.AttendanceRecords.AsNoTracking().SingleAsync()).Id;
+        // A row the scan cannot see — another company's — holding this record's id. The scan finds no row of its own,
+        // adds one, and the unique index refuses it: a real failed statement inside the scan's open transaction.
+        await using (var other = OtherCompany(rig))
+        {
+            other.PendingCheckOutPhotos.Add(new PendingCheckOutPhoto
+            {
+                TenantId = OtherTenantId, RecordId = recordId, EmployeeId = Guid.NewGuid(), Bytes = [1],
+                NextAttemptUtc = Evening.AddDays(1),
+            });
+            await other.SaveChangesAsync();
+        }
+
+        await using (var db = rig.Db())
+        {
+            var answer = await rig.Controller(db, Evening).Scan(rig.Scan(Guid.NewGuid(), photoBase64: Convert.ToBase64String(Selfie)));
+            Assert.Equal("CheckOut", Action(answer));
+            Assert.Equal(false, Field(answer, "exitPhotoStored"));
+        }
+
+        await using var check = rig.Db();
+        var day = await check.AttendanceRecords.AsNoTracking().SingleAsync();
+        Assert.NotNull(day.CheckOutAtUtc);
+        Assert.Equal(FaceMatchStatus.NotChecked, day.CheckOutFaceMatchStatus);
+        Assert.Equal(ExitPhotoMissing.NotStored, day.CheckOutPhotoMissing);
+        Assert.Empty(await check.PendingCheckOutPhotos.AsNoTracking().ToListAsync());
+        Assert.Equal(1, await check.AuditLogs.CountAsync(a => a.EventType == AuditEventType.CheckOutSuccess));
+    }
+
+    [PgFact]
+    public async Task The_background_check_takes_it_to_a_verdict_on_the_real_schema()
+    {
+        await using var rig = await CheckedInWithTheModuleOnAsync();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        await using (var db = rig.Db())
+        {
+            (await db.Employees.SingleAsync(e => e.Id == rig.EmployeeId)).ReferencePhotoKey = photos.Put("reference/pg.webp");
+            await db.SaveChangesAsync();
+        }
+        await using (var db = rig.Db())
+            Assert.Equal("CheckOut",
+                Action(await rig.Controller(db, Evening).Scan(rig.Scan(Guid.NewGuid(), photoBase64: Convert.ToBase64String(Selfie)))));
+        var face = new SiteVisitTests.FakeFace { Compare = () => new FaceMatchOutcome(28, 1, FaceMatchStatus.Mismatch) };
+
+        await using (var db = rig.Db())
+        {
+            var looked = await new CheckOutPhotoCheck(db, face, photos, exitCheckOn: true, NullLogger.Instance)
+                .RunAsync(DateTime.UtcNow.AddMinutes(1), 50, CancellationToken.None);
+            Assert.Equal(1, looked);
+        }
+
+        await using var check = rig.Db();
+        var day = await check.AttendanceRecords.AsNoTracking().SingleAsync();
+        Assert.Equal(FaceMatchStatus.Mismatch, day.CheckOutFaceMatchStatus);
+        Assert.Equal(28, day.CheckOutFaceMatchScore);
+        Assert.NotNull(day.CheckOutPhotoKey);
+        Assert.NotEqual(day.CheckInPhotoKey, day.CheckOutPhotoKey);
+        Assert.Empty(await check.PendingCheckOutPhotos.AsNoTracking().ToListAsync());
+        Assert.Equal("reference/pg.webp",
+            (await check.Employees.AsNoTracking().SingleAsync(e => e.Id == rig.EmployeeId)).ReferencePhotoKey);
+    }
+
+    /// <summary>The rig's company with the module switched on, and its first employee checked in at 08:00.</summary>
+    private static async Task<PgScanRig> CheckedInWithTheModuleOnAsync()
+    {
+        var rig = await CreateAsync();
+        await using (var db = rig.Db())
+        {
+            (await db.Tenants.SingleAsync(t => t.Id == TenantId)).EnabledFeatures = TenantFeatures.ExitFaceCheck;
+            await db.SaveChangesAsync();
+        }
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning).Scan(rig.Scan(Guid.NewGuid()))));
+        return rig;
+    }
+
+    private static AppDbContext OtherCompany(PgScanRig rig)
+    {
+        var tenant = new TenantContext();
+        tenant.Resolve(OtherTenantId);
+        return rig.Database.Context(tenant);
+    }
+}

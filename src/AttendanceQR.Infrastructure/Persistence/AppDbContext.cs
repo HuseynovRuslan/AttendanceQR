@@ -101,6 +101,7 @@ public class AppDbContext : DbContext
     public DbSet<HourlyLeave> HourlyLeaves => Set<HourlyLeave>();
     public DbSet<SiteVisit> SiteVisits => Set<SiteVisit>();
     public DbSet<PendingPhotoUpload> PendingPhotoUploads => Set<PendingPhotoUpload>();
+    public DbSet<PendingCheckOutPhoto> PendingCheckOutPhotos => Set<PendingCheckOutPhoto>();
 
     public DbSet<EquipmentRecord> EquipmentRecords => Set<EquipmentRecord>();
     public DbSet<DailyReportRecipient> DailyReportRecipients => Set<DailyReportRecipient>();
@@ -153,6 +154,7 @@ public class AppDbContext : DbContext
             typeof(NotificationPreference), typeof(NotificationBranchPreference),
             typeof(HourlyLeave),
             typeof(SiteVisit),
+            typeof(PendingCheckOutPhoto),
         };
         foreach (var t in tenantScoped)
         {
@@ -309,6 +311,12 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<PendingPhotoUpload>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<PendingPhotoUpload>().HasIndex(p => new { p.TenantId, p.NextAttemptUtc });
         modelBuilder.Entity<PendingPhotoUpload>().HasIndex(p => p.RecordId).IsUnique();
+
+        // The exit-selfie queue («çıxış selfisi», CheckOutPhotoWorker) — the same shape: polled by "this tenant, due now",
+        // one row per record (a check-out undone and made again replaces its photo, never queues a second).
+        modelBuilder.Entity<PendingCheckOutPhoto>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        modelBuilder.Entity<PendingCheckOutPhoto>().HasIndex(p => new { p.TenantId, p.NextAttemptUtc });
+        modelBuilder.Entity<PendingCheckOutPhoto>().HasIndex(p => p.RecordId).IsUnique();
 
         // Field visits — the board reads one day at a time; the worker reads their own day.
         modelBuilder.Entity<FieldVisit>().HasQueryFilter(e => e.TenantId == CurrentTenantId);

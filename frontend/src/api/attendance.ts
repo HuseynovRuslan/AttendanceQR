@@ -41,6 +41,11 @@ export interface AttendanceRecord {
    * (Faza 1.1, N2). Absent or false in every other case; an older server never sends it.
    */
   carriedOver?: boolean
+  /** «Çıxış selfisi» — the exit face check on this day's check-out: null/absent where it did not apply. A missing
+   *  selfie is NotChecked with its reason (checkOutPhotoMissing, an ExitPhotoMissing code), never a verdict. */
+  checkOutFaceMatchStatus?: string | null
+  checkOutFaceMatchScore?: number | null
+  checkOutPhotoMissing?: string | null
 }
 
 /** GET /api/attendance/me — this employee's full check-in/out history, newest first. Self-scoped
@@ -307,6 +312,22 @@ export interface PhotoUrlResponse {
  * URLs expire, so re-call each time a photo is (re)opened rather than caching them. */
 export function getPhotoUrl(recordId: string) {
   return apiRequest<PhotoUrlResponse | { error: string }>(`/api/attendance/${recordId}/photo-url`)
+}
+
+export interface CheckOutPhotoUrlResponse {
+  hasPhoto: boolean
+  checkOutPhotoUrl: string | null
+  checkOutPhotoTakenAtUtc: string | null
+  referencePhotoUrl: string | null
+  faceMatchScore?: number | null
+  faceMatchStatus?: string
+}
+
+/** GET /api/attendance/{recordId}/checkout-photo-url — the exit selfie («çıxış selfisi») beside the reference. The
+ * server opens it only for a flagged exit verdict, within the caller's scope, while the company has the module on;
+ * past the retention period it answers 410 PhotoExpired. The URLs expire: ask again each time it is opened. */
+export function getCheckOutPhotoUrl(recordId: string) {
+  return apiRequest<CheckOutPhotoUrlResponse | { error: string }>(`/api/attendance/${recordId}/checkout-photo-url`)
 }
 
 export interface AdminAttendanceRecord {

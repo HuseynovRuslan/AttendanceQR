@@ -344,7 +344,17 @@ public sealed record DayAttendanceRow(
     /// so; null from a browser, an older app, or a phone that could not say (audit P1-6; owner's answer 04.12.2026).
     /// </summary>
     bool? CheckInMockLocation = null,
-    bool? CheckOutMockLocation = null);
+    bool? CheckOutMockLocation = null,
+    /// <summary>
+    /// «Çıxış selfisi» — the exit face check's verdict on this day's check-out, its score, whether the selfie reached
+    /// storage, and why there is none when there is none (ExitPhotoMissing). The verdict is null wherever the check did
+    /// not apply — a company without the module, somebody exempt from photos, a check-out made by hand — and the board
+    /// then says nothing at all. A missing selfie is never a verdict: it comes as NotChecked with its reason.
+    /// </summary>
+    string? CheckOutFaceMatchStatus = null,
+    int? CheckOutFaceMatchScore = null,
+    bool HasCheckOutPhoto = false,
+    string? CheckOutPhotoMissing = null);
 
 /// <summary>One stretch of presence within a day — a check-in and, once it has happened, its
 /// check-out. Only ever sent for a day worked in more than one stretch.</summary>

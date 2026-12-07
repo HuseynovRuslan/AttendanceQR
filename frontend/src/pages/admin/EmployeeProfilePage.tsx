@@ -15,9 +15,12 @@ import {
   type DeviceBinding,
   type InviteResult,
 } from '../../api/admin'
-import { getEmployeeAttendance, getPhotoUrl, adminUpdateRecord, adminCreateRecord, adminClearCheckout, adminDeleteRecord } from '../../api/attendance'
+import { getEmployeeAttendance, getCheckOutPhotoUrl, getPhotoUrl, adminUpdateRecord, adminCreateRecord, adminClearCheckout, adminDeleteRecord } from '../../api/attendance'
 import type { AttendanceRecord, PhotoUrlResponse } from '../../api/attendance'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
+import { ExitCheckTag } from '../../components/ExitCheckTag'
+import { exitCheckView } from '../../lib/exitSelfie'
+import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
@@ -123,8 +126,10 @@ export function EmployeeProfilePage() {
   // to the employees list. Same admin endpoints the list used.
   // Per-record selfie viewer — "Şəklə bax" on a row opens that day's check-in photo (vs the
   // reference) in the same modal the today board and photo audit use.
-  const [photoModal, setPhotoModal] = useState<{ title: string; photo: PhotoUrlResponse } | null>(null)
+  const [photoModal, setPhotoModal] = useState<{ title: string; photo: PhotoUrlResponse; caption?: string } | null>(null)
   const [photoBusyId, setPhotoBusyId] = useState<string | null>(null)
+  // «Çıxış selfisi»: whether the company has the exit face check on now — its exit photographs open only then.
+  const exitModuleOn = useCompanyFeature(COMPANY_FEATURE.ExitFaceCheck)
   const [editRecId, setEditRecId] = useState<string | null>(null)
   /** A correction to one's own day sent for a second approval — said, not shown as an error. */
   const [recNote, setRecNote] = useState<string | null>(null)
@@ -378,6 +383,30 @@ export function EmployeeProfilePage() {
       setPhotoModal({ title: `${emp?.fullName ?? ''} · ${fmtDate(r.attendanceDate)}`, photo: data })
     } else {
       setRecErr('Şəkil açılmadı')
+    }
+  }
+
+  /** «Çıxış selfisi»: a flagged exit's photograph beside the reference, in the same modal. */
+  async function viewExitPhoto(r: AttendanceRecord) {
+    setPhotoBusyId(`exit:${r.recordId}`)
+    setRecErr(null)
+    const { status, data } = await getCheckOutPhotoUrl(r.recordId)
+    setPhotoBusyId(null)
+    if (status === 200 && data && 'hasPhoto' in data && data.checkOutPhotoUrl) {
+      setPhotoModal({
+        title: `${emp?.fullName ?? ''} · ${fmtDate(r.attendanceDate)}`,
+        caption: 'Çıxış',
+        photo: {
+          hasPhoto: true,
+          checkInPhotoUrl: data.checkOutPhotoUrl,
+          checkInPhotoTakenAtUtc: data.checkOutPhotoTakenAtUtc,
+          referencePhotoUrl: data.referencePhotoUrl,
+          faceMatchScore: data.faceMatchScore,
+          faceMatchStatus: data.faceMatchStatus,
+        },
+      })
+    } else {
+      setRecErr(status === 410 ? 'Çıxış şəklinin saxlanma müddəti bitib' : 'Çıxış şəkli açılmadı')
     }
   }
 
@@ -711,7 +740,18 @@ export function EmployeeProfilePage() {
                       </td>
                       <td data-label="Status"><RecordBadge r={r} /></td>
                       <td className="mono" data-label="Giriş">{fmtTime(r.checkInAtUtc)}</td>
-                      <td className="mono" data-label="Çıxış">{fmtTime(r.checkOutAtUtc)}</td>
+                      <td className="mono" data-label="Çıxış">
+                        {fmtTime(r.checkOutAtUtc)}
+                        {/* «Çıxış selfisi»: the exit's own face check — a missing selfie with its reason, never a tick. */}
+                        {r.checkOutAtUtc && !r.isFieldDay && (
+                          <ExitCheckTag
+                            status={r.checkOutFaceMatchStatus}
+                            score={r.checkOutFaceMatchScore}
+                            missing={r.checkOutPhotoMissing}
+                            moduleOn={exitModuleOn}
+                          />
+                        )}
+                      </td>
                       <td className="mono" data-label="Müddət">{r.checkInAtUtc && r.checkOutAtUtc ? fmtDuration(r.checkInAtUtc, r.checkOutAtUtc) : '—'}</td>
                       <td>
                         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
@@ -721,6 +761,15 @@ export function EmployeeProfilePage() {
                           {r.checkInAtUtc && !r.isFieldDay && mayViewPhotos && (
                             <button className="btn btn-sm" disabled={photoBusyId === r.recordId} onClick={() => void viewRecordPhoto(r)}>
                               <IconCamera /> {photoBusyId === r.recordId ? '…' : 'Şəklə bax'}
+                            </button>
+                          )}
+                          {/* Only for a flagged exit, while the company has the module on — the server allows no
+                              more. The history row does not say whether the selfie is still stored; a photo past
+                              its retention answers «müddəti bitib». */}
+                          {!r.isFieldDay && mayViewPhotos
+                            && exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, true, exitModuleOn)?.canOpen && (
+                            <button className="btn btn-sm" disabled={photoBusyId === `exit:${r.recordId}`} onClick={() => void viewExitPhoto(r)}>
+                              <IconCamera /> {photoBusyId === `exit:${r.recordId}` ? '…' : 'Çıxış şəkli'}
                             </button>
                           )}
                           {/* Every control here addresses an AttendanceRecord by id. A field day has
@@ -823,6 +872,7 @@ export function EmployeeProfilePage() {
           checkInTakenAtUtc={photoModal.photo.checkInPhotoTakenAtUtc}
           faceMatchStatus={photoModal.photo.faceMatchStatus}
           faceMatchScore={photoModal.photo.faceMatchScore}
+          photoCaption={photoModal.caption}
           onClose={() => setPhotoModal(null)}
         />
       )}

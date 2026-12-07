@@ -1743,7 +1743,10 @@ public sealed class ReportQueryService : IReportQueryService
                     d.Computed.WorkedMinutes,
                     // How sure the phone was of its place, and whether the app caught a mock-location app (P1-3, P1-6).
                     d.Record?.CheckInAccuracyMeters, d.Record?.CheckOutAccuracyMeters,
-                    d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation);
+                    d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation,
+                    // The exit face check («çıxış selfisi») — from the same record, nothing read for it.
+                    d.Record?.CheckOutFaceMatchStatus?.ToString(), d.Record?.CheckOutFaceMatchScore,
+                    d.Record?.CheckOutPhotoKey != null, d.Record?.CheckOutPhotoMissing);
             })
             .OrderBy(r => r.EmployeeName)
             .ToList();

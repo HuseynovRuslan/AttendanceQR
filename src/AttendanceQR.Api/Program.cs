@@ -192,6 +192,8 @@ builder.Services.AddHostedService<DataRetentionJob>();
 builder.Services.AddHostedService<FaceMatchWorker>();
 // «Sahə ziyarəti»: the face check a visit could not have while it was recorded (offline, service slow or down).
 builder.Services.AddHostedService<SiteVisitFaceWorker>();
+// «Çıxış selfisi»: takes each exit selfie into storage and past the face check (the PendingCheckOutPhotos queue).
+builder.Services.AddHostedService<CheckOutPhotoWorker>();
 
 // Web Push (VAPID). Empty keys = push is off: the sender no-ops and the reminder job stays idle, so
 // the app runs unchanged without it. Registered as a plain singleton for the same reason as the
