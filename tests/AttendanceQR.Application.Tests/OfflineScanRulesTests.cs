@@ -75,6 +75,15 @@ public class OfflineScanRulesTests
     }
 
     [Fact]
+    public void A_crafted_ancient_server_time_does_not_throw()
+    {
+        // «0001-01-01T00:05Z» minus the tolerance would underflow DateTime: a 500 on the scan, from a check that only marks.
+        var flags = Assess(Received.AddHours(-1), sent: DateTime.MinValue, seen: DateTime.MinValue.AddMinutes(5));
+        Assert.False(flags.HasFlag(OfflineScanFlags.ClockBehindServer));
+        Assert.True(flags.HasFlag(OfflineScanFlags.ClockSkew));
+    }
+
+    [Fact]
     public void Another_scan_received_between_this_scan_and_its_arrival_means_the_phone_was_online_meanwhile()
     {
         var scan = Received.AddHours(-8);

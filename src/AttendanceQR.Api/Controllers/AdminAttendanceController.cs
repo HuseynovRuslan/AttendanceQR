@@ -430,6 +430,7 @@ public class AdminAttendanceController : ControllerBase
             }
             var beforeOut = record.CheckOutAtUtc;
             record.CheckOutAtUtc = null;
+            record.ForgetOfflineSide(checkOut: true); // SEC-003: the cleared scan's receipt and doubts go with it
             var requesterId = User.EmployeeId();
             record.ManualByEmployeeId = requesterId; // undoing a check-out is a manual touch
             if (self == SelfCorrectionAnswer.Apply)
@@ -727,7 +728,7 @@ public class AdminAttendanceController : ControllerBase
     [Permission(AccessPermissions.AttendanceCorrect)]
     [HttpPost("{recordId:guid}/offline-review")]
     public async Task<IActionResult> OfflineReview(
-        Guid recordId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AttendanceCorrectionRequest? request)
+        Guid recordId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] OfflineReviewRequest? request)
     {
         var ct = HttpContext.RequestAborted;
         var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
@@ -745,6 +746,11 @@ public class AdminAttendanceController : ControllerBase
         // Pressed twice, or by two admins at once: the first one stands, and saying so is not an error worth a red card.
         if (record.OfflineReviewedAtUtc is not null)
             return Ok(new { reviewed = recordId, at = record.OfflineReviewedAtUtc, already = true });
+        // What the admin saw must still be what there is: a side synced since then has not been looked at.
+        static bool Same(IReadOnlyList<string>? seen, OfflineScanFlags now) =>
+            seen is null || seen.ToHashSet(StringComparer.Ordinal).SetEquals(OfflineScanRules.Names(now));
+        if (!Same(request?.CheckInFlags, record.CheckInOfflineFlags) || !Same(request?.CheckOutFlags, record.CheckOutOfflineFlags))
+            return Conflict(new { error = "Changed" });
 
         var requesterId = User.EmployeeId();
         record.OfflineReviewedAtUtc = DateTime.UtcNow;
@@ -1002,6 +1008,11 @@ public class AdminAttendanceController : ControllerBase
     /// shift would never have given. Null leaves a time as it is. Not saved here.</summary>
     private async Task ApplyTimesAsync(AttendanceRecord record, Location location, DateTime? checkIn, DateTime? checkOut, Guid manualBy)
     {
+        // SEC-003: a time typed in by hand replaces the phone's — the receipt and doubts that described the phone's go.
+        if (checkIn is not null && checkIn != record.CheckInAtUtc)
+            record.ForgetOfflineSide(checkOut: false);
+        if (checkOut is not null && checkOut != record.CheckOutAtUtc)
+            record.ForgetOfflineSide(checkOut: true);
         if (checkIn is not null)
         {
             record.CheckInAtUtc = checkIn;
@@ -1163,6 +1174,7 @@ public class AdminAttendanceController : ControllerBase
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });
                     record.CheckOutAtUtc = null;
+                    record.ForgetOfflineSide(checkOut: true);
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
                 else

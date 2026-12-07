@@ -62,6 +62,25 @@ public class AttendanceRecord : ITenantScoped
         (CheckInOfflineFlags | CheckOutOfflineFlags) != OfflineScanFlags.None
         && OfflineReviewedAtUtc is null && VoidedAtUtc is null;
 
+    /// <summary>
+    /// One side's phone time is gone — a check-out cleared, a time typed in by hand — so what was said about it goes with
+    /// it: its receipt time and its doubts. Left behind, they would mark the NEXT time on that side (an online check-out,
+    /// an admin's correction) «oflayn · server …» and keep a «!» on a day nobody can check any more.
+    /// </summary>
+    public void ForgetOfflineSide(bool checkOut)
+    {
+        if (checkOut)
+        {
+            CheckOutReceivedAtUtc = null;
+            CheckOutOfflineFlags = OfflineScanFlags.None;
+        }
+        else
+        {
+            CheckInReceivedAtUtc = null;
+            CheckInOfflineFlags = OfflineScanFlags.None;
+        }
+    }
+
     // Set once the "you forgot to check out" push went out for this day, so the reminder job never
     // nags the same person twice for the same record. Null = not reminded (yet, or not needed).
     public DateTime? CheckoutReminderSentAtUtc { get; set; }

@@ -163,6 +163,18 @@ public class OfflineBackdateDetectionTests
             Db.SaveChanges();
         }
 
+        /// <summary>A scan of this person from the offline QUEUE that reached the server at <paramref name="receivedUtc"/>,
+        /// timed by the phone at <paramref name="tappedUtc"/> — not evidence that the phone was online.</summary>
+        public void SeedQueuedScan(DateTime receivedUtc, DateTime tappedUtc)
+        {
+            Db.ProcessedScans.Add(new ProcessedScan
+            {
+                TenantId = TenantId, ClientScanId = Guid.NewGuid(), EmployeeId = EmployeeId,
+                ProcessedAtUtc = receivedUtc, RecordedAction = "CheckIn", RecordedAtUtc = tappedUtc,
+            });
+            Db.SaveChanges();
+        }
+
         public Task<List<AttendanceRecord>> RecordsAsync() =>
             Db.AttendanceRecords.AsNoTracking().OrderBy(r => r.CheckInAtUtc).ToListAsync();
 
@@ -298,6 +310,31 @@ public class OfflineBackdateDetectionTests
 
         Assert.Equal(OfflineScanFlags.None, Assert.Single(await h.RecordsAsync()).CheckInOfflineFlags);
         Assert.Empty(await h.DoubtsAsync());
+    }
+
+    [Fact]
+    public async Task A_stalled_drain_s_own_earlier_scans_are_not_evidence()
+    {
+        // The queue sent the morning's arrival at 12:00 and stopped (weak line); this tap went at 17:30 with the rest.
+        // That 12:00 arrival was itself the phone's time, not proof the phone was online — this must stay unmarked.
+        using var h = new Harness();
+        var received = Utc(2026, 12, 7, 17, 30);
+        h.SeedQueuedScan(Utc(2026, 12, 7, 12, 0), tappedUtc: Utc(2026, 12, 7, 8, 30));
+
+        await h.Scanner(received).Scan(h.Offline(Utc(2026, 12, 7, 9, 0), sentUtc: received, seenUtc: Utc(2026, 12, 7, 8, 0)));
+
+        Assert.Equal(OfflineScanFlags.None, Assert.Single(await h.RecordsAsync()).CheckInOfflineFlags);
+    }
+
+    [Fact]
+    public async Task A_crafted_ancient_server_time_is_ignored_not_a_server_error()
+    {
+        using var h = new Harness();
+
+        var result = await h.Scanner(Now).Scan(h.Offline(Utc(2026, 12, 7, 7, 55), sentUtc: Now, seenUtc: DateTime.MinValue.AddMinutes(5)));
+
+        Assert.Equal("CheckIn", Action(result));
+        Assert.Equal(OfflineScanFlags.None, Assert.Single(await h.RecordsAsync()).CheckInOfflineFlags);
     }
 
     // ─── honest people without internet ──────────────────────────────────────────────────────────────────────────────
@@ -461,7 +498,7 @@ public class OfflineBackdateDetectionTests
         await h.Scanner(Now).Scan(Backdated(h));
         var record = Assert.Single(await h.RecordsAsync());
 
-        var result = await h.Admin().OfflineReview(record.Id, new AttendanceCorrectionRequest("Rəhbəri təsdiqlədi"));
+        var result = await h.Admin().OfflineReview(record.Id, new OfflineReviewRequest("Rəhbəri təsdiqlədi"));
 
         Assert.Equal(200, Status(result));
         Assert.Equal(false, Field(result, "already"));
@@ -502,6 +539,79 @@ public class OfflineBackdateDetectionTests
         Assert.True(after.OfflineNeedsReview);
         Assert.Equal(2, (await h.DoubtsAsync()).Count);
         Assert.Single((await h.Reports(later).GetOfflineSuspectsAsync(h.AdminId, EmployeeRole.Admin)).Rows);
+    }
+
+    [Fact]
+    public async Task Checking_what_was_shown_is_refused_when_a_doubtful_side_arrived_since()
+    {
+        // The list showed a doubtful arrival; a doubtful departure synced onto the same record before the press.
+        using var h = new Harness();
+        await h.Scanner(Now).Scan(Backdated(h));
+        var shown = await h.Reports(Now).GetOfflineSuspectsAsync(h.AdminId, EmployeeRole.Admin);
+        var row = Assert.Single(shown.Rows);
+        var later = Now.AddMinutes(20);
+        await h.Scanner(later).Scan(h.Offline(Utc(2026, 12, 5, 17, 30), sentUtc: later, seenUtc: Utc(2026, 12, 7, 9, 20)));
+
+        var stale = await h.Admin().OfflineReview(row.RecordId,
+            new OfflineReviewRequest(null, row.CheckInFlags.ToList(), row.CheckOutFlags.ToList()));
+
+        Assert.Equal("Changed", Error(stale));
+        Assert.True(Assert.Single(await h.RecordsAsync()).OfflineNeedsReview);
+
+        // Reloaded, the same press goes through.
+        var fresh = Assert.Single((await h.Reports(later).GetOfflineSuspectsAsync(h.AdminId, EmployeeRole.Admin)).Rows);
+        Assert.Equal(200, Status(await h.Admin().OfflineReview(fresh.RecordId,
+            new OfflineReviewRequest(null, fresh.CheckInFlags.ToList(), fresh.CheckOutFlags.ToList()))));
+        Assert.False(Assert.Single(await h.RecordsAsync()).OfflineNeedsReview);
+    }
+
+    [Fact]
+    public async Task A_cleared_doubtful_check_out_takes_its_doubts_with_it_and_the_next_online_one_is_plain()
+    {
+        using var h = new Harness();
+        h.SeedOpenDay(new DateOnly(2026, 12, 7), Utc(2026, 12, 7, 7, 50));                   // online arrival
+        var received = Utc(2026, 12, 7, 17, 30);
+        // A departure from the queue whose phone still showed 12:01 as it sent at 17:30: ClockSkew.
+        await h.Scanner(received).Scan(h.Offline(Utc(2026, 12, 7, 12, 0), sentUtc: Utc(2026, 12, 7, 12, 1), seenUtc: null));
+        var record = Assert.Single(await h.RecordsAsync());
+        Assert.Equal(OfflineScanFlags.ClockSkew, record.CheckOutOfflineFlags);
+
+        // Judged false: the admin clears the departure.
+        Assert.Equal(200, Status(await h.Admin().ClearCheckOut(record.Id, new AttendanceCorrectionRequest("Saxta çıxış"))));
+        var cleared = Assert.Single(await h.RecordsAsync());
+        Assert.Null(cleared.CheckOutAtUtc);
+        Assert.Null(cleared.CheckOutReceivedAtUtc);
+        Assert.Equal(OfflineScanFlags.None, cleared.CheckOutOfflineFlags);
+        Assert.False(cleared.OfflineNeedsReview);
+
+        // The real departure, online: server time, nothing borrowed from the cleared scan.
+        var online = h.Offline(Now, null, null) with { Offline = false, ClientTimestampUtc = null };
+        Assert.Equal("CheckOut", Action(await h.Scanner(Utc(2026, 12, 7, 17, 45)).Scan(online)));
+        var after = Assert.Single(await h.RecordsAsync());
+        Assert.Equal(Utc(2026, 12, 7, 17, 45), after.CheckOutAtUtc);
+        Assert.Null(after.CheckOutReceivedAtUtc);
+        Assert.Equal(OfflineScanFlags.None, after.CheckOutOfflineFlags);
+    }
+
+    [Fact]
+    public async Task A_time_typed_in_by_the_admin_replaces_the_phone_s_and_its_doubts()
+    {
+        using var h = new Harness();
+        await h.Scanner(Now).Scan(Backdated(h));
+        var record = Assert.Single(await h.RecordsAsync());
+
+        var result = await h.Admin().Update(record.Id,
+            new AdminAttendanceUpdateRequest(Utc(2026, 12, 5, 11, 0), null, "Əsl gəliş vaxtı kamera yazısından"));
+
+        Assert.Null(Error(result));
+        var after = Assert.Single(await h.RecordsAsync());
+        Assert.Equal(Utc(2026, 12, 5, 11, 0), after.CheckInAtUtc);
+        Assert.Null(after.CheckInReceivedAtUtc);
+        Assert.Equal(OfflineScanFlags.None, after.CheckInOfflineFlags);
+        Assert.Equal(h.AdminId, after.ManualByEmployeeId);
+        Assert.Empty((await h.Reports(Now).GetOfflineSuspectsAsync(h.AdminId, EmployeeRole.Admin)).Rows);
+        // The audit line of the doubt stays: what the phone said is still on record.
+        Assert.Single(await h.DoubtsAsync());
     }
 
     [Fact]

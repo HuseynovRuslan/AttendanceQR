@@ -97,6 +97,28 @@ public class OfflineBackdatePgTests
     }
 
     [PgFact]
+    public async Task A_scan_from_the_same_queue_that_arrived_earlier_is_not_evidence()
+    {
+        // Timed by the phone at 08:30, received at 12:30: a queued scan, not the phone being online at 12:30.
+        await using var rig = await CreateAsync();
+        await using (var seed = rig.Db())
+        {
+            seed.ProcessedScans.Add(new ProcessedScan
+            {
+                TenantId = TenantId, ClientScanId = Guid.NewGuid(), EmployeeId = rig.EmployeeId,
+                ProcessedAtUtc = Received.AddHours(-5), RecordedAction = "CheckIn", RecordedAtUtc = Tapped.AddHours(-1),
+            });
+            await seed.SaveChangesAsync();
+        }
+        await using var db = rig.Db();
+
+        Assert.Equal("CheckIn", Action(await rig.Controller(db, Received).Scan(Queued(rig, Tapped, seenUtc: Tapped.AddMinutes(-30)))));
+
+        await using var check = rig.Db();
+        Assert.Equal(OfflineScanFlags.None, (await check.AttendanceRecords.SingleAsync()).CheckInOfflineFlags);
+    }
+
+    [PgFact]
     public async Task A_lookup_that_fails_on_the_server_never_costs_the_check_in()
     {
         await using var rig = await CreateAsync();

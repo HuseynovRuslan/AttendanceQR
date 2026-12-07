@@ -64,8 +64,8 @@ public static class OfflineScanRules
     /// <param name="phoneSentAtUtc">The phone's clock at the moment it SENT the scan. Null from an app that does not say.</param>
     /// <param name="lastServerTimeUtc">The latest server time the phone had seen BEFORE the tap (the Date of an answer it
     /// got). Null from an app that does not say, or a phone that never reached the server.</param>
-    /// <param name="otherScanReceivedAtUtc">The earliest arrival of another scan of this person inside
-    /// <see cref="OnlineEvidenceWindow"/>; null when there was none.</param>
+    /// <param name="otherScanReceivedAtUtc">The earliest arrival inside <see cref="OnlineEvidenceWindow"/> of another scan of
+    /// this person that was made ONLINE (timed when it arrived); null when there was none.</param>
     public static OfflineScanFlags Assess(
         DateTime scanAtUtc, DateTime receivedAtUtc,
         DateTime? phoneSentAtUtc, DateTime? lastServerTimeUtc, DateTime? otherScanReceivedAtUtc)
@@ -81,8 +81,9 @@ public static class OfflineScanRules
         // The tap cannot have happened before a moment the phone had already lived through. A phone that runs a few
         // minutes slow puts its tap a little before the server time it saw just before — the tolerance absorbs that.
         // A «seen» server time later than this arrival is one this server never sent: not evidence of anything, ignored.
+        // Written as scan + tolerance < seen, never seen − tolerance: a crafted «0001-01-01» must not underflow into a 500.
         if (lastServerTimeUtc is DateTime seen && seen <= receivedAtUtc + ClockTolerance
-            && scanAtUtc < seen - ClockTolerance)
+            && scanAtUtc + ClockTolerance < seen)
             flags |= OfflineScanFlags.ClockBehindServer;
 
         var (from, to) = OnlineEvidenceWindow(scanAtUtc, receivedAtUtc);

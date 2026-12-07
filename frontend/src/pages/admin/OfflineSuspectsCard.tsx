@@ -13,6 +13,7 @@ function refusal(code: string | undefined): string {
     case 'Forbidden': return 'Bu əməliyyat üçün icazəniz yoxdur.'
     case 'RecordNotFound': return 'Qeyd tapılmadı — silinmiş ola bilər.'
     case 'ReasonRequired': return 'Səbəb yazılmalıdır.'
+    case 'Changed': return 'Bu qeydə yeni oflayn skan gəlib — siyahı yeniləndi, yenidən baxın.'
     default: return 'Alınmadı, yenidən cəhd edin.'
   }
 }
@@ -33,23 +34,54 @@ export function OfflineSuspectsCard() {
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
-  useEffect(() => {
+  function load() {
     void getOfflineSuspects().then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) setRows(r.data)
     })
-  }, [])
+  }
+  useEffect(load, [])
 
   const drop = (id: string) => setRows((all) => all.filter((x) => x.recordId !== id))
+
+  /** One «Yoxlanıldı», with the reasons this screen showed. Returns the refusal code, or null when it left the list. */
+  async function reviewOne(row: OfflineSuspectRow): Promise<string | null> {
+    const res = await reviewOfflineRecord(row.recordId, { checkInFlags: row.checkInFlags, checkOutFlags: row.checkOutFlags })
+    const error = res.data && 'error' in res.data ? res.data.error : undefined
+    // Voided meanwhile, or no longer doubtful: either way it has left the list.
+    if (res.status === 200 || error === 'AlreadyVoided' || error === 'NotSuspicious') {
+      drop(row.recordId)
+      return null
+    }
+    return error ?? (res.status === 403 ? 'Forbidden' : 'Failed')
+  }
 
   async function review(row: OfflineSuspectRow) {
     setBusy(row.recordId)
     setMessage(null)
-    const res = await reviewOfflineRecord(row.recordId)
+    const refused = await reviewOne(row)
     setBusy(null)
-    const error = res.data && 'error' in res.data ? res.data.error : undefined
-    // Voided meanwhile, or no longer doubtful: either way it has left the list.
-    if (res.status === 200 || error === 'AlreadyVoided' || error === 'NotSuspicious') drop(row.recordId)
-    else setMessage(refusal(error ?? (res.status === 403 ? 'Forbidden' : undefined)))
+    if (refused === 'Changed') load()
+    if (refused) setMessage(refusal(refused))
+  }
+
+  /**
+   * Every row of one person at once — a crew offline for a week is a week of rows, and one press each is how a list
+   * stops being read. Still one request per record, each with the reasons shown, so nothing synced since is covered.
+   */
+  async function reviewAllOf(employeeId: string) {
+    const mine = rows.filter((r) => r.employeeId === employeeId && !r.isOwn)
+    if (mine.length === 0) return
+    if (!window.confirm(`${mine[0]!.employeeName}: ${mine.length} qeydin hamısı yoxlanıldı sayılsın?`)) return
+    setBusy(employeeId)
+    setMessage(null)
+    let firstRefusal: string | null = null
+    for (const row of mine) {
+      const refused = await reviewOne(row)
+      firstRefusal ??= refused
+    }
+    setBusy(null)
+    if (firstRefusal === 'Changed') load()
+    if (firstRefusal) setMessage(refusal(firstRefusal))
   }
 
   async function voidIt(row: OfflineSuspectRow) {
@@ -69,6 +101,10 @@ export function OfflineSuspectsCard() {
   }
 
   if (rows.length === 0) return null
+
+  // How many rows each person has that the requester may check — the «Hamısı» button shows only past one.
+  const perPerson = new Map<string, number>()
+  for (const r of rows) if (!r.isOwn) perPerson.set(r.employeeId, (perPerson.get(r.employeeId) ?? 0) + 1)
 
   return (
     <div className="card" style={{ marginBottom: 16, padding: 16, borderLeft: '3px solid var(--amber)' }}>
@@ -114,12 +150,17 @@ export function OfflineSuspectsCard() {
                       <span className="muted" style={{ fontSize: 12 }}>Öz gününüz — başqa admin baxmalıdır</span>
                     ) : (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <button className="btn btn-sm" disabled={busy === r.recordId} onClick={() => void review(r)}>
+                        <button className="btn btn-sm" disabled={busy !== null} onClick={() => void review(r)}>
                           Yoxlanıldı
                         </button>
-                        <button className="btn btn-sm btn-danger" disabled={busy === r.recordId} onClick={() => void voidIt(r)}>
+                        <button className="btn btn-sm btn-danger" disabled={busy !== null} onClick={() => void voidIt(r)}>
                           Ləğv et
                         </button>
+                        {(perPerson.get(r.employeeId) ?? 0) > 1 && (
+                          <button className="btn btn-sm" disabled={busy !== null} onClick={() => void reviewAllOf(r.employeeId)}>
+                            Hamısı yoxlanıldı ({perPerson.get(r.employeeId)})
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>

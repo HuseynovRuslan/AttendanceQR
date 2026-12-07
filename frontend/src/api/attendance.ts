@@ -432,11 +432,18 @@ export function voidFraudRecord(
  * «Yoxlanıldı» — SEC-003: the doubtful offline time(s) of this record were looked at and stand. Takes it off the
  * Problems list, the tabel's «!» and the reports' count; the times themselves are not touched. A record judged false is
  * voided instead. Answers `already: true` when somebody checked it first.
+ *
+ * `seen` is the reasons the admin was shown for each side. If the record says something else by now — a doubtful
+ * check-out synced onto it after the list loaded — the server answers 409 «Changed» instead of covering it unseen.
  */
-export function reviewOfflineRecord(recordId: string, reason?: string) {
+export function reviewOfflineRecord(
+  recordId: string,
+  seen: { checkInFlags: readonly string[]; checkOutFlags: readonly string[] },
+  reason?: string,
+) {
   return apiRequest<{ reviewed: string; at: string; already: boolean } | { error: string }>(
     `/api/admin/attendance/${recordId}/offline-review`,
-    { method: 'POST', body: { reason: reason?.trim() || null } },
+    { method: 'POST', body: { reason: reason?.trim() || null, checkInFlags: seen.checkInFlags, checkOutFlags: seen.checkOutFlags } },
   )
 }
 

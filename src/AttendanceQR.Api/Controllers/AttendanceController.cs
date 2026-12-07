@@ -1923,10 +1923,12 @@ public class AttendanceController : ControllerBase
         {
             record.WasOffline = true;
             record.SubmittedAtUtc = submittedAtUtc;
-            // SEC-003: this side's own received time and doubts — the check-in's stay as they were.
-            record.CheckOutReceivedAtUtc = _offline?.ReceivedAtUtc ?? submittedAtUtc;
-            record.CheckOutOfflineFlags = _offline?.Flags ?? OfflineScanFlags.None;
         }
+        // SEC-003: this side's own received time and doubts — the check-in's stay as they were. Written on EVERY check-out,
+        // online ones too: a record whose earlier check-out was cleared must not lend that scan's receipt and doubts to
+        // this one.
+        record.CheckOutReceivedAtUtc = wasOffline ? _offline?.ReceivedAtUtc ?? submittedAtUtc : null;
+        record.CheckOutOfflineFlags = wasOffline ? _offline?.Flags ?? OfflineScanFlags.None : OfflineScanFlags.None;
         // Commits with the check-out (NotificationOutbox); nothing is written when nobody wants it. Its read on a savepoint,
         // as the check-in's (LookupGuard).
         var notice = _outbox is null ? null
@@ -2127,8 +2129,13 @@ public class AttendanceController : ControllerBase
         {
             var thisScan = request.ClientScanId;
             var ct = HttpContext.RequestAborted;
+            // ONLINE evidence only: a scan timed when it reached the server (its recorded time within the clock tolerance of
+            // its receipt). Another scan from the same queue — sent by a drain that stopped halfway and went on later — was
+            // timed by the phone long before it arrived and proves nothing about the phone being online.
+            var tolerance = OfflineScanRules.ClockTolerance;
             async Task Ask() => otherScan = await _db.ProcessedScans.AsNoTracking()
                 .Where(p => p.EmployeeId == employeeId && p.ProcessedAtUtc > from && p.ProcessedAtUtc < to
+                            && p.RecordedAtUtc != null && p.RecordedAtUtc >= p.ProcessedAtUtc - tolerance
                             && (thisScan == null || p.ClientScanId != thisScan.Value))
                 .OrderBy(p => p.ProcessedAtUtc)
                 .Select(p => (DateTime?)p.ProcessedAtUtc)
