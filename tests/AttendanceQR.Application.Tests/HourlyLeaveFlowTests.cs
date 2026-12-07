@@ -172,6 +172,38 @@ public class HourlyLeaveFlowTests
     }
 
     [Fact]
+    public async Task A_support_session_reads_the_requests_but_decides_and_enters_none()
+    {
+        // An operator signed in as a company's admin sees what the admin sees — and decides nothing in their name: an
+        // approval is the manager's word on somebody's pay, and an impersonated one would carry the wrong name.
+        using var r = new Rig();
+        var pending = await r.AskIdAsync(r.W.E1, r.Today, "10:00", "11:00");
+        var approved = await r.AskIdAsync(r.W.E1, r.Today, "15:00", "16:00");
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).Approve(approved, new()));
+        var support = () => r.Admin(r.W.Admin1, "Admin", support: true);
+
+        var seen = (List<HourlyLeaveViews.View>)Assert.IsType<OkObjectResult>(await support().List(null, null, null, null)).Value!;
+        Assert.Equal(2, seen.Count);
+
+        foreach (var attempt in new Func<Task<IActionResult>>[]
+                 {
+                     () => support().Approve(pending, new()),
+                     () => support().Reject(pending, new(Note: "Yox")),
+                     () => support().Revoke(approved, new(Note: "Ləğv")),
+                     () => support().Create(new HourlyLeaveDeskBody(r.W.E2, r.Today, "16:00", "17:00", "Dəstək")),
+                 })
+        {
+            var refused = Assert.IsType<ObjectResult>(await attempt());
+            Assert.Equal(StatusCodes.Status403Forbidden, refused.StatusCode);
+            Assert.Equal("NotDuringImpersonation", Error(refused));
+        }
+
+        Assert.Equal(HourlyLeaveStatus.Pending, r.Leave(pending).Status);
+        Assert.Equal(HourlyLeaveStatus.Approved, r.Leave(approved).Status);
+        Assert.Equal(2, r.Leaves().Count);
+    }
+
+    [Fact]
     public async Task What_was_free_when_asked_is_checked_again_when_granted()
     {
         using var r = new Rig();
@@ -314,12 +346,12 @@ public class HourlyLeaveFlowTests
             new(W.Context(AccessWorld.TenantA), Options, NullLogger<HourlyLeavesController>.Instance, Push, _clock)
             { ControllerContext = Ctx(who, "Employee") };
 
-        public AdminHourlyLeavesController Admin(Guid who, string role = "Manager")
+        public AdminHourlyLeavesController Admin(Guid who, string role = "Manager", bool support = false)
         {
             var db = W.Context(AccessWorld.TenantA);
             return new(db, new DailySummaryService(W.Context(AccessWorld.TenantA), Options), Options,
                 NullLogger<AdminHourlyLeavesController>.Instance, Push, _clock)
-            { ControllerContext = Ctx(who, role) };
+            { ControllerContext = Ctx(who, role, support) };
         }
 
         public Task<IActionResult> AskAsync(Guid who, DateOnly date, string from, string to, string reason, Guid? clientId = null) =>
@@ -351,11 +383,17 @@ public class HourlyLeaveFlowTests
             return db.AuditLogs.AsNoTracking().Where(a => a.EventType == type).ToList();
         }
 
-        private static ControllerContext Ctx(Guid who, string role) => new()
+        /// <summary><paramref name="support"/>: an operator's support session signed in as <paramref name="who"/> — the
+        /// token carries «imp», as the impersonation login issues it.</summary>
+        private static ControllerContext Ctx(Guid who, string role, bool support = false) => new()
         {
             HttpContext = new DefaultHttpContext
             {
-                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", who.ToString()), new Claim("role", role)], "test")),
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                    support
+                        ? [new Claim("sub", who.ToString()), new Claim("role", role), new Claim("imp", Guid.NewGuid().ToString())]
+                        : [new Claim("sub", who.ToString()), new Claim("role", role)],
+                    "test")),
             },
         };
 

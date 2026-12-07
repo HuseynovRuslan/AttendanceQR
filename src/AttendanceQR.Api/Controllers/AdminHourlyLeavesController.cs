@@ -103,6 +103,8 @@ public class AdminHourlyLeavesController : ControllerBase
     {
         var ct = HttpContext.RequestAborted;
         var me = Me;
+        if (User.IsImpersonating())
+            return NotDuringSupport();
         if (body.EmployeeId == me)
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OwnLeave" });
         if (HourlyLeaveRules.CheckReason(body.Reason, out var reason) is { } reasonError)
@@ -172,6 +174,8 @@ public class AdminHourlyLeavesController : ControllerBase
     {
         var ct = HttpContext.RequestAborted;
         var me = Me;
+        if (User.IsImpersonating())
+            return NotDuringSupport();
 
         string? note = null;
         if (noteRequired)
@@ -250,6 +254,14 @@ public class AdminHourlyLeavesController : ControllerBase
             && managed.Contains(e.LocationId)
             && (e.Role == EmployeeRole.Employee || e.Role == EmployeeRole.Manager)));
     }
+
+    /// <summary>
+    /// A support (impersonation) session reads the requests but does not grant, refuse or take back leave: the decision
+    /// moves somebody's pay and would be filed under the borrowed admin's name, as a self-correction approval would be
+    /// (AdminAttendanceController refuses those too).
+    /// </summary>
+    private ObjectResult NotDuringSupport() =>
+        StatusCode(StatusCodes.Status403Forbidden, new { error = "NotDuringImpersonation" });
 
     private AuditLog Audit(HourlyLeave leave, string what, string? note) => new()
     {
