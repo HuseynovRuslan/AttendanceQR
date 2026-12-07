@@ -478,6 +478,26 @@ public class ExitFaceCheckTests
         Assert.Equal("FeatureDisabled", Error(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(flagged)));
     }
 
+    [Fact]
+    public async Task The_exit_photographs_retention_is_the_setting_not_a_constant()
+    {
+        // 90 days is the default, not the rule. Storage kept for 30 days has deleted a 31-day-old exit selfie by now
+        // (PhotoCleanupJob, same setting) — the link says «gone» instead of signing a URL to nothing — and still
+        // holds a 29-day-old one.
+        using var w = new AccessWorld();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var now = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+        var past = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-31), stored: true, verdict: FaceMatchStatus.Mismatch);
+        var within = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-29), stored: true, verdict: FaceMatchStatus.Mismatch);
+        SwitchOn(w);
+        var thirtyDays = Options.Create(new MinioOptions { RetentionDays = 30 });
+
+        Assert.Equal(StatusCodes.Status410Gone, Status(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(past, thirtyDays)));
+        Assert.IsType<OkObjectResult>(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(within, thirtyDays));
+        // The same 31-day-old photograph under the default is still kept, and opens.
+        Assert.IsType<OkObjectResult>(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(past));
+    }
+
     // ---- the board --------------------------------------------------------------------------------------------------
 
     [Fact]

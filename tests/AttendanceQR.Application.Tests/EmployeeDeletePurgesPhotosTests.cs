@@ -275,6 +275,33 @@ public class EmployeeDeletePurgesPhotosTests
     }
 
     [Fact]
+    public async Task The_site_visit_selfie_goes_with_the_person()
+    {
+        // «Sahə ziyarəti» rows cascade with the person; the selfie in the bucket would not, and nothing would ever
+        // find its key again. A visit without a photo (none was stored) is nothing to purge and trips nothing.
+        using var h = new Harness();
+        var key = $"checkins/2026/12/07/{h.EmployeeId}/visit.jpg";
+        h.Db.SiteVisits.Add(Visit(h, key));
+        h.Db.SiteVisits.Add(Visit(h, photoKey: null));
+        await h.Db.SaveChangesAsync();
+
+        var result = await h.Controller.Delete(h.EmployeeId);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusCode(result));
+        Assert.Equal(new[] { $"reference/{h.EmployeeId}.jpg", key }, h.Photos.Deleted);
+        Assert.Equal(2, Convert.ToInt32(Prop(result, "photosDeleted")));
+        Assert.False(await h.Db.SiteVisits.AnyAsync(v => v.EmployeeId == h.EmployeeId));
+
+        static SiteVisit Visit(Harness h, string? photoKey) => new()
+        {
+            TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            VisitedAtUtc = DateTime.UtcNow, ClientReportedAtUtc = DateTime.UtcNow, ReceivedAtUtc = DateTime.UtcNow,
+            Latitude = 40.4, Longitude = 49.8, PhotoKey = photoKey, FaceStatus = SiteVisitFaceStatus.Verified,
+            ClientVisitId = Guid.NewGuid(),
+        };
+    }
+
+    [Fact]
     public async Task Storage_being_down_does_not_undo_the_deletion()
     {
         // Object storage has no transaction to join. The row is already gone by the time the purge
