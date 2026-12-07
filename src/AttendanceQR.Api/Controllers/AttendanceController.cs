@@ -1488,16 +1488,28 @@ public class AttendanceController : ControllerBase
         double latitude, double longitude, Guid? clientScanId = null, bool wasOffline = false, DateTime? submittedAtUtc = null,
         bool qrless = false)
     {
+        // Judged on the day the record is FILED under, not on the clock's time of day alone: a 23:50
+        // start with fifteen minutes of grace is due at 00:05 the next morning, and comparing times
+        // of day wrapped that to 00:05 the same evening — so a 23:55 arrival read as late.
+        var arrivalStatus = DetermineStatus(today, shift.HoursOn(today).Start, shift.LateThresholdMinutes, nowUtc, _timeZone);
+        // An approved hourly leave covering the shift's start moves the hour they were due at (the day's figures say
+        // the same — AttendanceCalculator.ApplyHourlyLeave). Asked only when the plain rule would say late, so the
+        // ordinary scan pays nothing for it.
+        if (arrivalStatus == AttendanceStatus.Late
+            && AttendanceCalculator.HourlyLeaveMovedStart(shift, today, await ApprovedHourlyLeavesAsync(employee.Id, today), _timeZone)
+                is DateTime dueAfterLeave)
+            arrivalStatus = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), _timeZone)
+                            > dueAfterLeave.AddMinutes(shift.LateThresholdMinutes)
+                ? AttendanceStatus.Late
+                : AttendanceStatus.OnTime;
+
         var record = new AttendanceRecord
         {
             EmployeeId = employee.Id,
             LocationId = location.Id,
             AttendanceDate = today,
             CheckInAtUtc = nowUtc,
-            // Judged on the day the record is FILED under, not on the clock's time of day alone: a 23:50
-            // start with fifteen minutes of grace is due at 00:05 the next morning, and comparing times
-            // of day wrapped that to 00:05 the same evening — so a 23:55 arrival read as late.
-            Status = DetermineStatus(today, shift.HoursOn(today).Start, shift.LateThresholdMinutes, nowUtc, _timeZone),
+            Status = arrivalStatus,
             WasOffline = wasOffline,
             SubmittedAtUtc = wasOffline ? submittedAtUtc : null,
             // The position their scan passed the geofence with — for the dashboard map.
@@ -1968,8 +1980,7 @@ public class AttendanceController : ControllerBase
             checkInAtUtc = record.CheckInAtUtc,
             checkOutAtUtc = nowUtc,
             // Tells the app to prompt for an early-departure reason (skippable).
-            earlyDeparture = IsEarlyDeparture(
-                shift.HoursOn(record.AttendanceDate).End, shift.LateThresholdMinutes, nowUtc, _timeZone),
+            earlyDeparture = await EarlyDepartureAsync(record, shift, nowUtc),
             // «Elastik qrafik»: the phone's card then does not say «Sabaha qədər!» — another session may start today.
             flexible = shift.IsFlexible,
         });
@@ -2141,6 +2152,28 @@ public class AttendanceController : ControllerBase
         var due = attendanceDate.ToDateTime(shiftStart).AddMinutes(lateThresholdMinutes);
         return nowLocal > due ? AttendanceStatus.Late : AttendanceStatus.OnTime;
     }
+
+    /// <summary>
+    /// The check-out card's «Tez çıxdınız». An approved hourly leave covering the shift's END moves the moment the person
+    /// was free to go to the leave's start — asked only when the plain rule would say early.
+    /// </summary>
+    private async Task<bool> EarlyDepartureAsync(AttendanceRecord record, EffectiveShift shift, DateTime nowUtc)
+    {
+        if (!IsEarlyDeparture(shift.HoursOn(record.AttendanceDate).End, shift.LateThresholdMinutes, nowUtc, _timeZone))
+            return false;
+        var freeFrom = AttendanceCalculator.HourlyLeaveMovedEnd(
+            shift, record.AttendanceDate, await ApprovedHourlyLeavesAsync(record.EmployeeId, record.AttendanceDate), _timeZone);
+        if (freeFrom is not DateTime free)
+            return true;
+        var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), _timeZone);
+        return nowLocal < free.AddMinutes(-shift.LateThresholdMinutes);
+    }
+
+    private async Task<List<AttendanceCalculator.HourlyLeaveSpan>> ApprovedHourlyLeavesAsync(Guid employeeId, DateOnly date) =>
+        await _db.HourlyLeaves.AsNoTracking()
+            .Where(h => h.EmployeeId == employeeId && h.Date == date && h.Status == HourlyLeaveStatus.Approved)
+            .Select(h => new AttendanceCalculator.HourlyLeaveSpan(h.StartsAtUtc, h.EndsAtUtc, h.IsPaid))
+            .ToListAsync(HttpContext.RequestAborted);
 
     /// <summary>True when the check-out is more than lateThreshold minutes before shiftEnd — the same
     /// grace as late arrival, applied to early departure.</summary>

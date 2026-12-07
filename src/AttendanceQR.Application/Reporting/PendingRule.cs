@@ -27,13 +27,18 @@ public static class PendingRule
     /// shift starting 23:50 with fifteen minutes' grace is due at 00:05 the next calendar day, and until
     /// then the day it belongs to is still «Gözlənilir».
     /// </summary>
-    public static DateTime DueLocal(EffectiveShift shift, DateOnly date) =>
-        date.ToDateTime(shift.HoursOn(date).Start).AddMinutes(Math.Max(0, shift.LateThresholdMinutes));
+    /// <param name="leaveMovedStartLocal">When an approved hourly leave covers the shift's start, the moment it ends
+    /// (AttendanceCalculator.HourlyLeaveMovedStart): the person is not due before that, so nor is their absence.</param>
+    public static DateTime DueLocal(EffectiveShift shift, DateOnly date, DateTime? leaveMovedStartLocal = null) =>
+        (leaveMovedStartLocal ?? date.ToDateTime(shift.HoursOn(date).Start))
+            .AddMinutes(Math.Max(0, shift.LateThresholdMinutes));
 
     /// <summary>
     /// Whether a computed day reads «Gözlənilir» at <paramref name="nowLocal"/> (company time). Only an
     /// inferred absence qualifies — every other status is evidence or a decision and stands as it is.
     /// </summary>
-    public static bool IsPending(DailySummaryStatus computed, EffectiveShift shift, DateOnly date, DateTime nowLocal) =>
-        computed == DailySummaryStatus.Absent && nowLocal <= DueLocal(shift, date);
+    public static bool IsPending(
+        DailySummaryStatus computed, EffectiveShift shift, DateOnly date, DateTime nowLocal,
+        DateTime? leaveMovedStartLocal = null) =>
+        computed == DailySummaryStatus.Absent && nowLocal <= DueLocal(shift, date, leaveMovedStartLocal);
 }

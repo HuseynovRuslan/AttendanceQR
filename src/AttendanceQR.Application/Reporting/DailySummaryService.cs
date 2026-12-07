@@ -134,6 +134,19 @@ public sealed class DailySummaryService : IDailySummaryService
             .Select(g => new { EmployeeId = g.Key, Type = g.First().Type })
             .ToDictionaryAsync(x => x.EmployeeId, x => x.Type, ct);
 
+        // Approved hourly leave («saatlıq icazə») on this date, per employee. Its own table — never a LeaveRecord, so
+        // nothing above reads it as a whole day off. Folded in last (AttendanceCalculator.ApplyHourlyLeave), exactly
+        // as the live board does. Not gated on the company's switch: a leave granted while the feature was on keeps
+        // counting after it is switched off, so a past day never changes behind anybody's back.
+        var hourlyByEmployee = (await _db.HourlyLeaves
+                .Where(h => h.Date == date && h.Status == HourlyLeaveStatus.Approved && employeeIds.Contains(h.EmployeeId))
+                .Select(h => new { h.EmployeeId, h.StartsAtUtc, h.EndsAtUtc, h.IsPaid })
+                .ToListAsync(ct))
+            .GroupBy(h => h.EmployeeId)
+            .ToDictionary(g => g.Key, g => g
+                .Select(h => new AttendanceCalculator.HourlyLeaveSpan(h.StartsAtUtc, h.EndsAtUtc, h.IsPaid))
+                .ToList());
+
         // Existing summaries for the date → upsert (idempotent; the unique index also guards this).
         var existing = await _db.DailySummaries
             .Where(s => s.SummaryDate == date)
@@ -289,6 +302,23 @@ public sealed class DailySummaryService : IDailySummaryService
                 computed.LateMinutes = 0;
             }
 
+            // Approved hourly leave, last: the minutes it adds beside the worked ones, and lateness / early leave
+            // re-judged only where it covers an edge of the shift. The office record (not the synthetic field one) is
+            // what is judged, so a field-only day still never carries lateness.
+            if (hourlyByEmployee.TryGetValue(emp.Id, out var hourly))
+            {
+                var adjusted = AttendanceCalculator.ApplyHourlyLeave(
+                    new DayComputation(computed.Status, computed.WorkedMinutes, computed.LateMinutes,
+                        computed.OvertimeMinutes, computed.EarlyLeaveMinutes, computed.EarlyArriveMinutes),
+                    record, AttendanceCalculator.PresenceOf(record, extraSpans), shift, _timeZone, isWorkingDay, date, hourly);
+                computed.Status = adjusted.Status;
+                computed.LateMinutes = adjusted.LateMinutes;
+                computed.EarlyLeaveMinutes = adjusted.EarlyLeaveMinutes;
+                computed.LeaveMinutes = adjusted.LeaveMinutes;
+                computed.PaidLeaveMinutes = adjusted.PaidLeaveMinutes;
+                computed.UnpaidLeaveMinutes = adjusted.UnpaidLeaveMinutes;
+            }
+
             if (existing.TryGetValue(emp.Id, out var summary))
             {
                 summary.LocationId = computed.LocationId;
@@ -300,6 +330,10 @@ public sealed class DailySummaryService : IDailySummaryService
                 summary.OvertimeMinutes = computed.OvertimeMinutes;
                 summary.EarlyLeaveMinutes = computed.EarlyLeaveMinutes;
                 summary.EarlyArriveMinutes = computed.EarlyArriveMinutes;
+                // Set every time, so a leave revoked since the last run leaves no minutes behind.
+                summary.LeaveMinutes = computed.LeaveMinutes;
+                summary.PaidLeaveMinutes = computed.PaidLeaveMinutes;
+                summary.UnpaidLeaveMinutes = computed.UnpaidLeaveMinutes;
             }
             else
             {

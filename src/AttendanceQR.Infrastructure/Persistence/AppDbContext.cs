@@ -98,6 +98,7 @@ public class AppDbContext : DbContext
     public DbSet<FieldVisit> FieldVisits => Set<FieldVisit>();
     public DbSet<FieldVisitChecklistItem> FieldVisitChecklistItems => Set<FieldVisitChecklistItem>();
     public DbSet<PresenceCheck> PresenceChecks => Set<PresenceCheck>();
+    public DbSet<HourlyLeave> HourlyLeaves => Set<HourlyLeave>();
     public DbSet<PendingPhotoUpload> PendingPhotoUploads => Set<PendingPhotoUpload>();
 
     public DbSet<EquipmentRecord> EquipmentRecords => Set<EquipmentRecord>();
@@ -149,6 +150,7 @@ public class AppDbContext : DbContext
             typeof(DailyReportRecipient), typeof(DailyReportDelivery),
             typeof(NotificationEvent), typeof(Notification), typeof(NotificationDelivery),
             typeof(NotificationPreference), typeof(NotificationBranchPreference),
+            typeof(HourlyLeave),
         };
         foreach (var t in tenantScoped)
         {
@@ -318,6 +320,9 @@ public class AppDbContext : DbContext
 
         // Presence checks — indexes and keys in PresenceCheckConfiguration.
         modelBuilder.Entity<PresenceCheck>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+
+        // Hourly leave («saatlıq icazə») — indexes and keys in HourlyLeaveConfiguration.
+        modelBuilder.Entity<HourlyLeave>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
 
         // Daily management report — recipients and what was sent to them (DailyReportConfiguration).
         modelBuilder.Entity<DailyReportRecipient>().HasQueryFilter(e => e.TenantId == CurrentTenantId);

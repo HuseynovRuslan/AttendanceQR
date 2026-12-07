@@ -142,5 +142,14 @@ public enum AuditEventType
     // into the COMPANY's own audit, in the same save as the change, so the customer can see what the platform changed
     // in their account; EmployeeId is null (the operator is not one of the company's people), Reason names the
     // feature, which way, and who did it. The operator console keeps its own row too (SuperAdminAuditLog).
-    CompanyFeatureChanged = 46
+    CompanyFeatureChanged = 46,
+
+    // An hourly leave («saatlıq icazə») was asked for. Written against the person, in the same save as the request;
+    // the reason names the day, the hours, the minutes and the employee's reason.
+    HourlyLeaveRequested = 47,
+
+    // An hourly leave was decided: approved (paid or unpaid), rejected, revoked, entered directly by a manager, or
+    // withdrawn by the employee. Written against the person whose leave it is, in the same save as the decision; the
+    // reason names which, the day and hours, the decider and their note.
+    HourlyLeaveDecided = 48
 }

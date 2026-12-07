@@ -66,7 +66,15 @@ public sealed record EmployeeReportRow(
     // yet — today, or yesterday for the minutes a late-night grace runs past midnight. NOT in
     // AbsentDays, so nothing is deducted for them; added back into the payroll's count of working
     // days (PayrollMath), so the daily rate does not move while a shift has not started.
-    int PendingDays = 0);
+    int PendingDays = 0,
+    // Approved hourly leave («saatlıq icazə») in the period, in hours: all of it, and the paid / unpaid parts that were
+    // not spent at work (DailySummary.LeaveMinutes). Beside TotalWorkedHours, never inside it.
+    double HourlyLeaveHours = 0,
+    double PaidLeaveHours = 0,
+    double UnpaidLeaveHours = 0,
+    // The unpaid part as a share of days, each day measured against its own shift (HourlyLeaveShare) — what the
+    // payroll deducts for, beside absences and unpaid leave days.
+    decimal UnpaidLeaveDayShare = 0m);
 
 /// <summary>Column totals across all rows.</summary>
 public sealed record ReportTotals(
@@ -165,7 +173,10 @@ public sealed record PayrollRow(
     // explicitly rather than computed, or the sheet would print that residue under «Ezamiyyət».
     int TripDays = 0,
     /// <summary>Days in the period the person corrected themselves — the accountant sees them before paying.</summary>
-    int SelfCorrectedDays = 0);
+    int SelfCorrectedDays = 0,
+    // Hourly leave in the period (EmployeeReportRow): all of it, and the unpaid part the deduction includes.
+    double HourlyLeaveHours = 0,
+    double UnpaidLeaveHours = 0);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
