@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CORRECTION_ERROR, DECISION_ERROR, MAX_SPAN_HOURS, correctionError } from '../../components/CorrectionReason'
+import { CORRECTION_ERROR, DECISION_ERROR, MAX_SPAN_HOURS, UNDO_ERROR, correctionError } from '../../components/CorrectionReason'
 import { SelfCorrectionsPage } from './SelfCorrectionsPage'
 
 /**
@@ -99,5 +99,16 @@ describe('DAT-001: an impossible day is named, and on a decision screen the way 
     for (const code of codes) expect(correctionError({ error: code }, 'x', DECISION_ERROR)).toMatch(/rədd edin/)
     // Everything else reads as on the edit screens.
     expect(correctionError({ error: 'RecordChanged' }, 'x', DECISION_ERROR)).toBe(CORRECTION_ERROR.RecordChanged)
+  })
+
+  it('tells whoever undoes a check-out to type the real one instead — the only two refusals an undo can get', () => {
+    const undo = { ...CORRECTION_ERROR, ...UNDO_ERROR }
+    expect(Object.keys(UNDO_ERROR).sort()).toEqual(['CheckInOutsideDay', 'OverlapsAnotherRecord'])
+    for (const code of Object.keys(UNDO_ERROR))
+      expect(correctionError({ error: code }, 'x', undo)).toContain('real çıxış vaxtını yazın')
+    // The rest of an undo's refusals read as everywhere else.
+    expect(correctionError({ error: 'AnotherBlockOpen' }, 'x', undo)).toBe(CORRECTION_ERROR.AnotherBlockOpen)
+    // An open day typed onto the evening before is told where it belongs.
+    expect(CORRECTION_ERROR.CheckInOutsideDay).toContain('girişin olduğu günə yazın')
   })
 })

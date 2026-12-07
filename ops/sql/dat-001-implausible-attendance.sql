@@ -56,8 +56,9 @@ GROUP BY t."Id", t."Name"
 ORDER BY t."Name";
 
 -- A. Bir qeyd 28 saatdan uzundur (72–120 saatlıq sətirlər buradadır). «elle_yazan» doludursa, vaxtı əl ilə yazılıb;
---    «son_audit» o qeydə aid son admin düzəlişi sətridir (kim, nə vaxt, səbəb) — «record <id>:» ilə başlayan sətir,
---    başqa qeydin mətnində adı keçən deyil.
+--    «son_audit» o qeydə aid son admin düzəlişi sətridir (kim, nə vaxt, səbəb): qeydin id-si «record <id>» kimi
+--    yazılan sətir (2026-10-16-dan əvvəlki sətirlər də, id sabit uzunluqdadır). «son_oz_duzelis» o qeydə aid son
+--    öz-düzəliş tələbi və ya qərarıdır (AttendanceSelfCorrections) — onların audit sətrində qeydin id-si olmur.
 SELECT t."Name"                                                   AS sirket,
        e."FullName"                                               AS isci,
        a."Id"                                                     AS qeyd_id,
@@ -71,9 +72,14 @@ SELECT t."Name"                                                   AS sirket,
        (SELECT al."CreatedAtUtc" || ' | ' || al."Reason"
           FROM "AuditLogs" al
          WHERE al."EmployeeId" = a."EmployeeId"
-           AND al."Reason" LIKE '%record ' || a."Id"::text || ':%'
+           AND al."Reason" LIKE '%record ' || a."Id"::text || '%'
          ORDER BY al."CreatedAtUtc" DESC
-         LIMIT 1)                                                 AS son_audit
+         LIMIT 1)                                                 AS son_audit,
+       (SELECT c."AtUtc" || ' | ' || c."Kind" || ' | ' || c."Reason"
+          FROM "AttendanceSelfCorrections" c
+         WHERE c."RecordId" = a."Id"
+         ORDER BY c."AtUtc" DESC
+         LIMIT 1)                                                 AS son_oz_duzelis
 FROM "AttendanceRecords" a
 JOIN "Employees" e ON e."Id" = a."EmployeeId"
 JOIN "Tenants"   t ON t."Id" = a."TenantId"

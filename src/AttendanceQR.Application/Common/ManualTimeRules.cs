@@ -24,10 +24,10 @@ namespace AttendanceQR.Application.Common;
 /// closed stretch, where an arrival before midnight for a shift of the next date may be filed under that date. A
 /// stretch that STAYS OPEN is held to the dates a scan itself files a check-in under, from midnight of the record's
 /// own date: it is closed later by a scan, and a scan's check-out judges no length, so the hand-written check-in is what
-/// bounds that close (see <see cref="CheckInWindowUtc"/>; the guard also holds an open stretch, up to now, clear of the
-/// person's other stretches). A check-in moved further than that does not correct this day, it writes another day's
-/// work onto it. Judged only when the check-in is being written: a stored one is never re-judged by an edit that leaves
-/// it alone.</item>
+/// bounds that close — to 36 hours at most, not to <see cref="MaxSpanHours"/> (see <see cref="CheckInWindowUtc"/>; the
+/// guard also holds an open stretch, up to now, clear of the person's other stretches). A check-in moved further than
+/// that does not correct this day, it writes another day's work onto it. Judged only when the check-in is being
+/// written: a stored one is never re-judged by an edit that leaves it alone.</item>
 /// <item>A night that crosses midnight is ONE stretch, filed under the day it began: in at 22:00 on the 5th, out at
 /// 06:00 on the 6th is eight hours of the 5th. Nothing here splits it or asks it to end on the same date.</item>
 /// <item>«Elastik qrafik» has no shift to measure against, so nothing here does: the same two limits are all it is
@@ -54,6 +54,16 @@ public static class ManualTimeRules
     public const int MaxDayHours = MaxSpanHours;
 
     public static readonly TimeSpan MaxDay = TimeSpan.FromHours(MaxDayHours);
+
+    /// <summary>
+    /// How much longer than its own shift a day the batch close writes may be: an arrival up to four hours early. The
+    /// batch close writes the shift's end, a time nobody typed, so the margin <see cref="MaxSpanHours"/> keeps over the
+    /// 24-hour duty for a typed handover is not its to use — a night worker's stray morning scan closed at the next
+    /// morning's shift end is 25 hours of a 12-hour night, and is left for a person to close with the real time.
+    /// </summary>
+    public const int ShiftEndMarginHours = 4;
+
+    public static readonly TimeSpan ShiftEndMargin = TimeSpan.FromHours(ShiftEndMarginHours);
 
     /// <summary>
     /// How long before the record's own date the check-in of a CLOSED stretch may be: back to noon of the day before.
@@ -103,7 +113,13 @@ public static class ManualTimeRules
     /// of the 4th for the night of the 5th) would be paid as everything from there to the 08:00 scan on the 6th: 36
     /// hours. Midnight of the record's own date is the earliest any scan files a check-in under that date (the scan files
     /// under the date it happens on, or under the night before when it comes after midnight), so nothing a scan could
-    /// have written is refused, and a whole day's slip is.
+    /// have written is refused, and a check-in typed onto the day before is.
+    ///
+    /// What this does NOT bound to <see cref="MaxSpanHours"/>: on a shift that crosses midnight, the morning scan closes
+    /// last night's open record until noon, whatever its length. A check-in typed early on the record's own date — 00:00
+    /// for a 20:00 night — is inside this window, and that scan can still close it up to 36 hours later. Closing that
+    /// needs a limit on the scan's own check-out (or a cut tied to each shift that would refuse a lawful open duty begun
+    /// at 07:45), which changes how scans or lawful entries behave: left to the owner (see the DAT-001 pull request).
     /// </summary>
     public static (DateTime FromUtc, DateTime UntilUtc) CheckInWindowUtc(DateOnly date, TimeZoneInfo timeZone, bool staysOpen = false)
     {

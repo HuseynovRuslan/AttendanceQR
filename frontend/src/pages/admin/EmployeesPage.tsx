@@ -62,7 +62,7 @@ import {
 import type { Role } from '../../lib/jwt'
 import { useAuth } from '../../auth/AuthContext'
 import { useHolds, useScopedRole } from '../../auth/AccessContext'
-import { CORRECTION_ERROR, useCorrectionReason } from '../../components/CorrectionReason'
+import { CORRECTION_ERROR, UNDO_ERROR, useCorrectionReason } from '../../components/CorrectionReason'
 import { StatusBadge } from '../../components/StatusBadge'
 import { listFailureText } from '../../lib/listFailure'
 import { employeeHistoryPrompt, employeeReferencedText, type EmployeeHistory, type Referenced } from '../../lib/deleteRefusal'
@@ -1088,7 +1088,8 @@ export function EmployeesPage() {
     if (status === 200) {
       await refreshAttendance(attendanceEmployee.id)
     } else if (data && typeof data === 'object' && 'error' in data) {
-      setAttendanceError(ATTENDANCE_ERRORS[(data as { error: string }).error] ?? 'Əməliyyat alınmadı')
+      const code = (data as { error: string }).error
+      setAttendanceError(UNDO_ERROR[code] ?? ATTENDANCE_ERRORS[code] ?? 'Əməliyyat alınmadı')
     } else {
       setAttendanceError('Əməliyyat alınmadı')
     }

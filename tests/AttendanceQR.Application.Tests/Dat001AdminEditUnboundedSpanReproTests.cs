@@ -80,9 +80,13 @@ public class Dat001AdminEditUnboundedSpanReproTests
         /// <summary>On «Elastik qrafik».</summary>
         public Guid FlexWorkerId { get; } = Guid.NewGuid();
 
+        /// <summary>On the 24-hour duty, «Sutka», set as the product sets it: 08:00–07:59.</summary>
+        public Guid DutyWorkerId { get; } = Guid.NewGuid();
+
         public Guid LocationId { get; } = Guid.NewGuid();
         private readonly Guid _nightShift = Guid.NewGuid();
         private readonly Guid _flexShift = Guid.NewGuid();
+        private readonly Guid _dutyShift = Guid.NewGuid();
 
         public World()
         {
@@ -111,10 +115,17 @@ public class Dat001AdminEditUnboundedSpanReproTests
                 ShiftStart = new TimeOnly(0, 0), ShiftEnd = new TimeOnly(23, 59), LateThresholdMinutes = 15,
                 WorkDaysMask = 127, IsFlexible = true, FlexibleNormMinutes = 480, CreatedAtUtc = longAgo,
             });
+            Db.Schedules.Add(new Schedule
+            {
+                Id = _dutyShift, TenantId = TenantId, Name = "Sutka",
+                ShiftStart = new TimeOnly(8, 0), ShiftEnd = new TimeOnly(7, 59), LateThresholdMinutes = 15,
+                WorkDaysMask = 127, CreatedAtUtc = longAgo,
+            });
             Db.Employees.Add(Person(AdminId, "Admin", EmployeeRole.Admin, null));
             Db.Employees.Add(Person(WorkerId, "Gündüz İşçi", EmployeeRole.Employee, null));
             Db.Employees.Add(Person(NightWorkerId, "Gecə Gözətçisi", EmployeeRole.Employee, _nightShift));
             Db.Employees.Add(Person(FlexWorkerId, "Elastik İşçi", EmployeeRole.Employee, _flexShift));
+            Db.Employees.Add(Person(DutyWorkerId, "Növbətçi", EmployeeRole.Employee, _dutyShift));
             Db.SaveChanges();
         }
 
@@ -457,6 +468,47 @@ public class Dat001AdminEditUnboundedSpanReproTests
         Assert.Null(w.Row(lateNight.Id).CheckOutAtUtc);
     }
 
+    [Fact]
+    public async Task A_check_out_undone_under_a_later_stretch_is_refused_while_a_scan_could_close_it()
+    {
+        // The review's case, on a day a scan can still close: 07:00–11:00 and 22:00–23:30. Undone, the morning is open
+        // again and the next scan closes it over the evening's own block — on the day itself the 23:45 scan made it 16¾
+        // hours paid for 5½. The real end is typed instead.
+        using var w = new World();
+        var yesterday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Baku)).AddDays(-1);
+        var morning = w.Record(w.WorkerId, yesterday, Local(yesterday, 7), Local(yesterday, 11));
+        w.Record(w.WorkerId, yesterday, Local(yesterday, 22), Local(yesterday, 23, 30));
+
+        Refused(await w.Desk().ClearCheckOut(morning.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Assert.Equal(Local(yesterday, 11), w.Row(morning.Id).CheckOutAtUtc);
+        Assert.Empty(w.Audit());
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(yesterday, 15), Why)));
+
+        // A night worker's 02:30–08:00 block under the night that began at 17:55: undone, the morning scan would close
+        // it over that whole night — 30½ hours.
+        var before = w.Record(w.NightWorkerId, yesterday, Local(yesterday, 2, 30), Local(yesterday, 8));
+        w.Record(w.NightWorkerId, yesterday, Local(yesterday, 17, 55), Local(yesterday.AddDays(1), 8));
+        Refused(await w.Desk().ClearCheckOut(before.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Assert.Equal(Local(yesterday, 8), w.Row(before.Id).CheckOutAtUtc);
+    }
+
+    [Fact]
+    public async Task A_check_out_undone_on_a_day_no_scan_closes_any_more_is_left_as_it_was()
+    {
+        // The same shape ten days back. No scan closes a record that old — only a person does, and that close is judged
+        // then — so undoing its check-out is not refused for what it claims until now.
+        using var w = new World();
+        var morning = w.Record(w.WorkerId, D, Local(D, 7), Local(D, 11));
+        w.Record(w.WorkerId, D, Local(D, 22), Local(D, 23, 30));
+
+        Assert.IsType<OkObjectResult>(await w.Desk().ClearCheckOut(morning.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.Null(w.Row(morning.Id).CheckOutAtUtc);
+        // Its close comes back through the guard: over the evening, refused; the real end, written.
+        Refused(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(D, 23), Why)),
+            ManualTimeRules.OverlapsAnotherRecord);
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(morning.Id, new AdminAttendanceUpdateRequest(null, Local(D, 15), Why)));
+    }
+
     // ─────────────────────────── what the edit screens send ───────────────────────────
 
     [Fact]
@@ -647,6 +699,29 @@ public class Dat001AdminEditUnboundedSpanReproTests
         Assert.Equal((0, 1), (Prop<int>(ok, "closed"), Prop<int>(ok, "implausible")));
         Assert.Null(w.Row(stray.Id).CheckOutAtUtc);
         Assert.Empty(w.Audit());
+    }
+
+    [Fact]
+    public async Task The_batch_close_holds_an_end_nobody_typed_to_the_shift_itself()
+    {
+        // The review's case: the 20:00–08:00 night worker's stray 07:00 scan. Its «shift end» is the next morning's 08:00:
+        // 25 hours — under the 28 a typed duty may have, but thirteen more than the night itself. Left for a person.
+        using var w = new World();
+        var stray = w.Record(w.NightWorkerId, D, Local(D, 7), null);
+        // The 24-hour duty begun at 07:45 for its 08:00 start still closes at its own end, 07:59 the next morning.
+        var duty = w.Record(w.DutyWorkerId, D, Local(D, 7, 45), null);
+        // In three hours before the branch's 09:00, a day still closes at 18:00; in five hours before, it does not.
+        var early = w.Record(w.WorkerId, D, Local(D, 6), null);
+        var tooEarly = w.Record(w.WorkerId, D.AddDays(-1), Local(D.AddDays(-1), 4), null);
+
+        var ok = Assert.IsType<OkObjectResult>(await w.Desk().CloseOpenDays(
+            new CloseOpenDaysRequest([stray.Id, duty.Id, early.Id, tooEarly.Id], Why))).Value!;
+
+        Assert.Equal((2, 2, 0), (Prop<int>(ok, "closed"), Prop<int>(ok, "implausible"), Prop<int>(ok, "skipped")));
+        Assert.Null(w.Row(stray.Id).CheckOutAtUtc);
+        Assert.Equal(Local(D.AddDays(1), 7, 59), w.Row(duty.Id).CheckOutAtUtc);
+        Assert.Equal(Local(D, 18), w.Row(early.Id).CheckOutAtUtc);
+        Assert.Null(w.Row(tooEarly.Id).CheckOutAtUtc);
     }
 
     // ─────────────────────────── the forgotten check-out the employee claims ───────────────────────────
