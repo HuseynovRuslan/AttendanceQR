@@ -290,7 +290,10 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             // DAT-002 / DAT-003 (2026-12): what «Ödəniləcək» is now counted from. Appended, so every column an
             // accountant already copies from stays where it was. «İş günü» above is the person's working days INSIDE
             // the period and the employment; «Norma» the whole month's, the divisor of «Günlük».
-            "Norma (iş günü)", "Hesablanan", "Ödənişsiz (tutulan iş günü)", "İşə qəbul", "İşdən çıxma", "Qeyd"
+            // «Qayıb (çıxılan gün)» and «Ödənişsiz (tutulan iş günü)» are the days «Çıxılan» was charged for, so the
+            // sheet multiplies out on its own: «Qayıb» above counts every absence, «Ödənişsiz» every calendar day.
+            "Norma (iş günü)", "Hesablanan", "Qayıb (çıxılan gün)", "Ödənişsiz (tutulan iş günü)",
+            "İşə qəbul", "İşdən çıxma", "Qeyd"
         };
     private const string Money = "#,##0.00";
 
@@ -301,11 +304,17 @@ public sealed class ExcelReportExporter : IExcelReportExporter
     public static string PayrollNoteText(string code) => code switch
     {
         "Prorated" => "Maaş əmək müddətinə düşən iş günlərinə mütənasib hesablanıb (işə qəbul / işdən çıxma tarixi)",
-        "NoHireDate" => "Hesab dövrün ortasında aktivləşib, işə qəbul tarixi yazılmayıb — tam maaş hesablanıb",
-        "NoTerminationDate" => "Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — tam maaş hesablanıb",
+        "NoHireDate" => "Hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır; işə qəbul tarixi " +
+                        "yazılmayıb — maaş dövrün əvvəlindən hesablanıb",
+        "NoTerminationDate" => "Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — maaş dövrün sonuna qədər hesablanıb",
         "WorkedOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra iş günü var — ödənilməyib",
         "AbsentOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra qayıb var — çıxılmayıb",
         "CalendarNorm" => "Qrafikdə bu ay iş günü yoxdur — norma təqvim günləri ilə götürülüb",
+        "AbsentOnNonWorkingDay" => "Qrafikə görə iş günü olmayan gündə «Qayıb» var — çıxılıb, yoxlayın",
+        "DayOffOnWorkingDay" => "İstirahət kimi yazılmış gün hazırkı qrafikə görə iş günüdür (qrafik sonradan dəyişib?) — " +
+                                "norma hazırkı qrafiklə hesablanıb, yoxlayın",
+        "UnpaidLeaveWithoutDays" => "Ödənişsiz məzuniyyətin gün qeydi olmayan iş günləri var (gələcək günlər və ya " +
+                                    "deaktiv hesab) — çıxılmayıb, yoxlayın",
         _ => code,
     };
 
@@ -343,7 +352,7 @@ public sealed class ExcelReportExporter : IExcelReportExporter
                 ws.Cell(r, 3).Value = salary;
                 // A period across months with different daily rates has no one rate that was charged — blank, rather
                 // than a figure that multiplies out to nothing on the line.
-                if (row.Months is not { Count: > 1 } || row.Months.Select(m => m.PerDay).Distinct().Count() == 1)
+                if (row.Months is not { Count: > 1 } || row.PerDay != 0m)
                     ws.Cell(r, 14).Value = row.PerDay;
                 ws.Cell(r, 15).Value = row.Deduction;
                 ws.Cell(r, 16).Value = row.Payable;
@@ -362,18 +371,26 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Cell(r, 17).Value = row.EarlyLeaveHours;
             ws.Cell(r, 18).Value = row.EarlyArriveHours;
             ws.Cell(r, 19).Value = row.NormDays;
-            ws.Cell(r, 21).Value = row.UnpaidWorkingDays;
+            ws.Cell(r, 21).Value = row.DeductedAbsentDays;
+            ws.Cell(r, 22).Value = row.UnpaidWorkingDays;
+            // Dates, not text: the accountant sorts and filters by them.
             if (row.HireDate is { } hired)
-                ws.Cell(r, 22).Value = hired.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+            {
+                ws.Cell(r, 23).Value = hired.ToDateTime(TimeOnly.MinValue);
+                ws.Cell(r, 23).Style.DateFormat.Format = "dd.MM.yyyy";
+            }
             if (row.TerminationDate is { } left)
-                ws.Cell(r, 23).Value = left.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+            {
+                ws.Cell(r, 24).Value = left.ToDateTime(TimeOnly.MinValue);
+                ws.Cell(r, 24).Style.DateFormat.Format = "dd.MM.yyyy";
+            }
             if (row.Notes is { Count: > 0 } notes)
             {
-                ws.Cell(r, 24).Value = string.Join("; ", notes.Select(PayrollNoteText));
+                ws.Cell(r, 25).Value = string.Join("; ", notes.Select(PayrollNoteText));
                 // The lines to read before paying: the whole salary paid with nothing entered, or attendance outside the
                 // entered dates. A prorated line is the system doing what it was told, and is not coloured.
                 if (notes.Any(n => n != "Prorated"))
-                    ws.Cell(r, 24).Style.Fill.BackgroundColor = XLColor.LightYellow;
+                    ws.Cell(r, 25).Style.Fill.BackgroundColor = XLColor.LightYellow;
             }
             foreach (var col in new[] { 3, 14, 15, 16, 20 })
                 ws.Cell(r, col).Style.NumberFormat.Format = Money;
@@ -421,9 +438,10 @@ public sealed class ExcelReportExporter : IExcelReportExporter
 
         // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
         // AFTER the columns are sized, or the first column would be stretched to the length of this sentence.
-        ws.Cell(r + 2, 1).Value = "Ödəniləcək = Hesablanan − Çıxılan. Hesablanan = aylıq maaş × (dövrdəki iş günü ÷ ayın iş günü " +
-                                  "norması); tam ay üçün aylıq maaşın özü. Çıxılan = Günlük × (qayıb + iş gününə düşən ödənişsiz " +
-                                  "məzuniyyət). Günlük = aylıq maaş ÷ norma. Bir neçə ay hər biri öz norması ilə hesablanıb toplanır.";
+        ws.Cell(r + 2, 1).Value = "Ödəniləcək = Hesablanan − Çıxılan, hər ay üçün ayrıca və sıfırdan aşağı düşmədən. Hesablanan = " +
+                                  "aylıq maaş × (dövrdəki iş günü ÷ ayın iş günü norması); tam ay üçün aylıq maaşın özü. Çıxılan = " +
+                                  "Günlük × (Qayıb (çıxılan gün) + Ödənişsiz (tutulan iş günü)). Günlük = aylıq maaş ÷ norma. Bir " +
+                                  "neçə ay hər biri öz norması ilə hesablanıb toplanır.";
         ws.Cell(r + 2, 1).Style.Font.Italic = true;
 
         using var stream = new MemoryStream();

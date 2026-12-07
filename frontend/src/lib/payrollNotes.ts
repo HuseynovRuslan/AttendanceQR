@@ -7,11 +7,17 @@ import type { PayrollNoteCode, PayrollRow } from '../api/admin'
  */
 export const PAYROLL_NOTE_TEXT: Record<PayrollNoteCode, string> = {
   Prorated: 'Maaş əmək müddətinə düşən iş günlərinə mütənasib hesablanıb (işə qəbul / işdən çıxma tarixi)',
-  NoHireDate: 'Hesab dövrün ortasında aktivləşib, işə qəbul tarixi yazılmayıb — tam maaş hesablanıb',
-  NoTerminationDate: 'Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — tam maaş hesablanıb',
+  NoHireDate:
+    'Hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır; işə qəbul tarixi yazılmayıb — maaş dövrün əvvəlindən hesablanıb',
+  NoTerminationDate: 'Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — maaş dövrün sonuna qədər hesablanıb',
   WorkedOutsideEmployment: 'İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra iş günü var — ödənilməyib',
   AbsentOutsideEmployment: 'İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra qayıb var — çıxılmayıb',
   CalendarNorm: 'Qrafikdə bu ay iş günü yoxdur — norma təqvim günləri ilə götürülüb',
+  AbsentOnNonWorkingDay: 'Qrafikə görə iş günü olmayan gündə «Qayıb» var — çıxılıb, yoxlayın',
+  DayOffOnWorkingDay:
+    'İstirahət kimi yazılmış gün hazırkı qrafikə görə iş günüdür (qrafik sonradan dəyişib?) — norma hazırkı qrafiklə hesablanıb, yoxlayın',
+  UnpaidLeaveWithoutDays:
+    'Ödənişsiz məzuniyyətin gün qeydi olmayan iş günləri var (gələcək günlər və ya deaktiv hesab) — çıxılmayıb, yoxlayın',
 }
 
 /** A note somebody should act on before paying. «Prorated» is information — the dates were entered and used. */

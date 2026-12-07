@@ -189,6 +189,53 @@ public class PayrollCalendarTests
         Assert.Equal(1, m.AbsentDays);
     }
 
+    private static PayrollCalendar.Day DayOff(DateOnly d) => new(d, Absent: false, Unpaid: false, Worked: false, DayOff: true);
+
+    [Fact]
+    public void An_absence_on_a_day_off_is_charged_as_before_and_counted_apart()
+    {
+        // A «Qayıb yaz» on Saturday 12 December — the board offers it, and nothing refuses it. Not a norm day. Still
+        // charged (the owner has not ruled otherwise); counted, so the line says so.
+        var r = PayrollCalendar.Build(Dec1, Dec31, null, null, WeekdayNoHoliday, [Absent(new(2026, 12, 12)), Absent(new(2026, 12, 15))]);
+
+        Assert.Equal(2, r.Months[0].AbsentDays);
+        Assert.Equal(1, r.AbsentOffNorm);
+    }
+
+    [Fact]
+    public void A_recorded_day_off_on_what_the_schedule_now_calls_a_working_day_is_counted()
+    {
+        // Wednesday 16 was written as a day off — under a week the branch has since changed. Sunday 13 is a day off
+        // either way and is not counted.
+        var r = PayrollCalendar.Build(Dec1, Dec31, null, null, WeekdayNoHoliday, [DayOff(new(2026, 12, 16)), DayOff(new(2026, 12, 13))]);
+
+        Assert.Equal(1, r.DayOffOnNorm);
+        Assert.Equal(22, r.Months[0].NormDays);   // the norm is today's schedule's; the line only says they disagree
+    }
+
+    [Fact]
+    public void In_a_month_priced_on_calendar_days_a_day_off_is_not_a_disagreement()
+    {
+        var r = PayrollCalendar.Build(Dec1, Dec31, null, null, _ => false, [DayOff(new(2026, 12, 16))]);
+
+        Assert.Equal(1, r.CalendarNormMonths);
+        Assert.Equal(0, r.DayOffOnNorm);
+    }
+
+    [Fact]
+    public void Unpaid_leave_over_working_days_with_no_row_is_counted_and_not_charged()
+    {
+        // The rows stop on the 9th (the account was switched off); an unpaid leave on record runs 10–31 December.
+        // 10–30 December holds fifteen weekdays (the 31st is the holiday). Nothing is charged for them — the money is
+        // read from the day rows — but the line can say they are there.
+        var rows = Span(Dec1, new(2026, 12, 9), d => Weekday(d) ? Worked(d) : DayOff(d));
+
+        var r = PayrollCalendar.Build(Dec1, Dec31, null, null, WeekdayNoHoliday, rows, d => d >= new DateOnly(2026, 12, 10));
+
+        Assert.Equal(15, r.UnpaidWithoutDays);
+        Assert.Equal(0, r.Months[0].UnpaidDays);
+    }
+
     [Fact]
     public void A_reversed_period_pays_and_charges_nothing()
     {

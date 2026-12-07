@@ -57,6 +57,8 @@ export function PayrollPage() {
     const { status, data } = await getPayroll(from, to, locationId || undefined)
     if (status === 200 && data && 'rows' in data) setReport(data)
     else if (status === 403) setError('İcazəniz yoxdur')
+    // InvalidRange: the end before the start, or more than a year.
+    else if (status === 400) setError('Tarix aralığı yanlışdır: son tarix başlanğıcdan əvvəl ola bilməz, aralıq ən çox 1 il ola bilər')
     else setError('Hesabat yüklənmədi')
     setLoading(false)
   }

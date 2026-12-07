@@ -255,4 +255,19 @@ public class Dat003PayrollProrationReproTests
         Assert.Equal(report.Rows.Sum(r => r.Payable), report.TotalPayable);
         Assert.Equal(870m, report.TotalPayable);
     }
+
+    [Fact]
+    public async Task The_sheet_carries_the_entered_dates_as_dates()
+    {
+        // A date cell the accountant can sort and filter by — not the text «22.12.2026».
+        using var h = InMemory();
+        var hired = h.Person("Yeni", hire: Tue22, leave: new DateOnly(2027, 3, 31));
+        h.Days(hired, Tue22, Dec31);
+
+        var cells = Sheet(await h.PayrollAsync(Dec1, Dec31))["Yeni"];
+
+        Assert.Equal(new DateTime(2026, 12, 22), cells["İşə qəbul"].GetDateTime());
+        Assert.Equal(new DateTime(2027, 3, 31), cells["İşdən çıxma"].GetDateTime());
+        Assert.Contains("mütənasib", cells["Qeyd"].GetText());
+    }
 }

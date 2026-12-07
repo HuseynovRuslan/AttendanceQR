@@ -40,18 +40,29 @@ public static class PayrollMath
     /// Saturday, Sunday or bayram inside an unpaid leave was never going to be paid for, so it costs nothing (DAT-002).</param>
     public readonly record struct MonthInput(int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidDays);
 
-    /// <summary>One month, priced.</summary>
+    /// <summary>One month, priced. <paramref name="Payable"/> is that month's own, never below zero.</summary>
     public sealed record MonthResult(
         int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidDays,
-        decimal PerDay, decimal Accrued, decimal Deduction);
+        decimal PerDay, decimal Accrued, decimal Deduction, decimal Payable);
 
     /// <summary>The whole line: every month the period touches, and their sums.</summary>
     public sealed record PeriodResult(
         IReadOnlyList<MonthResult> Months, int NormDays, int PaidDays, decimal Accrued, decimal Deduction, decimal Payable)
     {
-        /// <summary>The daily rate when every month of the period has the same one (always, for one month); null when
-        /// they differ — a figure printed under «Günlük» must be the one that was charged.</summary>
-        public decimal? PerDay => Months.Select(m => m.PerDay).Distinct().Count() == 1 ? Months[0].PerDay : null;
+        /// <summary>
+        /// The daily rate when every month the line actually used — paid for, or charged in — has the same one (always,
+        /// for one month); null when they differ: a figure printed under «Günlük» must be the one that was charged. A
+        /// month of the period outside the employment pays and charges nothing, so its rate does not count.
+        /// </summary>
+        public decimal? PerDay
+        {
+            get
+            {
+                var used = Months.Where(m => m.PaidDays > 0 || m.AbsentDays + m.UnpaidDays > 0).ToList();
+                var rates = (used.Count > 0 ? used : Months).Select(m => m.PerDay).Distinct().ToList();
+                return rates.Count == 1 ? rates[0] : null;
+            }
+        }
     }
 
     /// <summary>
@@ -61,15 +72,17 @@ public static class PayrollMath
     /// <item>the daily rate, and the deduction as rate × days (so «30 × 5 = 150» is what the sheet says and what it
     /// charges);</item>
     /// <item>the accrued salary straight from salary × days ÷ norm, NOT rate × days: a whole month is the salary itself
-    /// rather than 22 × 22.73 = 500.06, and two halves of a month add back up to it.</item>
+    /// rather than 22 × 22.73 = 500.06, and two halves of a month add back up to it (to the qəpik, except at an exact
+    /// half-qəpik tie, where each half rounds up: 645.15 ₼ in two halves of 11 days is 322.58 + 322.58).</item>
     /// </list>
+    /// Payable never goes below zero, and that is per month — see <see cref="ComputePeriod"/>.
     /// </summary>
     public static MonthResult ComputeMonth(decimal salary, MonthInput m)
     {
         if (m.NormDays <= 0)
             // A month with no working day in it for this person. PayrollCalendar falls back to calendar days before it
             // ever gets here, so this is a guard, not a rule: nothing is accrued and nothing is deducted.
-            return new MonthResult(m.Year, m.Month, 0, 0, m.AbsentDays, m.UnpaidDays, 0m, 0m, 0m);
+            return new MonthResult(m.Year, m.Month, 0, 0, m.AbsentDays, m.UnpaidDays, 0m, 0m, 0m, 0m);
 
         var paid = Math.Clamp(m.PaidDays, 0, m.NormDays);
         var perDay = Round(salary / m.NormDays);
@@ -77,23 +90,30 @@ public static class PayrollMath
         // Unexcused absence AND unpaid leave. Different facts about a person — one is a no-show, the other agreed in
         // advance — but the same cost: a working day that is not paid for.
         var deduction = Round(perDay * (m.AbsentDays + m.UnpaidDays));
-        return new MonthResult(m.Year, m.Month, m.NormDays, paid, m.AbsentDays, m.UnpaidDays, perDay, accrued, deduction);
+        // An absence ledger must never turn into a debt the worker owes. The negative case: a rounding residue
+        // (22 × 29.55 = 650.10 on a 650 ₼ salary), or more charged days than paid ones — a «Qayıb» written on a
+        // Saturday, which the norm does not hold.
+        var payable = Math.Max(0m, accrued - deduction);
+        return new MonthResult(
+            m.Year, m.Month, m.NormDays, paid, m.AbsentDays, m.UnpaidDays, perDay, accrued, deduction, payable);
     }
 
     /// <summary>
     /// A period of one month or several. Each month is priced on its own norm — December's daily rate is not
-    /// November's — and the line is their sum. Payable never goes below zero: an absence ledger must never turn into a
-    /// debt the worker owes (the negative case comes from rounding, e.g. 7 × 14.29 = 100.03 on a 100 ₼ salary).
+    /// November's — and the line is their sum.
+    ///
+    /// The zero floor is taken month by month, not over the period: a month whose charges outweigh what it earned pays
+    /// nothing, and does not reach into another month's pay. Floored over the period, a December with five absences on
+    /// four paid days (the fifth a Saturday) took 30 ₼ out of a whole November — 630 ₼ for two months that pay 660 ₼
+    /// and 0 ₼ when asked about one at a time. So the line's Payable can be more than Accrued − Deduction; it is never
+    /// less.
     /// </summary>
     public static PeriodResult ComputePeriod(decimal salary, IReadOnlyList<MonthInput> months)
     {
         var priced = months.Select(m => ComputeMonth(salary, m)).ToList();
-        var accrued = priced.Sum(m => m.Accrued);
-        var deduction = priced.Sum(m => m.Deduction);
-        var payable = accrued - deduction;
         return new PeriodResult(
             priced, priced.Sum(m => m.NormDays), priced.Sum(m => m.PaidDays),
-            accrued, deduction, payable < 0m ? 0m : payable);
+            priced.Sum(m => m.Accrued), priced.Sum(m => m.Deduction), priced.Sum(m => m.Payable));
     }
 
     private static decimal Round(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);

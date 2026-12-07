@@ -572,6 +572,9 @@ export type PayrollNoteCode =
   | 'WorkedOutsideEmployment'
   | 'AbsentOutsideEmployment'
   | 'CalendarNorm'
+  | 'AbsentOnNonWorkingDay'
+  | 'DayOffOnWorkingDay'
+  | 'UnpaidLeaveWithoutDays'
 
 /** One calendar month of a payroll line, on its own norm and daily rate. */
 export interface PayrollMonthLine {

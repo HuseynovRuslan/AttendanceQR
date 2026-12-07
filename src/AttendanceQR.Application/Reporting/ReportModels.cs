@@ -195,13 +195,19 @@ public sealed record PayrollRow(
     /// What the accountant should look at before paying this line, as stable codes (the screen and the sheet word them):
     /// <list type="bullet">
     /// <item><c>Prorated</c> — the employment covers only part of the period's months: the salary is paid for part.</item>
-    /// <item><c>NoHireDate</c> — the account came alive inside the period and no hire date is entered: the full salary
-    /// is paid. The account's activation is NOT taken for a hire date.</item>
-    /// <item><c>NoTerminationDate</c> — the account is switched off and no leaving date is entered: the full salary is
-    /// paid. Switching an account off is NOT taken for leaving.</item>
+    /// <item><c>NoHireDate</c> — the account came alive, or the person first turned up, inside the period and no hire
+    /// date is entered: the salary is counted from the period's start. Neither is taken for a hire date.</item>
+    /// <item><c>NoTerminationDate</c> — the account is switched off and no leaving date is entered: the salary is
+    /// counted to the period's end. Switching an account off is NOT taken for leaving.</item>
     /// <item><c>WorkedOutsideEmployment</c> / <c>AbsentOutsideEmployment</c> — attendance on days outside the entered
     /// dates; neither paid nor deducted.</item>
     /// <item><c>CalendarNorm</c> — a month with no working day by the person's schedule; calendar days were the norm.</item>
+    /// <item><c>AbsentOnNonWorkingDay</c> — a charged «Qayıb» on a day the schedule does not hold (a mark on a day off,
+    /// or a schedule changed since). Charged as before.</item>
+    /// <item><c>DayOffOnWorkingDay</c> — a day recorded as a day off that today's schedule calls a working day: the
+    /// branch's week, the rotation or the assigned shift changed after it was recorded, and the norm is today's.</item>
+    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over working days that have no day row (still to
+    /// come, or an account switched off): not charged.</item>
     /// </list>
     /// </summary>
     IReadOnlyList<string>? Notes = null,

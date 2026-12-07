@@ -79,8 +79,8 @@ export function EmploymentDatesCard({
       {!isActive && !terminationDate && (
         <div className="fb fb-warn" style={{ marginBottom: 12 }}>
           <span>
-            Hesab deaktivdir, amma işdən çıxma tarixi yazılmayıb — maaş hesabatı bu işçiyə tam maaş hesablayır.
-            İşçi işdən çıxıbsa, son iş gününü yazın.
+            Hesab deaktivdir, amma işdən çıxma tarixi yazılmayıb — maaş hesabatı bu işçiyə maaşı hesabat dövrünün
+            sonuna qədər hesablayır. İşçi işdən çıxıbsa, son iş gününü yazın.
           </span>
         </div>
       )}

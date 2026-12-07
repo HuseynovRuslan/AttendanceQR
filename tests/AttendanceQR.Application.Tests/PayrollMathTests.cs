@@ -154,6 +154,54 @@ public class PayrollMathTests
     }
 
     [Fact]
+    public void The_zero_floor_is_per_month_so_one_month_never_reaches_into_another()
+    {
+        // Review of the DAT-002/003 fix: somebody who left on Saturday 5 December after a whole November, absent 1–4
+        // December and marked «Qayıb» on the Saturday too. December alone: 4 paid days (120 ₼) against 5 charged
+        // (150 ₼) → 0. November alone: 660. Floored over the period the line said 630 — November paying for December.
+        var p = PayrollMath.ComputePeriod(660m, [
+            Month(norm: 21, paid: 21, year: 2026, month: 11),
+            Month(norm: 22, paid: 4, absent: 5)]);
+
+        Assert.Equal(660m, p.Months[0].Payable);
+        Assert.Equal(0m, p.Months[1].Payable);
+        Assert.Equal(660m, p.Payable);
+        // The sums beside it are still the plain sums: what was earned and what was charged.
+        Assert.Equal(780m, p.Accrued);
+        Assert.Equal(150m, p.Deduction);
+    }
+
+    [Fact]
+    public void A_rounding_residue_stays_in_its_own_month()
+    {
+        // 650 ₼ ÷ 22 = 29.55 a day; a December absent throughout charges 22 × 29.55 = 650.10. Beside a whole November
+        // the line is 650.00, not 649.90.
+        var p = PayrollMath.ComputePeriod(650m, [
+            Month(norm: 21, paid: 21, year: 2026, month: 11),
+            Month(norm: 22, paid: 22, absent: 22)]);
+
+        Assert.Equal(650.10m, p.Months[1].Deduction);
+        Assert.Equal(650m, p.Payable);
+    }
+
+    [Fact]
+    public void The_daily_rate_printed_is_the_one_the_line_used()
+    {
+        // Hired in December, the report from 1 November: November is in the period but outside the employment — it pays
+        // and charges nothing, so its rate (660 ÷ 21) was never used and December's 30 ₼ is the line's «Günlük».
+        var hiredInDecember = PayrollMath.ComputePeriod(660m, [
+            Month(norm: 21, paid: 0, year: 2026, month: 11),
+            Month(norm: 22, paid: 7, absent: 1)]);
+        Assert.Equal(30m, hiredInDecember.PerDay);
+
+        // Both months used at different rates: no single figure.
+        var both = PayrollMath.ComputePeriod(660m, [
+            Month(norm: 21, paid: 21, year: 2026, month: 11),
+            Month(norm: 22, paid: 7, absent: 1)]);
+        Assert.Null(both.PerDay);
+    }
+
+    [Fact]
     public void Rounding_is_away_from_zero_at_the_half_qepik()
     {
         // 500 / 3 = 166.666… → 166.67; 1 / 8 = 0.125 → 0.13 (banker's rounding would give 0.12). The accountant's

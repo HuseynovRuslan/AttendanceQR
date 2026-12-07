@@ -159,7 +159,7 @@ public class Dat002UnpaidLeaveWeekendReproTests
         // Task 8 of the audit fix: the JSON line, the Excel line and the tabel must agree about the same person.
         using var h = InMemory();
         var p = h.Person("Uyğunluq");
-        h.Days(p, Dec1, Dec31);
+        h.Days(p, Dec1, Dec31, d => d == new DateOnly(2026, 12, 3) ? DailySummaryStatus.Absent : Routine(d));
         h.Leave(p, Mon14, Sun20, LeaveType.Unpaid);
 
         var report = await h.PayrollAsync(Dec1, Dec31);
@@ -169,14 +169,25 @@ public class Dat002UnpaidLeaveWeekendReproTests
 
         Assert.Equal(line.NormDays, (int)cells["Norma (iş günü)"].GetNumber());
         Assert.Equal(line.ScheduledDays, (int)cells["İş günü"].GetNumber());
+        Assert.Equal(line.AbsentDays, (int)cells["Qayıb"].GetNumber());
+        Assert.Equal(line.DeductedAbsentDays, (int)cells["Qayıb (çıxılan gün)"].GetNumber());
         Assert.Equal(line.UnpaidDays, (int)cells["Ödənişsiz"].GetNumber());
         Assert.Equal(line.UnpaidWorkingDays, (int)cells["Ödənişsiz (tutulan iş günü)"].GetNumber());
         Assert.Equal(line.PerDay, (decimal)cells["Günlük"].GetNumber());
         Assert.Equal(line.Accrued, (decimal)cells["Hesablanan"].GetNumber());
         Assert.Equal(line.Deduction, (decimal)cells["Çıxılan"].GetNumber());
         Assert.Equal(line.Payable, (decimal)cells["Ödəniləcək"].GetNumber());
+        // The sheet multiplies out on its own: Günlük × (Qayıb (çıxılan gün) + Ödənişsiz (tutulan iş günü)) = Çıxılan,
+        // and Hesablanan − Çıxılan = Ödəniləcək. 30 × (1 + 5) = 180; 660 − 180 = 480.
+        Assert.Equal(180m, line.Deduction);
+        Assert.Equal((decimal)cells["Çıxılan"].GetNumber(),
+            (decimal)cells["Günlük"].GetNumber()
+            * ((decimal)cells["Qayıb (çıxılan gün)"].GetNumber() + (decimal)cells["Ödənişsiz (tutulan iş günü)"].GetNumber()));
+        Assert.Equal((decimal)cells["Ödəniləcək"].GetNumber(),
+            (decimal)cells["Hesablanan"].GetNumber() - (decimal)cells["Çıxılan"].GetNumber());
 
         Assert.Equal(line.UnpaidDays, tabel.Days.Count(c => c == "ÖM"));
+        Assert.Equal(line.AbsentDays, tabel.Days.Count(c => c == "Q"));
         Assert.Equal(line.WorkDays, tabel.WorkedDays);
         Assert.Equal(line.WorkDays, tabel.Days.Count(c => c == "İ"));
     }
