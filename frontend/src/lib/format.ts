@@ -91,11 +91,17 @@ export function fmtDayMonth(dateOnly: string): string {
   return `${d.getDate()} ${AZ_MONTHS[d.getMonth()] ?? ''}`
 }
 
-/** An instant → "DD.MM HH:mm" in the company's timezone. */
+/**
+ * An instant → "DD.MM HH:mm" in the company's timezone.
+ *
+ * Put together from the company's wall clock rather than asked of `toLocaleString('az-AZ', …)`, for the reason the
+ * weekdays above are written out: Chrome carries no Azerbaijani numeric date pattern, falls back to the root one and
+ * wrote «12-07 12:40» — the 7th of December, read here as the 12th of July — on the employee's offline history and on
+ * every list that used this (Chrome 158, 2026-12-07). Node has the full data, so the unit tests never saw it.
+ */
 export function fmtDateTime(iso: string): string {
-  return new Date(iso).toLocaleString('az-AZ', {
-    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: COMPANY_TZ,
-  })
+  const wall = toCompanyInputValue(iso) // "YYYY-MM-DDTHH:mm"
+  return `${wall.slice(8, 10)}.${wall.slice(5, 7)} ${wall.slice(11, 16)}`
 }
 
 /** An instant → "DD.MM.YYYY HH:mm" in the company's timezone — the long form for audit-style lists. */

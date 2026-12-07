@@ -2279,7 +2279,10 @@ export function ScanPage() {
                   ? 'Telefon sizi filialdan kənarda göstərdi — son sözü server deyir. Cəhd edə bilərsiniz.'
                   : today.kind === 'none'
                     ? 'Giriş selfi və GPS ilə qeydə alınır.'
-                    : 'Çıxış GPS ilə qeydə alınır.'}
+                    // The exit selfie is disclosed here too, as on the QR screen — the camera never opens unannounced.
+                    : today.kind === 'in-progress' && exitFaceCheck && profile?.photoRequired !== false
+                      ? 'Çıxış selfi və GPS ilə qeydə alınır.'
+                      : 'Çıxış GPS ilə qeydə alınır.'}
             </p>
             <button
               onClick={() => void proceed('', qrlessReady.me)}

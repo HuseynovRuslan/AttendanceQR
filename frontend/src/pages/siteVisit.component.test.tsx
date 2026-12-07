@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SiteVisit } from '../api/siteVisits'
@@ -18,6 +18,11 @@ vi.mock('../lib/companyFeatures', async (orig) => ({
   useCompanyFeature: () => state.enabled,
 }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'me' }) }))
+// Read once when the phone does not know the company's switches (lib/companyFeatureScreen) — never the real network.
+const profile = vi.hoisted(() => ({
+  getMyProfile: vi.fn(async (): Promise<{ status: number; data: { features: string[] } }> => ({ status: 200, data: { features: [] } })),
+}))
+vi.mock('../api/attendance', async (orig) => ({ ...(await orig<typeof import('../api/attendance')>()), getMyProfile: profile.getMyProfile }))
 
 const api = vi.hoisted(() => ({ getMySiteVisits: vi.fn(), recordSiteVisit: vi.fn() }))
 vi.mock('../api/siteVisits', () => api)
@@ -89,12 +94,44 @@ afterEach(() => {
 })
 
 describe('the site visit screen', () => {
-  it('switched off: says so and asks nobody anything', async () => {
+  it('switched off: asks the profile once, then says so — and asks the module nothing', async () => {
     state.enabled = false
     renderPage()
-    expect(screen.getByText('Ziyarət qeydi şirkətiniz üçün aktiv deyil.')).toBeTruthy()
+    expect(await screen.findByText('Ziyarət qeydi şirkətiniz üçün aktiv deyil.')).toBeTruthy()
     expect(screen.queryByText('Ziyarəti qeyd et')).toBeNull()
+    expect(profile.getMyProfile).toHaveBeenCalledTimes(1)
     expect(api.getMySiteVisits).not.toHaveBeenCalled()
+  })
+
+  it('opened cold — a link, the app reopened on this page: «not active» is not said before the server is asked', async () => {
+    // The phone has no answer for this person yet; the module IS on. The profile read is what fills the switches in.
+    state.enabled = false
+    let answer!: () => void
+    profile.getMyProfile.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = () => {
+        state.enabled = true
+        resolve({ status: 200, data: { features: ['site_visits'] } })
+      }
+    }))
+    api.getMySiteVisits.mockResolvedValue({ status: 200, data: [] })
+    renderPage()
+
+    expect(screen.getByText('Yüklənir…')).toBeTruthy()
+    expect(screen.queryByText('Ziyarət qeydi şirkətiniz üçün aktiv deyil.')).toBeNull()
+    expect(screen.queryByText('Ziyarəti qeyd et')).toBeNull()
+
+    await act(async () => answer())
+    expect(await screen.findByText('Ziyarəti qeyd et')).toBeTruthy()
+    expect(screen.queryByText('Ziyarət qeydi şirkətiniz üçün aktiv deyil.')).toBeNull()
+    expect(api.getMySiteVisits).toHaveBeenCalled()
+  })
+
+  it('known to be on: opens at once, without asking the profile', async () => {
+    api.getMySiteVisits.mockResolvedValue({ status: 200, data: [] })
+    renderPage()
+    expect(screen.getByText('Ziyarəti qeyd et')).toBeTruthy()
+    expect(profile.getMyProfile).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.getMySiteVisits).toHaveBeenCalled())
   })
 
   it('records a visit: position, then the camera, then one send with everything the server needs', async () => {
@@ -173,12 +210,23 @@ describe('the site visit screen', () => {
     renderPage()
     await toReview()
     fireEvent.click(screen.getByText('Göndər'))
-    expect(await screen.findByText(/telefonda saxlanıldı/)).toBeTruthy()
+    expect(await screen.findByText(/İnternet yoxdur — ziyarət telefonda saxlanıldı/)).toBeTruthy()
     const kept = queue.saveVisit.mock.calls[0][0] as QueuedVisit
     expect(kept.employeeId).toBe('me')
     expect(kept.body.offline).toBe(true)
     expect(kept.body.clientVisitId).toBe(api.recordSiteVisit.mock.calls[0][0].clientVisitId)
     expect(sync.syncSiteVisits).toHaveBeenCalled()
+  })
+
+  it('the server cannot take it (5xx) with the line up: kept on the phone — and not blamed on the employee’s internet', async () => {
+    api.recordSiteVisit.mockResolvedValue({ status: 503, data: { error: 'PhotoStoreFailed' } })
+    renderPage()
+    await toReview()
+    fireEvent.click(screen.getByText('Göndər'))
+    expect(await screen.findByText(/Server ziyarəti indi qəbul edə bilmədi — ziyarət telefonda saxlanıldı/)).toBeTruthy()
+    expect(screen.queryByText(/İnternet yoxdur — ziyarət/)).toBeNull()
+    expect(queue.saveVisit).toHaveBeenCalledTimes(1)
+    expect((queue.saveVisit.mock.calls[0][0] as QueuedVisit).body.clientVisitId).toBe(api.recordSiteVisit.mock.calls[0][0].clientVisitId)
   })
 
   it('offline: nothing is sent, the visit goes straight onto the phone', async () => {

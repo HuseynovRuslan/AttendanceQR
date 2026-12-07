@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exitCheckView, exitPhotoMissingText } from './exitSelfie'
+import { dayFaceFlagged, exitCheckView, exitPhotoMissingText } from './exitSelfie'
 
 /**
  * «Çıxış selfisi» on a manager's screen: a missing selfie is never a match, a check that could not be made says so,
@@ -48,5 +48,22 @@ describe('how the exit face check reads', () => {
       expect(exitPhotoMissingText(code)).not.toBe('səbəb məlum deyil')
     expect(exitPhotoMissingText('<script>')).toBe('səbəb məlum deyil')
     expect(exitPhotoMissingText(null)).toBe('səbəb məlum deyil')
+  })
+})
+
+describe('«Üzü uyğun gəlməyənlər» on the board counts the exit too', () => {
+  it('a flagged departure is a row to look at, as a flagged arrival is', () => {
+    expect(dayFaceFlagged({ faceMatchStatus: 'Ok', checkOutFaceMatchStatus: 'Mismatch' })).toBe(true)
+    expect(dayFaceFlagged({ faceMatchStatus: 'Ok', checkOutFaceMatchStatus: 'MultiFace' })).toBe(true)
+    expect(dayFaceFlagged({ faceMatchStatus: 'Ok', checkOutFaceMatchStatus: 'NoFace' })).toBe(true)
+    expect(dayFaceFlagged({ faceMatchStatus: 'Mismatch', checkOutFaceMatchStatus: 'Ok' })).toBe(true)
+  })
+
+  it('no photo, no reference, an error or a wait is not a flag — and a company without the module counts as before', () => {
+    for (const exit of ['Ok', 'NotChecked', 'NoReference', 'Error', null, undefined]) {
+      expect(dayFaceFlagged({ faceMatchStatus: 'Ok', checkOutFaceMatchStatus: exit })).toBe(false)
+    }
+    expect(dayFaceFlagged({ faceMatchStatus: 'NoFace' })).toBe(true)
+    expect(dayFaceFlagged({ faceMatchStatus: null })).toBe(false)
   })
 })

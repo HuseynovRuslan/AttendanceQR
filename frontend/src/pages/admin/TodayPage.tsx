@@ -16,11 +16,11 @@ import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { STATUS_MAP, dayLabel } from '../../components/StatusBadge'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { CORRECTION_ERROR, useCorrectionReason } from '../../components/CorrectionReason'
-import { faceIsFlagged } from '../../components/FaceFlagBadge'
 import {
   IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClock,
   IconColumns, IconDownload, IconSearch, IconTable, IconUserX, IconX,
 } from '../../components/icons'
+import { dayFaceFlagged } from '../../lib/exitSelfie'
 import { fmtLongDate, fmtTime, toCompanyInputValue } from '../../lib/format'
 import { takeRows, useRowWindow } from '../../lib/rowWindow'
 import { matchesSearch } from '../../lib/searchFold'
@@ -392,14 +392,14 @@ export function TodayPage() {
   // 3d6ac7e. Twice is enough for it to belong somewhere a test can see it.
   const counts = useMemo(() => countToday(locFiltered), [locFiltered])
   const { flaggedCount, noPhotoCount } = useMemo(() => ({
-    flaggedCount: locFiltered.filter((r) => faceIsFlagged(r.faceMatchStatus)).length,
+    flaggedCount: locFiltered.filter(dayFaceFlagged).length,
     noPhotoCount: locFiltered.filter((r) => r.checkInAtUtc && !r.hasPhoto).length,
   }), [locFiltered])
   const incompleteLabel = isToday ? 'İşdə' : 'Çıxış yoxdur'
 
   const q = search.trim()
   const visible = useMemo(() => sortRows(locFiltered.filter((r) => {
-    if (lens === 'flagged' && !faceIsFlagged(r.faceMatchStatus)) return false
+    if (lens === 'flagged' && !dayFaceFlagged(r)) return false
     // "No photo" = checked in but the selfie is missing (an absentee having no photo is not notable).
     if (lens === 'nophoto' && !(r.checkInAtUtc && !r.hasPhoto)) return false
     // Sick / Ezamiyyət / Məzuniyyət all come from OnLeave, split by leaveType — so their filters

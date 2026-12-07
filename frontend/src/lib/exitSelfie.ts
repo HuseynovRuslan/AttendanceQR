@@ -7,6 +7,8 @@
  * because that is the row somebody has to read; a match is a tick and a number, as the arrival's is on the board.
  */
 
+import { faceIsFlagged } from '../components/FaceFlagBadge'
+
 /** Why there is no exit selfie, in words — ExitPhotoMissing on the server (the phone's camera answer, or the server's). */
 const MISSING: Record<string, string> = {
   left: 'skan ekranı şəkil çəkilməmiş bağlandı',
@@ -44,6 +46,15 @@ const FLAGGED = new Set(['Mismatch', 'MultiFace', 'NoFace'])
 
 export function exitCheckIsFlagged(status?: string | null): boolean {
   return !!status && FLAGGED.has(status)
+}
+
+/**
+ * «Üzü uyğun gəlməyənlər» on the today board: the arrival's face OR the departure's. Counting the arrival alone, the chip
+ * read 0 while three exits were flagged and told a manager there was nothing to look at. Where the exit check never
+ * applied its verdict is null, and the count is what it always was.
+ */
+export function dayFaceFlagged(row: { faceMatchStatus?: string | null; checkOutFaceMatchStatus?: string | null }): boolean {
+  return faceIsFlagged(row.faceMatchStatus) || exitCheckIsFlagged(row.checkOutFaceMatchStatus)
 }
 
 /**

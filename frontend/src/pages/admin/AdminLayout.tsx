@@ -20,6 +20,7 @@ import {
   IconBriefcase,
   IconBuilding,
   IconCalendar,
+  IconCamera,
   IconChart,
   IconCheck,
   IconClipboard,
@@ -247,8 +248,9 @@ function AdminLayoutFrame() {
         { to: '/admin/today', label: 'Bugünkü davamiyyət', Icon: IconClipboard },
         // Admin + Manager (no gate) — the endpoints enforce the role.
         { to: '/admin/field-visits', label: 'Sahə ziyarətləri', Icon: IconMapPin },
-        // Opt-in: a site visit recorded by the visitor (position + live selfie) — apart from the field tasks above.
-        ...(siteVisitsOn ? [{ to: '/admin/site-visits', label: 'Ziyarətlər', Icon: IconMapPin }] : []),
+        // Opt-in: a site visit recorded by the visitor (position + live selfie) — apart from the field tasks above. Its own
+        // icon: two pins one under the other, «Sahə ziyarətləri» and «Ziyarətlər», read as the same screen twice.
+        ...(siteVisitsOn ? [{ to: '/admin/site-visits', label: 'Ziyarətlər', Icon: IconCamera }] : []),
         { to: '/admin/problems', label: 'Problemlər', Icon: IconAlert },
         // Manager too, and scoped to their branches by the endpoint: a wrong shift is fixed by
         // whoever knows when the crew actually works, which is the branch manager.

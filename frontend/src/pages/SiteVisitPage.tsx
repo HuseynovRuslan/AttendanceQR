@@ -5,7 +5,8 @@ import { CameraHelp, cameraFailKind, type CameraFailKind } from '../components/C
 import { IconCamera, IconMapPin } from '../components/icons'
 import { getMySiteVisits, recordSiteVisit, type SiteVisit, type SiteVisitBody } from '../api/siteVisits'
 import { useAuth } from '../auth/AuthContext'
-import { COMPANY_FEATURE, useCompanyFeature } from '../lib/companyFeatures'
+import { COMPANY_FEATURE } from '../lib/companyFeatures'
+import { useCompanyFeatureScreen } from '../lib/companyFeatureScreen'
 import { fmtDateTime } from '../lib/format'
 import { getPosition, type GeoFailKind } from '../lib/geo'
 import { mockLocationNow } from '../lib/mockLocation'
@@ -16,7 +17,10 @@ import {
 } from '../lib/siteVisits'
 
 type Fix = { latitude: number; longitude: number; accuracy: number | null }
-type Done = 'verified' | 'pending' | 'review' | 'queued'
+// 'queued': no line. 'held': the line was there and the server could not take the visit (a 5xx — say, the photo
+// store down). Both keep the visit on the phone; only the first is the employee's connection, and saying «İnternet
+// yoxdur» to somebody with full bars sent them looking for a fault on their own phone (seen locally, 2026-12-07).
+type Done = 'verified' | 'pending' | 'review' | 'queued' | 'held'
 
 type Step =
   | { kind: 'idle' }
@@ -37,6 +41,7 @@ const DONE_TEXT: Record<Done, string> = {
   pending: 'Ziyarət qeyd olundu. Üz yoxlaması bir az sonra tamamlanacaq.',
   review: 'Ziyarət qeyd olundu. Rəhbəriniz baxıb təsdiqləyəcək.',
   queued: 'İnternet yoxdur — ziyarət telefonda saxlanıldı. Bağlantı olanda özü göndəriləcək.',
+  held: 'Server ziyarəti indi qəbul edə bilmədi — ziyarət telefonda saxlanıldı, bir azdan özü yenidən göndəriləcək.',
 }
 
 const CHIP: Record<SiteVisit['status'], string> = {
@@ -56,7 +61,8 @@ const CHIP: Record<SiteVisit['status'], string> = {
  * visit is kept on the phone (lib/siteVisitQueue) and sent when there is one; the screen says which happened.
  */
 export function SiteVisitPage() {
-  const enabled = useCompanyFeature(COMPANY_FEATURE.SiteVisits)
+  const feature = useCompanyFeatureScreen(COMPANY_FEATURE.SiteVisits)
+  const enabled = feature === 'on'
   const { employeeId } = useAuth()
   const [serverOff, setServerOff] = useState(false)
   const [step, setStep] = useState<Step>({ kind: 'idle' })
@@ -252,9 +258,9 @@ export function SiteVisitPage() {
     setSendError(null)
     setStep({ kind: 'sending', photo })
 
-    const onPhone = async () => {
+    const onPhone = async (result: 'queued' | 'held') => {
       if (await keepOnPhone(body)) {
-        if (mounted.current) setStep({ kind: 'done', result: 'queued' })
+        if (mounted.current) setStep({ kind: 'done', result })
         void syncSiteVisits()
       } else if (mounted.current) {
         setSendError('Ziyarət göndərilmədi və telefonda da saxlanıla bilmədi. Bağlantı olanda yenidən «Göndər»ə basın.')
@@ -263,7 +269,7 @@ export function SiteVisitPage() {
     }
 
     if (!navigator.onLine) {
-      await onPhone()
+      await onPhone('queued')
       return
     }
     try {
@@ -295,10 +301,10 @@ export function SiteVisitPage() {
         return
       }
       // The server is having trouble, or the session has ended: the visit waits on the phone, it is not lost.
-      await onPhone()
+      await onPhone('held')
     } catch {
       // No answer: kept, and sent again under the same id — if it did arrive, that is still one visit.
-      await onPhone()
+      await onPhone('queued')
     }
   }
 
@@ -314,26 +320,31 @@ export function SiteVisitPage() {
     setSendError(null)
   }
 
-  const off = !enabled || serverOff
+  const off = feature === 'off' || serverOff
+  // Nothing of the module before the answer is in — a visit started then could be one the server refuses.
+  const ready = enabled && !serverOff
   const lowAccuracy = fix ? fix.accuracy == null || fix.accuracy > ACCURACY_LIMIT_METERS : false
 
   return (
     <div className="min-h-dvh bg-slate-50 pb-10">
       <SubPageHeader title="Ziyarətlər" back="/menu" />
       <main className="mx-auto flex max-w-xl flex-col gap-4 px-4 pt-4">
+        {feature === 'asking' && (
+          <p className="rounded-3xl border border-slate-100 bg-white p-4 text-sm text-slate-500 shadow-sm" role="status">Yüklənir…</p>
+        )}
         {off && (
           <p className="rounded-3xl border border-slate-100 bg-white p-4 text-slate-700 shadow-sm" role="status">
             Ziyarət qeydi şirkətiniz üçün aktiv deyil.
           </p>
         )}
 
-        {!off && !online && step.kind !== 'done' && (
+        {ready && !online && step.kind !== 'done' && (
           <p className="rounded-2xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200" role="status">
             İnternet yoxdur. Ziyarəti yenə qeyd edə bilərsiniz — telefonda saxlanılacaq və bağlantı olanda göndəriləcək.
           </p>
         )}
 
-        {!off && (
+        {ready && (
           <section className="flex flex-col gap-3 rounded-3xl border border-slate-100 bg-white p-4 shadow-sm" aria-live="polite">
             {step.kind === 'idle' && (
               <>
@@ -428,7 +439,7 @@ export function SiteVisitPage() {
 
             {step.kind === 'done' && (
               <div className="flex flex-col gap-3" role="status">
-                <p className={`rounded-2xl p-3 text-sm ring-1 ${step.result === 'queued'
+                <p className={`rounded-2xl p-3 text-sm ring-1 ${step.result === 'queued' || step.result === 'held'
                   ? 'bg-amber-50 text-amber-900 ring-amber-200' : 'bg-emerald-50 text-emerald-900 ring-emerald-200'}`}>
                   {DONE_TEXT[step.result]}
                 </p>
@@ -450,7 +461,7 @@ export function SiteVisitPage() {
           </section>
         )}
 
-        {!off && (
+        {ready && (
           <section className="flex flex-col gap-2">
             <h2 className="px-1 text-sm font-bold text-slate-700">Son ziyarətlərim</h2>
 
@@ -474,7 +485,7 @@ export function SiteVisitPage() {
                     </button>
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-500">Bağlantı olanda özü göndəriləcək.</p>
+                  <p className="text-xs text-slate-500">Özü yenidən göndəriləcək.</p>
                 )}
               </article>
             ))}

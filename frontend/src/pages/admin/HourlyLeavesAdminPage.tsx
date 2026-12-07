@@ -242,27 +242,37 @@ function Row({ leave: l, mayManage, deciding, onDecide, onClose, onDecided, onSt
   return (
     <>
       <tr>
+        {/* Each cell's content is one block — on a phone a labelled cell is a flex row (theme.css, .tbl-cards), and
+            loose children turned into narrow side-by-side columns there. */}
         <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
-          <EmployeeLink id={l.employeeId} name={l.employeeName} />
-          {l.locationName && <div className="muted" style={{ fontSize: 12, fontWeight: 500 }}>{l.locationName}</div>}
+          <div>
+            <EmployeeLink id={l.employeeId} name={l.employeeName} />
+            {l.locationName && <div className="muted" style={{ fontSize: 12, fontWeight: 500 }}>{l.locationName}</div>}
+          </div>
         </td>
         <td data-label="Vaxt">
-          <span className="mono">{dateLabel(l.date)} · {l.from}–{l.to}</span>
-          <div className="muted" style={{ fontSize: 12 }}>{durationLabel(l.minutes)}</div>
+          <div>
+            <span className="mono">{dateLabel(l.date)} · <span style={{ whiteSpace: 'nowrap' }}>{l.from}–{l.to}</span></span>
+            <div className="muted" style={{ fontSize: 12 }}>{durationLabel(l.minutes)}</div>
+          </div>
         </td>
-        <td data-label="Səbəb" style={{ maxWidth: 320, overflowWrap: 'anywhere' }}>
-          {l.reason}
-          {l.requestedByName && <div className="muted" style={{ fontSize: 12 }}>Yazan: {l.requestedByName}</div>}
+        <td data-label="Səbəb">
+          <div style={{ maxWidth: 320, minWidth: 0, overflowWrap: 'anywhere' }}>
+            {l.reason}
+            {l.requestedByName && <div className="muted" style={{ fontSize: 12 }}>Yazan: {l.requestedByName}</div>}
+          </div>
         </td>
         <td data-label="Status">
-          <span className={`badge ${BADGE[l.status]}`}>{STATUS_LABEL[l.status]}</span>
-          {l.status === 'Approved' && (
-            <div style={{ fontSize: 12, marginTop: 4, color: l.isPaid ? 'var(--c600)' : 'var(--clay)' }}>
-              {l.isPaid ? 'Ödənişli' : 'Ödənişsiz — maaşdan çıxılır'}
-            </div>
-          )}
-          {l.decidedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {l.decidedByName}</div>}
-          {l.decisionNote && <div style={{ fontSize: 12, marginTop: 2, overflowWrap: 'anywhere' }}>«{l.decisionNote}»</div>}
+          <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            <span className={`badge ${BADGE[l.status]}`}>{STATUS_LABEL[l.status]}</span>
+            {l.status === 'Approved' && (
+              <div style={{ fontSize: 12, marginTop: 4, color: l.isPaid ? 'var(--c600)' : 'var(--clay)' }}>
+                {l.isPaid ? 'Ödənişli' : 'Ödənişsiz — maaşdan çıxılır'}
+              </div>
+            )}
+            {l.decidedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {l.decidedByName}</div>}
+            {l.decisionNote && <div style={{ fontSize: 12, marginTop: 2 }}>«{l.decisionNote}»</div>}
+          </div>
         </td>
         <td data-label="" style={{ textAlign: 'right' }}>
           {l.own ? (

@@ -342,44 +342,57 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
   const reason = faceReason(v)
   const open = v.review === 'None' && v.status !== 'Verified'
   const maps = `https://www.google.com/maps?q=${v.latitude},${v.longitude}`
+  // Each cell's content is ONE block: below the phone breakpoint a labelled cell is a flex row (theme.css, .tbl-cards),
+  // and loose children became side-by-side columns there — a review note one letter wide, the page wider than the
+  // phone (seen at 360 px). One block keeps the label on the left and the lines stacked on the right.
   return (
     <>
       <tr id={`visit-${v.id}`}>
         <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
-          <EmployeeLink id={v.employeeId} name={v.employeeName} />
-          {(v.position || v.locationName) && (
-            <div className="muted" style={{ fontSize: 12, fontWeight: 500 }}>
-              {[v.position, v.locationName].filter(Boolean).join(', ')}
-            </div>
-          )}
+          <div>
+            <EmployeeLink id={v.employeeId} name={v.employeeName} />
+            {(v.position || v.locationName) && (
+              <div className="muted" style={{ fontSize: 12, fontWeight: 500 }}>
+                {[v.position, v.locationName].filter(Boolean).join(', ')}
+              </div>
+            )}
+          </div>
         </td>
         <td data-label="Vaxt">
-          <span className="mono">{fmtDateTime(v.visitedAtUtc)}</span>
-          {v.wasOffline && (
-            <div className="muted" style={{ fontSize: 12 }}>İnternetsiz qeyd olunub, {fmtDateTime(v.receivedAtUtc)}-da göndərilib</div>
-          )}
-          {v.clockAdjusted && (
-            <div style={{ fontSize: 12, color: 'var(--clay)' }}>Telefonun saatı etibarsız idi — server vaxtı yazılıb</div>
-          )}
-          {v.faceCheckedAtUtc && v.wasOffline && (
-            <div className="muted" style={{ fontSize: 12 }}>Üz yoxlandı: {fmtTime(v.faceCheckedAtUtc)}</div>
-          )}
+          <div>
+            <span className="mono" style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(v.visitedAtUtc)}</span>
+            {v.wasOffline && (
+              <div className="muted" style={{ fontSize: 12 }}>İnternetsiz qeyd olunub, {fmtDateTime(v.receivedAtUtc)}-da göndərilib</div>
+            )}
+            {v.clockAdjusted && (
+              <div style={{ fontSize: 12, color: 'var(--clay)' }}>Telefonun saatı etibarsız idi — server vaxtı yazılıb</div>
+            )}
+            {v.faceCheckedAtUtc && v.wasOffline && (
+              <div className="muted" style={{ fontSize: 12 }}>Üz yoxlandı: {fmtTime(v.faceCheckedAtUtc)}</div>
+            )}
+          </div>
         </td>
         <td data-label="Yer">
-          <a href={maps} target="_blank" rel="noopener noreferrer" className="link">Xəritədə aç</a>
-          <div className="muted" style={{ fontSize: 12 }}>
-            {v.accuracyMeters != null ? `±${Math.round(v.accuracyMeters)} m` : 'dəqiqlik bilinmir'}
+          <div>
+            <a href={maps} target="_blank" rel="noopener noreferrer" className="link" style={{ whiteSpace: 'nowrap' }}>Xəritədə aç</a>
+            <div className="muted" style={{ fontSize: 12 }}>
+              {v.accuracyMeters != null ? `±${Math.round(v.accuracyMeters)} m` : 'dəqiqlik bilinmir'}
+            </div>
+            {v.lowAccuracy && <div style={{ fontSize: 12, color: 'var(--clay)' }}>Yer dəqiq deyil</div>}
           </div>
-          {v.lowAccuracy && <div style={{ fontSize: 12, color: 'var(--clay)' }}>Yer dəqiq deyil</div>}
         </td>
-        <td data-label="Qeyd" style={{ maxWidth: 280, overflowWrap: 'anywhere' }}>
-          {v.note ?? <span className="muted">—</span>}
+        <td data-label="Qeyd">
+          {/* The width limit on the block, not the cell: on a phone the cell is the card's full row, and a capped cell
+              left that row — and its divider — short of the others. */}
+          <div style={{ maxWidth: 280, overflowWrap: 'anywhere' }}>{v.note ?? <span className="muted">—</span>}</div>
         </td>
         <td data-label="Vəziyyət">
-          <span className={`badge ${STATUS_BADGE[v.status]}`}>{STATUS_TEXT[v.status]}</span>
-          {reason && v.status !== 'Verified' && <div style={{ fontSize: 12, marginTop: 4 }}>{reason}</div>}
-          {v.reviewedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {v.reviewedByName}</div>}
-          {v.reviewNote && <div style={{ fontSize: 12, marginTop: 2, overflowWrap: 'anywhere' }}>«{v.reviewNote}»</div>}
+          <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            <span className={`badge ${STATUS_BADGE[v.status]}`}>{STATUS_TEXT[v.status]}</span>
+            {reason && v.status !== 'Verified' && <div style={{ fontSize: 12, marginTop: 4 }}>{reason}</div>}
+            {v.reviewedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {v.reviewedByName}</div>}
+            {v.reviewNote && <div style={{ fontSize: 12, marginTop: 2 }}>«{v.reviewNote}»</div>}
+          </div>
         </td>
         <td data-label="" style={{ textAlign: 'right' }}>
           <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>

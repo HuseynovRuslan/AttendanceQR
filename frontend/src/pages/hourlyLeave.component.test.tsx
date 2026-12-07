@@ -23,6 +23,11 @@ const api = vi.hoisted(() => ({
   cancelHourlyLeave: vi.fn(),
 }))
 vi.mock('../api/hourlyLeave', () => api)
+// Read once when the phone does not know the company's switches (lib/companyFeatureScreen) — never the real network.
+const profile = vi.hoisted(() => ({
+  getMyProfile: vi.fn(async (): Promise<{ status: number; data: { features: string[] } }> => ({ status: 200, data: { features: [] } })),
+}))
+vi.mock('../api/attendance', async (orig) => ({ ...(await orig<typeof import('../api/attendance')>()), getMyProfile: profile.getMyProfile }))
 
 function leave(over: Partial<HourlyLeave> = {}): HourlyLeave {
   return {
@@ -56,10 +61,12 @@ afterEach(() => {
 })
 
 describe('the hourly leave screen', () => {
-  it('switched off: says so, shows no form and asks the server nothing', async () => {
+  it('switched off: asks the profile once, then says so — no form, and the module is asked nothing', async () => {
     state.enabled = false
     renderPage()
-    expect(screen.getByText('Saatlıq icazə şirkətiniz üçün aktiv deyil.')).toBeTruthy()
+    expect(screen.getByText('Yüklənir…')).toBeTruthy()
+    expect(await screen.findByText('Saatlıq icazə şirkətiniz üçün aktiv deyil.')).toBeTruthy()
+    expect(profile.getMyProfile).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Müraciət göndər')).toBeNull()
     expect(screen.queryByText('Müraciətlərim')).toBeNull()
     expect(api.getMyHourlyLeaves).not.toHaveBeenCalled()

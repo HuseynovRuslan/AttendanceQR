@@ -155,6 +155,8 @@ describe('the company has the exit face check on', () => {
     render(<MemoryRouter><ScanPage /></MemoryRouter>)
     await steps(1500)
     expect(screen.getByText('Çıxışda şəkil çəkilir')).toBeTruthy()
+    // The branch with no poster says it on its own card too — the camera never opens unannounced.
+    expect(screen.getByText(/Çıxış selfi və GPS ilə qeydə alınır\./)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
     await steps(5000)
@@ -261,6 +263,8 @@ describe('the company does not have it (the control)', () => {
     render(<MemoryRouter><ScanPage /></MemoryRouter>)
     await steps(1500)
     expect(screen.queryByText('Çıxışda şəkil çəkilir')).toBeNull()
+    expect(screen.getByText(/Çıxış GPS ilə qeydə alınır\./)).toBeTruthy()
+    expect(screen.queryByText(/selfi və GPS/)).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
     await steps(5000)

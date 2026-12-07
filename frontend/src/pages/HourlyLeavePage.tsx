@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SubPageHeader } from '../components/SubPageHeader'
 import { cancelHourlyLeave, getMyHourlyLeaves, requestHourlyLeave, type HourlyLeave } from '../api/hourlyLeave'
-import { COMPANY_FEATURE, useCompanyFeature } from '../lib/companyFeatures'
+import { COMPANY_FEATURE } from '../lib/companyFeatures'
+import { useCompanyFeatureScreen } from '../lib/companyFeatureScreen'
 import {
   companyToday, dateLabel, durationLabel, errorText, formProblem, minutesBetween, STATUS_LABEL,
 } from '../lib/hourlyLeave'
@@ -32,7 +33,8 @@ const CHIP: Record<HourlyLeave['status'], string> = {
  * after a dropped connection can never file two requests.
  */
 export function HourlyLeavePage() {
-  const enabled = useCompanyFeature(COMPANY_FEATURE.HourlyLeave)
+  const feature = useCompanyFeatureScreen(COMPANY_FEATURE.HourlyLeave)
+  const enabled = feature === 'on'
   const [items, setItems] = useState<HourlyLeave[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   // The server's word wins over the remembered switch: turned off while this screen was open, it says so here.
@@ -128,7 +130,10 @@ export function HourlyLeavePage() {
     <div className="min-h-dvh bg-slate-50 pb-10">
       <SubPageHeader title="Saatlıq icazə" back="/menu" />
       <main className="mx-auto flex max-w-xl flex-col gap-4 px-4 pt-4">
-        {(!enabled || serverOff) && (
+        {feature === 'asking' && (
+          <p className="rounded-3xl border border-slate-100 bg-white p-4 text-sm text-slate-500 shadow-sm" role="status">Yüklənir…</p>
+        )}
+        {(feature === 'off' || serverOff) && (
           <p className="rounded-3xl border border-slate-100 bg-white p-4 text-slate-700 shadow-sm" role="status">
             Saatlıq icazə şirkətiniz üçün aktiv deyil.
           </p>
@@ -214,7 +219,9 @@ export function HourlyLeavePage() {
           {items?.map((l) => (
             <article key={l.id} className="flex flex-col gap-1 rounded-3xl border border-slate-100 bg-white p-4 shadow-sm">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">{dateLabel(l.date)} · {l.from}–{l.to}</span>
+                <span className="font-semibold text-slate-900">
+                  {dateLabel(l.date)} · <span className="whitespace-nowrap">{l.from}–{l.to}</span>
+                </span>
                 <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${CHIP[l.status]}`}>
                   {STATUS_LABEL[l.status]}
                 </span>
