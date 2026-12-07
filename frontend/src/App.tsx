@@ -5,6 +5,7 @@ import { mayReloadOnce } from './lib/staleBundle'
 import { lazyRoute, RELOADS_RELEASED, reloadPageNow, reloadsHeld } from './lib/chunkLoad'
 import { loadScannerModule } from './lib/scannerModule'
 import { startOfflineSync } from './lib/offlineSync'
+import { startSiteVisitSync } from './lib/siteVisits'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { AdminRoute, PanelPage } from './components/AdminRoute'
 import { ImpersonationBanner } from './components/ImpersonationBanner'
@@ -98,6 +99,8 @@ const FieldVisitsAdminPage = lazyRoute(() => import('./pages/admin/FieldVisitsAd
 const FieldVisitsPage = lazyRoute(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
 const HourlyLeavePage = lazyRoute(() => import('./pages/HourlyLeavePage').then(m => ({ default: m.HourlyLeavePage })))
 const HourlyLeavesAdminPage = lazyRoute(() => import('./pages/admin/HourlyLeavesAdminPage').then(m => ({ default: m.HourlyLeavesAdminPage })))
+const SiteVisitPage = lazyRoute(() => import('./pages/SiteVisitPage').then(m => ({ default: m.SiteVisitPage })))
+const SiteVisitsAdminPage = lazyRoute(() => import('./pages/admin/SiteVisitsAdminPage').then(m => ({ default: m.SiteVisitsAdminPage })))
 // Şirkət qeydiyyatını yeni müştəri açır, işçi yox — ona görə işçinin telefonuna yüklənən əsas paketə düşmür.
 const RegisterPage = lazyRoute(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })))
 // The operator console (admin.qrlog.az) is its own chunk — only that host ever loads it.
@@ -150,6 +153,8 @@ function OfflineSyncer() {
   // and by the next cold open it was past the 18-hour window and discarded.
   const { employeeId } = useAuth()
   useEffect(() => startOfflineSync(), [employeeId])
+  // Site visits made with no connection: their own queue, sent the same way (lib/siteVisits).
+  useEffect(() => startSiteVisitSync(), [employeeId])
   return null
 }
 
@@ -274,6 +279,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <HourlyLeavePage />
+          </ProtectedRoute>
+        }
+      />
+      {/* «Ziyarətlər» — a site visit: one position, one live selfie, a note (company opt-in; the page says so when off). */}
+      <Route
+        path="/site-visits"
+        element={
+          <ProtectedRoute>
+            <SiteVisitPage />
           </ProtectedRoute>
         }
       />
@@ -502,6 +516,14 @@ function AppRoutes() {
           element={
               <PanelPage path="hourly-leaves">
                 <HourlyLeavesAdminPage />
+              </PanelPage>
+          }
+        />
+        <Route
+          path="site-visits"
+          element={
+              <PanelPage path="site-visits">
+                <SiteVisitsAdminPage />
               </PanelPage>
           }
         />

@@ -89,6 +89,7 @@ export function MenuPage() {
   }, [role, employeeId])
   const assistantOn = useFeatureEnabled('assistant')
   const hourlyLeaveOn = useCompanyFeature(COMPANY_FEATURE.HourlyLeave)
+  const siteVisitsOn = useCompanyFeature(COMPANY_FEATURE.SiteVisits)
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [totals, setTotals] = useState<ReportTotals | null>(null)
   const [device, setDevice] = useState<MyDeviceStatus | null>(null)
@@ -268,6 +269,8 @@ export function MenuPage() {
         {profile?.canFieldCheckIn && <MenuRow to="/field" Icon={IconMapPin} label="Səyyar / Sahə ziyarəti" />}
         {/* Company opt-in: only where the operator switched hourly leave on for this company. */}
         {hourlyLeaveOn && <MenuRow to="/hourly-leave" Icon={IconClock} label="Saatlıq icazə" />}
+        {/* Company opt-in: a visit to a client or a site — position + live selfie, separate from «Səyyar». */}
+        {siteVisitsOn && <MenuRow to="/site-visits" Icon={IconMapPin} label="Ziyarətlər" />}
         <MenuRow to="/stats" Icon={IconClock} label="Skan tarixçəsi" />
         {/* This device's push and, for whoever may see others' attendance, which check-ins, check-outs and late
             arrivals they hear about — a page of its own, no longer a faint line under the menu. */}

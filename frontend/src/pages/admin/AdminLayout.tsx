@@ -9,6 +9,7 @@ import { BrandLogo } from '../../components/BrandLogo'
 import { NotificationBell } from '../../components/NotificationBell'
 import { getSidebarBadges, type SidebarBadges } from '../../api/notifications'
 import { getHourlyLeavePendingCount } from '../../api/hourlyLeave'
+import { getSiteVisitReviewCount } from '../../api/siteVisits'
 import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ApprovalsProvider, useApprovals } from './approvals/ApprovalsContext'
 import { screensFor } from './approvals/model'
@@ -62,6 +63,7 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/daily-report': { title: 'Rəhbərlik hesabatı', sub: 'Gündəlik davamiyyət xülasəsi Telegram-a — PDF və link' },
   '/admin/my-leaves': { title: 'Məzuniyyət / İcazə', sub: 'Öz işçiləriniz üçün icazə və məzuniyyət' },
   '/admin/hourly-leaves': { title: 'Saatlıq icazələr', sub: 'İş günü ərzində bir neçə saatlıq icazə müraciətləri və qərarlar' },
+  '/admin/site-visits': { title: 'Ziyarətlər', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
   '/admin/positions': { title: 'Vəzifələr', sub: 'İşçi əlavə edərkən seçilən vəzifələrin siyahısı' },
   '/admin/access': { title: 'Səlahiyyətlər', sub: 'Kimə hansı rol, harada — verilən hüquq növbəti açılışdan qüvvədədir' },
   '/admin/approvals': { title: 'Təsdiq mərkəzi', sub: 'Müraciətlər, qərarlar və onların tarixçəsi' },
@@ -125,6 +127,7 @@ function AdminLayoutFrame() {
   const announcementsOn = useFeatureEnabled(FEATURE.Announcements)
   // Opt-in modules: off unless the platform operator switched them on for this company (lib/companyFeatures).
   const hourlyLeaveOn = useCompanyFeature(COMPANY_FEATURE.HourlyLeave)
+  const siteVisitsOn = useCompanyFeature(COMPANY_FEATURE.SiteVisits)
 
   // The team board is no longer allowlisted — it is tenant-scoped, so every admin and manager of the
   // company shares theirs and sees no other. The /api/tasks/access probe it used to need is gone.
@@ -162,6 +165,21 @@ function AdminLayoutFrame() {
     return () => { live = false }
   }, [hourlyLeaveVisible, location.pathname])
 
+  // Site visits waiting on a decision — the same way: on navigation, and only for whoever may open the page.
+  const siteVisitsVisible = siteVisitsOn && canOpen('site-visits', role, access)
+  const [visitsToReview, setVisitsToReview] = useState<number | undefined>(undefined)
+  useEffect(() => {
+    if (!siteVisitsVisible) {
+      setVisitsToReview(undefined)
+      return
+    }
+    let live = true
+    void getSiteVisitReviewCount().then((r) => {
+      if (live && r.status === 200 && r.data && 'count' in r.data) setVisitsToReview(r.data.count)
+    }).catch(() => {})
+    return () => { live = false }
+  }, [siteVisitsVisible, location.pathname])
+
   // The approval section's screens this person has. Empty while the switch is off or no area concerns them: then the
   // three rows below are left out of the menu, whatever the role table says.
   const approvals = useApprovals()
@@ -180,6 +198,7 @@ function AdminLayoutFrame() {
     '/admin/device-changes': badges?.deviceChanges,
     '/admin/pin-resets': badges?.pinResets,
     '/admin/hourly-leaves': hourlyPending,
+    '/admin/site-visits': visitsToReview,
     '/admin/open-records': badges?.openRecords,
     '/admin/tasks': badges?.overdueTasks,
     // A face that did not verify is a flag only if somebody sees it — the count sits on the row.
@@ -228,6 +247,8 @@ function AdminLayoutFrame() {
         { to: '/admin/today', label: 'Bugünkü davamiyyət', Icon: IconClipboard },
         // Admin + Manager (no gate) — the endpoints enforce the role.
         { to: '/admin/field-visits', label: 'Sahə ziyarətləri', Icon: IconMapPin },
+        // Opt-in: a site visit recorded by the visitor (position + live selfie) — apart from the field tasks above.
+        ...(siteVisitsOn ? [{ to: '/admin/site-visits', label: 'Ziyarətlər', Icon: IconMapPin }] : []),
         { to: '/admin/problems', label: 'Problemlər', Icon: IconAlert },
         // Manager too, and scoped to their branches by the endpoint: a wrong shift is fixed by
         // whoever knows when the crew actually works, which is the branch manager.
@@ -311,7 +332,8 @@ function AdminLayoutFrame() {
   const later = pagesAfterSwitch(role, access)
   // A module the company does not have is not «coming after the switch» either.
   const laterPages = PANEL_PAGES.filter((p) => p.menu !== false && later.has(p.path)
-    && (p.path !== 'hourly-leaves' || hourlyLeaveOn))
+    && (p.path !== 'hourly-leaves' || hourlyLeaveOn)
+    && (p.path !== 'site-visits' || siteVisitsOn))
   // Their roles' names under the e-mail, for somebody the old two labels do not describe.
   // Shown in English under the owner's hierarchy (lib/roleNames): the server's displayRole for the person, or
   // the names of their roles for somebody today's two roles do not describe.

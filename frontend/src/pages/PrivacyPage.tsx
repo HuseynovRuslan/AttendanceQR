@@ -27,6 +27,9 @@ export function PrivacyPage() {
             items={[
               ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
               ['📸 Giriş şəkli', 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
+              // A company switches visits on for itself, so the line says "if"; it is here for everyone because a
+              // notice that changes with a company setting is one an employee cannot quote back.
+              ['🧭 Ziyarətlər', 'Yalnız şirkətiniz «Ziyarətlər»dən istifadə edirsə və yalnız «Ziyarəti qeyd et» düyməsini basdığınız an: yeriniz, onun dəqiqliyi və həmin an çəkilən şəkil. Şəkil ziyarəti sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Saxta məkan proqramı aşkarlanarsa ziyarət qeyd olunmur. Ziyarətlər arasında yeriniz yığılmır.'],
               // Listed separately from the check-in photo on purpose: this one is OPTIONAL, chosen by
               // the employee, and compared to nothing. Saying so is the difference between a notice
               // that describes the app and one that merely mentions photographs.

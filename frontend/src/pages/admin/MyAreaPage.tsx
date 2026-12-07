@@ -29,6 +29,7 @@ export function MyAreaPage() {
     payroll: !useFeatureEnabled(FEATURE.Payroll),
     announcements: !useFeatureEnabled(FEATURE.Announcements),
     'hourly-leaves': !useCompanyFeature(COMPANY_FEATURE.HourlyLeave),
+    'site-visits': !useCompanyFeature(COMPANY_FEATURE.SiteVisits),
   }
 
   if (loading && !access) return <div className="muted">Yüklənir…</div>

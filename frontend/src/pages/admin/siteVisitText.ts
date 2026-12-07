@@ -1,0 +1,48 @@
+import type { SiteVisit } from '../../api/siteVisits'
+
+/** One word per state, for management. */
+export const STATUS_TEXT: Record<SiteVisit['status'], string> = {
+  Verified: 'Üz təsdiqləndi',
+  Approved: 'Rəhbər təsdiqlədi',
+  Pending: 'Üz yoxlanılır',
+  NeedsReview: 'Baxılmalıdır',
+  Rejected: 'Rədd edilib',
+}
+
+/** The badge carries the word; the colour only repeats it. */
+export const STATUS_BADGE: Record<SiteVisit['status'], string> = {
+  Verified: 'b-present',
+  Approved: 'b-present',
+  Pending: 'b-permission',
+  NeedsReview: 'b-late',
+  Rejected: 'b-absent',
+}
+
+/**
+ * Why the face check did not confirm the visit by itself — what a manager deciding it needs to know. A decided visit
+ * keeps this: a manager's «yes» never turns into «the face matched».
+ */
+export function faceReason(v: Pick<SiteVisit, 'faceStatus' | 'faceScore'>): string | null {
+  switch (v.faceStatus) {
+    case 'Mismatch': return `Üz etalon şəkillə uyğun gəlmədi${v.faceScore != null ? ` (${v.faceScore}%)` : ''}`
+    case 'NoFace': return 'Şəkildə üz görünmür'
+    case 'MultiFace': return 'Şəkildə bir neçə üz var'
+    case 'NoReference': return 'İşçinin etalon şəkli yoxdur — üz müqayisə olunmayıb'
+    case 'Unverifiable': return 'Üz yoxlanıla bilmədi (xidmət cavab vermədi və ya şəkil artıq silinib)'
+    case 'Pending': return 'Üz hələ yoxlanılmayıb'
+    default: return null
+  }
+}
+
+/** What a refused decision means, in the panel's words. */
+export function reviewErrorText(code: string | undefined): string {
+  switch (code) {
+    case 'AlreadyReviewed': return 'Bu ziyarət barədə artıq qərar verilib.'
+    case 'NothingToReview': return 'Bu ziyarətin üzü artıq təsdiqlənib — qərar lazım deyil.'
+    case 'OwnVisit': return 'Öz ziyarətiniz barədə qərar verə bilməzsiniz.'
+    case 'NoteRequired': return 'Rədd etmə səbəbini yazın — işçi onu görəcək.'
+    case 'NoteTooLong': return 'Qeyd çox uzundur — 500 simvoldan az yazın.'
+    case 'VisitNotFound': return 'Ziyarət tapılmadı və ya sizin filiallarınıza aid deyil.'
+    default: return 'Alınmadı. Yenidən cəhd edin.'
+  }
+}
