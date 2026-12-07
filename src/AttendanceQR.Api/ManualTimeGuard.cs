@@ -8,10 +8,10 @@ namespace AttendanceQR.Api;
 
 /// <summary>
 /// The half of DAT-001 that needs the database: a stretch written by hand must not lie over another stretch of the
-/// same person, and a day's stretches together must not come to more than a day (<see cref="ManualTimeRules"/> holds
-/// the limits and the rest of the reasoning).
+/// same person, and a day's stretches together must not come to more than <see cref="ManualTimeRules.MaxDayHours"/>
+/// hours (<see cref="ManualTimeRules"/> holds the limits and the rest of the reasoning).
 ///
-/// Why both, on top of «one stretch is at most a day»: a day is not one row. A split shift is two, a flexible day any
+/// Why both, on top of «one stretch is at most <see cref="ManualTimeRules.MaxSpanHours"/> hours»: a day is not one row. A split shift is two, a flexible day any
 /// number, and every one of them is added into the day's worked minutes. Three sessions of one flexible day each
 /// edited to a lawful 24 hours, side by side, are 72 hours of that day; and a night whose check-out is moved into the
 /// following day's own shift pays those hours twice, once on each date. Neither is one long row, so the per-row limit
@@ -28,23 +28,36 @@ public static class ManualTimeGuard
     /// <summary>
     /// The refusal for writing <paramref name="newIn"/>–<paramref name="newOut"/> onto <paramref name="employeeId"/>'s
     /// day <paramref name="date"/>, or null. <paramref name="recordId"/> is the row being changed (null for a new one),
-    /// <paramref name="oldIn"/>/<paramref name="oldOut"/> what it held before. Only a closed stretch is judged: an open
-    /// one adds no minutes to any day until it is closed, and closing it comes back here.
+    /// <paramref name="oldIn"/>/<paramref name="oldOut"/> what it held before.
+    ///
+    /// A stretch left OPEN (no <paramref name="newOut"/>) is not let through unjudged: nobody types its end, a scan
+    /// closes it later and the scan judges no length, so what it claims is judged now — from its check-in until this
+    /// moment, which it says the person has been at work — against the person's other stretches. It is not added into
+    /// the day: an open stretch has no minutes until it is closed, and a close typed by hand comes back here.
     /// </summary>
     public static async Task<string?> CheckAsync(
         AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
         DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, CancellationToken ct = default)
     {
-        if (ManualTimeRules.AsUtc(newIn) is not DateTime @in || ManualTimeRules.AsUtc(newOut) is not DateTime @out)
+        if (ManualTimeRules.AsUtc(newIn) is not DateTime @in)
             return null;
-        var before = ManualTimeRules.AsUtc(oldIn) is DateTime bi && ManualTimeRules.AsUtc(oldOut) is DateTime bo
-            ? (In: bi, Out: bo)
-            : ((DateTime In, DateTime Out)?)null;
+        var now = DateTime.UtcNow;
+        static DateTime Until(DateTime start, DateTime now) => now > start ? now : start;
+        var closedAt = ManualTimeRules.AsUtc(newOut);
+        var open = closedAt is null;
+        var @out = closedAt ?? Until(@in, now);
+        // What the row already claimed, judged the way the new one is: an open row that stays open, until now. An open
+        // row being CLOSED claimed nothing before — the close is exactly what is being judged.
+        (DateTime In, DateTime Out)? before = ManualTimeRules.AsUtc(oldIn) is not DateTime bi ? null
+            : ManualTimeRules.AsUtc(oldOut) is DateTime bo ? (bi, bo)
+            : open ? (bi, Until(bi, now))
+            : null;
 
         // Every row that could touch the new stretch: a check-in may sit from noon of the day before to noon of the day
-        // after its date and a stretch lasts at most a day, so nothing filed more than two days away can reach it.
-        var from = date.AddDays(-2);
-        var to = date.AddDays(2);
+        // after its date and a stretch lasts at most MaxSpanHours (28), so a stretch reaches at most 16:00 two days after
+        // its date — and nothing filed more than three days away can meet it.
+        var from = date.AddDays(-3);
+        var to = date.AddDays(3);
         var rows = await db.AttendanceRecords.AsNoTracking()
             .Where(r => r.EmployeeId == employeeId && r.AttendanceDate >= from && r.AttendanceDate <= to
                         && r.VoidedAtUtc == null && r.CheckInAtUtc != null
@@ -70,6 +83,8 @@ public static class ManualTimeGuard
         }
         if (overlapAfter > overlapBefore)
             return ManualTimeRules.OverlapsAnotherRecord;
+        if (open)
+            return null;
 
         // The day as a whole: its other closed rows and its field visits — the stretches the summary adds the day up
         // from — with this one, each minute counted once (no travel between them: that is the summary's to add).
@@ -78,13 +93,20 @@ public static class ManualTimeGuard
             .Select(r => new AttendanceCalculator.WorkSpan(
                 ManualTimeRules.AsUtc(r.CheckInAtUtc!.Value), ManualTimeRules.AsUtc(r.CheckOutAtUtc!.Value)))
             .ToList();
+        // A visit longer than any stretch can be is already impossible — closed at «now» days after it began, before
+        // force-checkout refused that — and its times cannot be corrected from the attendance screens, only the visit
+        // discarded. Counted, it would refuse every correction of the day's own attendance that adds a minute to the
+        // day, however right; left out, the day is judged on what can be its work. The report lists such visits
+        // (ops/sql/dat-001-implausible-attendance.sql, F).
         var visits = await db.FieldVisits.AsNoTracking()
             .Where(v => v.EmployeeId == employeeId && v.VisitDate == date && v.Status != FieldVisitStatus.Cancelled
                         && v.CheckInAtUtc != null && v.CheckOutAtUtc != null)
             .Select(v => new { v.CheckInAtUtc, v.CheckOutAtUtc })
             .ToListAsync(ct);
-        sameDay.AddRange(visits.Select(v => new AttendanceCalculator.WorkSpan(
-            ManualTimeRules.AsUtc(v.CheckInAtUtc!.Value), ManualTimeRules.AsUtc(v.CheckOutAtUtc!.Value))));
+        sameDay.AddRange(visits
+            .Select(v => new AttendanceCalculator.WorkSpan(
+                ManualTimeRules.AsUtc(v.CheckInAtUtc!.Value), ManualTimeRules.AsUtc(v.CheckOutAtUtc!.Value)))
+            .Where(v => v.EndUtc - v.StartUtc <= ManualTimeRules.MaxSpan));
 
         var dayAfter = AttendanceCalculator.WorkedMinutesAcross(
             sameDay.Append(new AttendanceCalculator.WorkSpan(@in, @out)), travelGapCapMinutes: 0);

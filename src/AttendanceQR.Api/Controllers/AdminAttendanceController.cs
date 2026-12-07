@@ -157,9 +157,14 @@ public class AdminAttendanceController : ControllerBase
         if (location is null)
             return BadRequest(new { error = "LocationNotFound" });
 
-        // As instants, whatever zone the body wrote them in (ManualTimeRules.AsUtc).
-        var requestedIn = ManualTimeRules.AsUtc(request.CheckInAtUtc);
-        var requestedOut = ManualTimeRules.AsUtc(request.CheckOutAtUtc);
+        // As instants, whatever zone the body wrote them in (ManualTimeRules.AsUtc). The edit screens send both times cut
+        // to the minute, whichever of them was changed: a sent time in the stored one's minute IS the stored one — not a
+        // move, so not judged again as one, and not shaved of the seconds the scan wrote (which put a stretch up to 59 s
+        // over the one before it).
+        static DateTime? Kept(DateTime? sent, DateTime? stored) =>
+            sent is DateTime t && ManualTimeRules.SameMinute(t, stored) ? stored : sent;
+        var requestedIn = Kept(ManualTimeRules.AsUtc(request.CheckInAtUtc), record.CheckInAtUtc);
+        var requestedOut = Kept(ManualTimeRules.AsUtc(request.CheckOutAtUtc), record.CheckOutAtUtc);
         var newCheckIn = requestedIn ?? record.CheckInAtUtc;
         var newCheckOut = requestedOut ?? record.CheckOutAtUtc;
 

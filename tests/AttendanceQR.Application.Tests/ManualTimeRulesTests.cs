@@ -8,8 +8,8 @@ namespace AttendanceQR.Application.Tests;
 /// at its edges, on the company's clock. The endpoints that apply it are pinned in Dat001AdminEditUnboundedSpanReproTests.
 ///
 /// Wide on purpose: a night across midnight, a night-arrival after midnight, a 14-hour guard night, a 16-hour flexible
-/// session and a 24-hour duty must all pass — a false refusal is a real day nobody can write. What is refused is the
-/// audit's shape: days of work written onto one date.
+/// session and a 24-hour duty with its handover must all pass — a false refusal is a real day nobody can write. What is
+/// refused is the audit's shape: days of work written onto one date.
 /// </summary>
 public class ManualTimeRulesTests
 {
@@ -46,10 +46,15 @@ public class ManualTimeRulesTests
     }
 
     [Fact]
-    public void A_24_hour_duty_passes_to_the_minute_and_a_minute_more_does_not()
+    public void A_24_hour_duty_with_its_handover_passes_and_the_limit_is_28_hours_to_the_minute()
     {
-        Assert.Null(Check(Local(Day, 8), Local(Day.AddDays(1), 8)));
-        Assert.Equal(ManualTimeRules.SpanTooLong, Check(Local(Day, 8), Local(Day.AddDays(1), 8, 1)));
+        // «Sutka»: in at 07:45, relieved at 08:10 the next morning — 24 h 25 min, what the scan itself writes.
+        Assert.Null(Check(Local(Day, 7, 45), Local(Day.AddDays(1), 8, 10)));
+        // A relief four hours late.
+        Assert.Null(Check(Local(Day, 8), Local(Day.AddDays(1), 12)));
+        Assert.Equal(ManualTimeRules.SpanTooLong, Check(Local(Day, 8), Local(Day.AddDays(1), 12, 1)));
+        Assert.Equal(28, ManualTimeRules.MaxSpanHours);
+        Assert.True(ManualTimeRules.MaxDayHours >= ManualTimeRules.MaxSpanHours);
     }
 
     [Theory]
@@ -59,14 +64,32 @@ public class ManualTimeRulesTests
         => Assert.Equal(ManualTimeRules.SpanTooLong, Check(Local(Day, 9), Local(Day, 9).AddHours(hours)));
 
     [Fact]
-    public void The_check_in_lies_between_noon_the_day_before_and_noon_the_day_after()
+    public void A_closed_stretchs_check_in_lies_between_noon_the_day_before_and_noon_the_day_after()
     {
-        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(-1), 11, 59), null));
-        Assert.Null(Check(Local(Day.AddDays(-1), 12), null));
-        Assert.Null(Check(Local(Day.AddDays(1), 11, 59), null));
-        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(1), 12), null));
+        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(-1), 11, 59), Local(Day.AddDays(-1), 20)));
+        // An arrival before midnight for a shift of this date.
+        Assert.Null(Check(Local(Day.AddDays(-1), 12), Local(Day.AddDays(-1), 20)));
+        Assert.Null(Check(Local(Day.AddDays(-1), 23, 50), Local(Day, 8)));
+        Assert.Null(Check(Local(Day.AddDays(1), 11, 59), Local(Day.AddDays(1), 12, 30)));
+        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(1), 12), Local(Day.AddDays(1), 13)));
         // A plausible nine hours — of another date. Its pay would be counted on both.
         Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(-5), 9), Local(Day.AddDays(-5), 18)));
+    }
+
+    [Fact]
+    public void An_open_stretchs_check_in_is_held_to_its_own_date_where_a_scan_would_file_it()
+    {
+        // The review's case: a night's open check-in typed a day early. Nobody types its end — the morning scan closes
+        // it, at whatever length — so it is refused here, where it is typed.
+        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(-1), 20), null));
+        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(-1), 23, 59), null));
+        Assert.Null(Check(Local(Day, 0), null));
+        Assert.Null(Check(Local(Day, 20), null));
+        // The night-arrival rule: after midnight, filed under the night that began the evening before.
+        Assert.Null(Check(Local(Day.AddDays(1), 0, 40), null));
+        Assert.Equal(ManualTimeRules.CheckInOutsideDay, Check(Local(Day.AddDays(1), 12), null));
+        // A stored open check-in is not re-judged by an edit that leaves it alone.
+        Assert.Null(Check(Local(Day.AddDays(-1), 20), null, judgeCheckInDay: false));
     }
 
     [Fact]
@@ -75,6 +98,23 @@ public class ManualTimeRulesTests
         var (from, until) = ManualTimeRules.CheckInWindowUtc(Day, Baku);
         Assert.Equal(new DateTime(2026, 11, 9, 8, 0, 0, DateTimeKind.Utc), from);    // 12:00 on the 9th, Baku
         Assert.Equal(new DateTime(2026, 11, 11, 8, 0, 0, DateTimeKind.Utc), until);  // 12:00 on the 11th, Baku
+
+        var (openFrom, openUntil) = ManualTimeRules.CheckInWindowUtc(Day, Baku, staysOpen: true);
+        Assert.Equal(new DateTime(2026, 11, 9, 20, 0, 0, DateTimeKind.Utc), openFrom); // 00:00 on the 10th, Baku
+        Assert.Equal(until, openUntil);
+    }
+
+    [Fact]
+    public void A_time_in_the_stored_ones_minute_is_the_stored_one()
+    {
+        var stored = Local(Day, 9, 3).AddSeconds(27);
+        Assert.True(ManualTimeRules.SameMinute(Local(Day, 9, 3), stored));
+        Assert.True(ManualTimeRules.SameMinute(Local(Day, 9, 3).AddSeconds(59), stored));
+        Assert.False(ManualTimeRules.SameMinute(Local(Day, 9, 4), stored));
+        Assert.False(ManualTimeRules.SameMinute(Local(Day, 9, 2).AddSeconds(59), stored));
+        Assert.False(ManualTimeRules.SameMinute(Local(Day, 9, 3), null));
+        // The same moment in another zone's clothes.
+        Assert.True(ManualTimeRules.SameMinute(new DateTimeOffset(stored).ToOffset(TimeSpan.FromHours(4)).LocalDateTime, stored));
     }
 
     [Fact]

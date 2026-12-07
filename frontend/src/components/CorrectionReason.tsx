@@ -17,6 +17,12 @@ const PRESETS = [
   'Rəhbərin təsdiqi ilə',
 ]
 
+/**
+ * DAT-001: the longest one stretch of work — and one day's stretches together — the server lets anybody write by hand
+ * (ManualTimeRules.MaxSpanHours): the 24-hour duty and four hours of handover. Only for the words below; the server decides.
+ */
+export const MAX_SPAN_HOURS = 28
+
 /** What the refusals mean, for every screen that corrects attendance. */
 export const CORRECTION_ERROR: Record<string, string> = {
   ReasonRequired: 'Səbəbi yazın — ən azı 3 hərf.',
@@ -29,11 +35,27 @@ export const CORRECTION_ERROR: Record<string, string> = {
   AnotherBlockOpen: 'Bu gün işçinin başqa açıq girişi var — əvvəlcə o girişi bağlayın və ya silin, sonra bu çıxışı silin.',
   AlreadyReviewed: 'Bu sorğuya artıq qərar verilib.',
   // DAT-001: a day nobody could have worked — refused by the server, whatever the screen sends.
-  SpanTooLong: 'Bir qeyd 24 saatdan uzun ola bilməz — giriş və çıxışın tarixini yoxlayın.',
-  CheckInOutsideDay: 'Giriş vaxtı qeydin gününə aid deyil — giriş həmin gün olmalıdır (gecə növbəsində ən gec növbəti gün saat 12:00-dək).',
+  SpanTooLong: `Bir qeyd ${MAX_SPAN_HOURS} saatdan uzun ola bilməz — giriş və çıxışın tarixini yoxlayın.`,
+  CheckInOutsideDay:
+    'Giriş vaxtı qeydin gününə aid deyil. Giriş həmin gün olmalıdır: gecə növbəsində ən gec növbəti gün saat 12:00-dək, '
+    + 'çıxışı yazılan qeyddə ən tez əvvəlki gün saat 12:00-dan. Çıxışı yazılmayan (açıq) qeydin girişi qeydin günündən tez ola bilməz.',
   OverlapsAnotherRecord: 'Bu vaxt işçinin başqa qeydi ilə üst-üstə düşür — əvvəlcə o qeydi düzəldin.',
-  DayTooLong: 'Bu günün qeydləri birlikdə 24 saatdan çox olur — saatları yoxlayın.',
+  DayTooLong:
+    `Bu günün qeydləri və sahə ziyarətləri birlikdə ${MAX_SPAN_HOURS} saatdan çox olur — saatları yoxlayın. `
+    + 'Gecə növbəsi səhv tarixdə yazılıbsa, o qeydi silin və növbəni başladığı günə əlavə edin.',
   NoApprover: 'İkinci təsdiq üçün təsdiq hüququ olan başqa şəxs lazımdır — «Səlahiyyətlər»də birinə «Öz düzəlişini təsdiqləmək» verin.',
+}
+
+/**
+ * The same refusals on the screens that only DECIDE a request (a forgotten check-out, a self-correction): nothing there
+ * can be edited, so the words say what to do with the request — the request is what would make the impossible day.
+ */
+export const DECISION_ERROR: Record<string, string> = {
+  ...CORRECTION_ERROR,
+  SpanTooLong: `Tələb ${MAX_SPAN_HOURS} saatdan uzun qeyd yaradır — rədd edin və günü real vaxtla bağlayın.`,
+  CheckInOutsideDay: 'Tələbdəki giriş vaxtı qeydin gününə aid deyil — rədd edin və günü real vaxtla düzəldin.',
+  OverlapsAnotherRecord: 'Tələb işçinin başqa qeydi ilə üst-üstə düşən gün yaradır — rədd edin və ya əvvəlcə o qeydi düzəldin.',
+  DayTooLong: `Tələb bu günün qeydlərini birlikdə ${MAX_SPAN_HOURS} saatdan çox edir — rədd edin və günü real vaxtla bağlayın.`,
 }
 
 /** The words for a correction that was not made, naming who can make it when the server says (one's own day). */

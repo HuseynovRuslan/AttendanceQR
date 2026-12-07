@@ -34,10 +34,12 @@ namespace AttendanceQR.Application.Tests;
 /// <item>the admin's edit (PUT), the day written for somebody who never scanned (POST), the batch close at shift end,
 /// the employee's forgotten-check-out claim and its approval, a self-correction's approval (SelfCorrectionTests), and the
 /// field visit closed by hand, which closes the poster day with it;</item>
-/// <item>that the audit's shapes are refused: one stretch over 24 hours, a check-in moved onto another date, a stretch
-/// over another of the same person's, a day whose stretches add up to more than a day;</item>
-/// <item>that real days are not: a night across midnight, a night-arrival after midnight, a 24-hour duty, a long
-/// flexible session, a day already wrong in the database being put right;</item>
+/// <item>that the audit's shapes are refused: one stretch over 28 hours, a check-in moved onto another date, a stretch
+/// over another of the same person's, a day whose stretches add up to more than 28 hours, and an open stretch whose
+/// check-in is moved where the scan that closes it would pay days;</item>
+/// <item>that real days are not: a night across midnight, a night-arrival after midnight, a 24-hour duty with its
+/// handover, a long flexible session, a day already wrong in the database being put right, a forgotten open day whose
+/// check-in is fixed, an edit screen resending a time cut to the minute;</item>
 /// <item>that a refusal writes nothing — no time, no audit line — and that a correction's audit line keeps both times
 /// with their dates, how long, who, and why.</item>
 /// </list>
@@ -267,16 +269,23 @@ public class Dat001AdminEditUnboundedSpanReproTests
     }
 
     [Fact]
-    public async Task A_24_hour_duty_is_written_and_a_minute_more_is_not()
+    public async Task A_24_hour_duty_with_its_handover_is_written_and_past_the_limit_is_not()
     {
+        // The review's case: «Sutka» in at 07:45, relieved at 08:10 the next morning — 24 h 25 min, lawful. A 24-hour
+        // limit left the admin only one way to close it: falsifying the time.
         using var w = new World();
-        var duty = w.Record(w.WorkerId, D, Local(D, 8), null);
+        var duty = w.Record(w.WorkerId, D, Local(D, 7, 45), null);
 
-        Refused(await w.Desk().Update(duty.Id, new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 8, 1), Why)),
+        Refused(await w.Desk().Update(duty.Id, new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 11, 46), Why)),
             ManualTimeRules.SpanTooLong);
         Assert.IsType<OkObjectResult>(await w.Desk().Update(duty.Id,
-            new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 8), Why)));
-        Assert.Equal(Local(D.AddDays(1), 8), w.Row(duty.Id).CheckOutAtUtc);
+            new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 8, 10), Why)));
+        Assert.Equal(Local(D.AddDays(1), 8, 10), w.Row(duty.Id).CheckOutAtUtc);
+
+        // And once written it stays correctable: the check-in fixed by two minutes, both times resent as the screens do.
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(duty.Id,
+            new AdminAttendanceUpdateRequest(Local(D, 7, 43), Local(D.AddDays(1), 8, 10), Why)));
+        Assert.Equal(Local(D, 7, 43), w.Row(duty.Id).CheckInAtUtc);
     }
 
     [Fact]
@@ -335,20 +344,21 @@ public class Dat001AdminEditUnboundedSpanReproTests
     }
 
     [Fact]
-    public async Task Sessions_of_one_day_together_are_held_to_a_day()
+    public async Task Sessions_of_one_day_together_are_held_to_the_limit()
     {
-        // Each session lawful on its own, together more than a day: the audit's other shape.
+        // Each session lawful on its own, together more than any day can be: the audit's other shape.
         using var w = new World();
         w.Record(w.FlexWorkerId, D, Local(D, 0, 30), Local(D, 12, 30));
         var second = w.Record(w.FlexWorkerId, D, Local(D, 13), null);
 
-        Refused(await w.Desk().Update(second.Id, new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 2), Why)),
+        // Twelve and seventeen hours: 29.
+        Refused(await w.Desk().Update(second.Id, new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 6), Why)),
             ManualTimeRules.DayTooLong);
         Assert.Null(w.Row(second.Id).CheckOutAtUtc);
 
-        // Twelve and eleven hours: 23 in all, written.
+        // Twelve and fifteen hours: 27 in all, written.
         Assert.IsType<OkObjectResult>(await w.Desk().Update(second.Id,
-            new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 0), Why)));
+            new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 4), Why)));
     }
 
     [Fact]
@@ -361,6 +371,97 @@ public class Dat001AdminEditUnboundedSpanReproTests
         var real = w.Record(w.WorkerId, D, Local(D, 9, 5), null);
 
         Assert.IsType<OkObjectResult>(await w.Desk().Update(real.Id, new AdminAttendanceUpdateRequest(null, Local(D, 18), Why)));
+    }
+
+    // ─────────────────────────── an open stretch: the scan closes it, so it is judged when typed ───────────────────────────
+
+    [Fact]
+    public async Task An_open_nights_check_in_is_not_moved_where_the_morning_scan_would_pay_days()
+    {
+        // The security review's case. The night of D-1 is open since 20:05 and the night before it was worked,
+        // D-2 20:00 to D-1 08:00. Typed a day early, the check-in made the 08:05 scan on D close 36 hours on D-1, all of
+        // the night before paid twice: the scan's check-out judges no length, and the guard let an open stretch through.
+        using var w = new World();
+        var dayBefore = D.AddDays(-1);
+        w.Record(w.NightWorkerId, D.AddDays(-2), Local(D.AddDays(-2), 20), Local(dayBefore, 8));
+        var night = w.Record(w.NightWorkerId, dayBefore, Local(dayBefore, 20, 5), null);
+
+        Refused(await w.Desk().Update(night.Id, new AdminAttendanceUpdateRequest(Local(D.AddDays(-2), 20), null, Why)),
+            ManualTimeRules.CheckInOutsideDay);
+        // On its own date, but over the night before — the open stretch is judged from its check-in until now.
+        Refused(await w.Desk().Update(night.Id, new AdminAttendanceUpdateRequest(Local(dayBefore, 7), null, Why)),
+            ManualTimeRules.OverlapsAnotherRecord);
+        Assert.Equal(Local(dayBefore, 20, 5), w.Row(night.Id).CheckInAtUtc);
+        Assert.Empty(w.Audit());
+
+        // The real arrival, five minutes earlier: written, still open for the morning scan.
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(night.Id, new AdminAttendanceUpdateRequest(Local(dayBefore, 20), null, Why)));
+        Assert.Equal((Local(dayBefore, 20), (DateTime?)null), (w.Row(night.Id).CheckInAtUtc!.Value, w.Row(night.Id).CheckOutAtUtc));
+    }
+
+    [Fact]
+    public async Task An_open_day_created_by_hand_is_judged_until_now()
+    {
+        using var w = new World();
+        var dayBefore = D.AddDays(-1);
+        w.Record(w.NightWorkerId, D.AddDays(-2), Local(D.AddDays(-2), 20), Local(dayBefore, 8));
+
+        Refused(await w.Desk().Create(new AdminAttendanceCreateRequest(w.NightWorkerId, dayBefore, Local(D.AddDays(-2), 20), null, Why)),
+            ManualTimeRules.CheckInOutsideDay);
+        Refused(await w.Desk().Create(new AdminAttendanceCreateRequest(w.NightWorkerId, dayBefore, Local(dayBefore, 7), null, Why)),
+            ManualTimeRules.OverlapsAnotherRecord);
+        Assert.DoesNotContain(w.Db.AttendanceRecords.AsNoTracking().ToList(), r => r.AttendanceDate == dayBefore);
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Create(
+            new AdminAttendanceCreateRequest(w.NightWorkerId, dayBefore, Local(dayBefore, 20), null, Why)));
+    }
+
+    [Fact]
+    public async Task A_forgotten_open_day_can_still_have_its_check_in_fixed()
+    {
+        // Open since D-3 and never closed, while the person worked D-2 and D-1: «until now» lies over both, and did before
+        // the edit just as much — a check-in fixed by five minutes adds nothing, so it is not refused.
+        using var w = new World();
+        var forgotten = w.Record(w.WorkerId, D.AddDays(-3), Local(D.AddDays(-3), 9), null);
+        w.Record(w.WorkerId, D.AddDays(-2), Local(D.AddDays(-2), 9), Local(D.AddDays(-2), 18));
+        w.Record(w.WorkerId, D.AddDays(-1), Local(D.AddDays(-1), 9), Local(D.AddDays(-1), 18));
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(forgotten.Id,
+            new AdminAttendanceUpdateRequest(Local(D.AddDays(-3), 8, 55), null, Why)));
+        // And closed with its real end, judged like any close.
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(forgotten.Id,
+            new AdminAttendanceUpdateRequest(null, Local(D.AddDays(-3), 18), Why)));
+        Assert.Equal(Local(D.AddDays(-3), 18), w.Row(forgotten.Id).CheckOutAtUtc);
+    }
+
+    // ─────────────────────────── what the edit screens send ───────────────────────────
+
+    [Fact]
+    public async Task A_check_in_resent_cut_to_the_minute_is_not_a_move()
+    {
+        // The review's case: the screens resend both times cut to the minute. A session voided and closed at the new
+        // arrival, 09:03:27, then restored, touches the next one; editing the next one's check-out sent its check-in as
+        // 09:03:00 — a 27-second «overlap», refused. The stored time is kept, seconds and all.
+        using var w = new World();
+        var arrival = Local(D, 9, 3).AddSeconds(27);
+        w.Record(w.FlexWorkerId, D, Local(D, 7), arrival);
+        var next = w.Record(w.FlexWorkerId, D, arrival, null);
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(next.Id, new AdminAttendanceUpdateRequest(Local(D, 9, 3), Local(D, 17), Why)));
+        Assert.Equal((arrival, Local(D, 17)), (w.Row(next.Id).CheckInAtUtc!.Value, w.Row(next.Id).CheckOutAtUtc!.Value));
+    }
+
+    [Fact]
+    public async Task A_stored_check_in_off_its_day_resent_by_the_screen_is_not_judged_again()
+    {
+        // A row from before the rule, filed under D with a check-in on D-2, its check-out corrected from the profile —
+        // which resends the check-in, cut to the minute. Not a move: the check-out alone is judged.
+        using var w = new World();
+        var offDay = w.Record(w.WorkerId, D, Local(D.AddDays(-2), 9).AddSeconds(41), null);
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(offDay.Id,
+            new AdminAttendanceUpdateRequest(Local(D.AddDays(-2), 9), Local(D.AddDays(-2), 18), Why)));
+        Assert.Equal(Local(D.AddDays(-2), 18), w.Row(offDay.Id).CheckOutAtUtc);
     }
 
     // ─────────────────────────── a wrong day can always be put right ───────────────────────────
@@ -390,6 +491,24 @@ public class Dat001AdminEditUnboundedSpanReproTests
             new AdminAttendanceUpdateRequest(Local(D.AddDays(-3), 9), Local(D.AddDays(-3), 18), Why)));
         var stored = w.Row(offDay.Id);
         Assert.Equal((Local(D.AddDays(-3), 9), Local(D.AddDays(-3), 18)), (stored.CheckInAtUtc!.Value, stored.CheckOutAtUtc!.Value));
+    }
+
+    [Fact]
+    public async Task A_visit_impossible_already_does_not_block_correcting_the_days_attendance()
+    {
+        // The review's case: a visit closed at «now» three days after it began (before force-checkout refused that)
+        // cannot be corrected from these screens. Counted into the day, it refused putting the poster arrival right.
+        using var w = new World();
+        var poster = w.Record(w.WorkerId, D, Local(D, 9, 15), Local(D, 18));
+        w.Db.FieldVisits.Add(new FieldVisit
+        {
+            TenantId = TenantId, EmployeeId = w.WorkerId, VisitDate = D, Status = FieldVisitStatus.Completed,
+            CheckInAtUtc = Local(D, 10), CheckOutAtUtc = Local(D.AddDays(3), 10), TargetLabel = "Şəhər parkı",
+        });
+        w.Db.SaveChanges();
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Update(poster.Id, new AdminAttendanceUpdateRequest(Local(D, 8, 45), null, Why)));
+        Assert.Equal(Local(D, 8, 45), w.Row(poster.Id).CheckInAtUtc);
     }
 
     [Fact]
@@ -474,8 +593,8 @@ public class Dat001AdminEditUnboundedSpanReproTests
         using var w = new World();
         // An ordinary forgotten check-out: closed at the branch's 18:00.
         var forgotten = w.Record(w.WorkerId, D, Local(D, 9), null);
-        // A morning scan by the 20:00–08:00 night worker: its «shift end» is the next morning, 25 hours on.
-        var stray = w.Record(w.NightWorkerId, D, Local(D, 7), null);
+        // A stray scan after midnight by the 20:00–08:00 night worker: its «shift end» is the next morning, 31 hours on.
+        var stray = w.Record(w.NightWorkerId, D, Local(D, 1), null);
         // Filed under last night and begun an hour ago: its end has not come, so it is not a forgotten check-out.
         var todayLocal = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Baku));
         var running = w.Record(w.WorkerId, todayLocal.AddDays(-1), DateTime.UtcNow.AddHours(-1), null);
@@ -498,7 +617,7 @@ public class Dat001AdminEditUnboundedSpanReproTests
     public async Task A_batch_of_only_impossible_days_closes_nothing_and_says_why()
     {
         using var w = new World();
-        var stray = w.Record(w.NightWorkerId, D, Local(D, 7), null);
+        var stray = w.Record(w.NightWorkerId, D, Local(D, 1), null);
 
         var ok = Assert.IsType<OkObjectResult>(await w.Desk().CloseOpenDays(new CloseOpenDaysRequest([stray.Id], Why))).Value!;
 
@@ -577,17 +696,22 @@ public class Dat001AdminEditUnboundedSpanReproTests
         using var w = new World();
         var visit = w.Visit(w.WorkerId, D, Local(D, 10));
 
-        Refused(await w.FieldDesk().ForceCheckOut(visit.Id), ManualTimeRules.SpanTooLong);
+        // Without a reason, nothing — like every correction (the owner's rule of 2026-10-15).
+        Refused(await w.FieldDesk().ForceCheckOut(visit.Id), "ReasonRequired");
+        Refused(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 16), "  ")), "ReasonRequired");
+        // «Now», ten days on.
+        Refused(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(null, Why)), ManualTimeRules.SpanTooLong);
 
         var stored = w.Db.FieldVisits.AsNoTracking().Single(v => v.Id == visit.Id);
         Assert.Equal((FieldVisitStatus.CheckedIn, (DateTime?)null), (stored.Status, stored.CheckOutAtUtc));
         Assert.Empty(w.Audit());
 
-        // With the real time: closed, and said in the audit.
-        Assert.IsType<OkObjectResult>(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 16))));
+        // With the real time: closed, and said in the audit — who, which visit, the day, both times, how long and why.
+        Assert.IsType<OkObjectResult>(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 16), "İşçi 16:00-da getdiyini dedi")));
         var line = Assert.Single(w.Audit()).Reason!;
-        Assert.Contains($"Field visit force-closed by {w.AdminId}, visit {visit.Id}: {Date(D)}", line);
+        Assert.Contains($"By {w.AdminId}: field visit {visit.Id} force-closed, {Date(D)}", line);
         Assert.Contains($"→ {Stamp(Local(D, 10))}–{Stamp(Local(D, 16))} UTC (6:00 saat)", line);
+        Assert.EndsWith("Səbəb: İşçi 16:00-da getdiyini dedi", line);
     }
 
     [Fact]
@@ -597,17 +721,17 @@ public class Dat001AdminEditUnboundedSpanReproTests
         var poster = w.Record(w.WorkerId, D, Local(D, 9), null);
         var visit = w.Visit(w.WorkerId, D, Local(D, 10));
 
-        var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 17)))).Value!;
+        var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk().ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 17), Why))).Value!;
 
         Assert.True(Prop<bool>(ok, "closedAttendanceDay"));
         Assert.Equal(Local(D, 17), w.Row(poster.Id).CheckOutAtUtc);
         Assert.Contains(w.Audit(), a => a.Reason!.Contains(
-            $"Closed by field visit {visit.Id} (by {w.AdminId}), record {poster.Id}: {Date(D)}, "
-            + $"{Stamp(Local(D, 9))}–— UTC → {Stamp(Local(D, 9))}–{Stamp(Local(D, 17))} UTC (8:00 saat)"));
+            $"By {w.AdminId}: record {poster.Id}: closed by field visit {visit.Id}, {Date(D)}, "
+            + $"{Stamp(Local(D, 9))}–— UTC → {Stamp(Local(D, 9))}–{Stamp(Local(D, 17))} UTC (8:00 saat). Səbəb: {Why}"));
     }
 
     [Fact]
-    public async Task A_visit_closed_by_hand_never_closes_the_poster_day_into_more_than_a_day()
+    public async Task A_visit_closed_by_hand_never_closes_the_poster_day_past_the_limit()
     {
         using var w = new World();
         // A poster day whose check-in is the evening before (a row from before the rule); the visit the next morning.
@@ -615,12 +739,49 @@ public class Dat001AdminEditUnboundedSpanReproTests
         var visit = w.Visit(w.WorkerId, D, Local(D, 10));
 
         var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk()
-            .ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D.AddDays(1), 5)))).Value!;
+            .ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D.AddDays(1), 5), Why))).Value!;
 
         // The visit itself (19 hours) is closed; the poster day would have been 33 hours, and is left for a person.
         Assert.False(Prop<bool>(ok, "closedAttendanceDay"));
         Assert.Null(w.Row(poster.Id).CheckOutAtUtc);
         Assert.Equal(FieldVisitStatus.Completed, w.Db.FieldVisits.AsNoTracking().Single(v => v.Id == visit.Id).Status);
+    }
+
+    [Fact]
+    public async Task A_visit_closed_by_hand_never_closes_the_poster_day_over_the_next_days_stretch()
+    {
+        // The security review's case: the visit's end typed a day late, «D+1 08:59». The poster day would be 23:59 —
+        // within the limit — but 59 minutes over the next morning's own stretch, paid twice. The admin edit refuses that
+        // close; the force-checkout used to write it.
+        using var w = new World();
+        var poster = w.Record(w.WorkerId, D, Local(D, 9), null);
+        w.Record(w.WorkerId, D.AddDays(1), Local(D.AddDays(1), 8), Local(D.AddDays(1), 17));
+        var visit = w.Visit(w.WorkerId, D, Local(D, 10));
+
+        var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk()
+            .ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D.AddDays(1), 8, 59), Why))).Value!;
+
+        Assert.False(Prop<bool>(ok, "closedAttendanceDay"));
+        Assert.Null(w.Row(poster.Id).CheckOutAtUtc);
+        // Only the visit's own line: the poster day was not touched.
+        Assert.Single(w.Audit());
+    }
+
+    [Fact]
+    public async Task An_admin_closing_their_own_visit_does_not_close_their_own_day()
+    {
+        // The owner's rule of 2026-10-15: nobody corrects the day they are paid for — the attendance screens send one's
+        // own day through the self-correction path, and a field visit is not a way around it.
+        using var w = new World();
+        var poster = w.Record(w.AdminId, D, Local(D, 9), null);
+        var visit = w.Visit(w.AdminId, D, Local(D, 10));
+
+        var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk()
+            .ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 17), Why))).Value!;
+
+        Assert.False(Prop<bool>(ok, "closedAttendanceDay"));
+        Assert.Null(w.Row(poster.Id).CheckOutAtUtc);
+        Assert.DoesNotContain(w.Audit(), a => a.Reason!.Contains($"record {poster.Id}"));
     }
 
     // ─────────────────────────── stubs ───────────────────────────

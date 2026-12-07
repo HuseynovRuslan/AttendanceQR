@@ -22,6 +22,7 @@ import {
   type ChecklistItem,
 } from '../../api/fieldVisits'
 import { getPosition, isJunkTargetLabel } from '../../lib/geo'
+import { CORRECTION_ERROR, MAX_SPAN_HOURS, useCorrectionReason } from '../../components/CorrectionReason'
 import { fmtTime } from '../../lib/format'
 import { matchesSearch } from '../../lib/searchFold'
 
@@ -296,6 +297,8 @@ export function FieldVisitsAdminPage() {
   // «field_visits.manage». Throwing a visit away is the Company administrator's in Enforced, as its endpoint.
   const mayManage = useHolds('field_visits.manage', true)
   const discardRole = useScopedRole('field_visits.discard')
+  // Closing a visit by hand writes a time onto the worker's paid day: it says why, like every correction.
+  const { ask: askReason, dialog: reasonDialog } = useCorrectionReason()
   const enforced = useAccess().access?.mode === 'Enforced'
   const mayDiscard = discardRole === 'Admin' || (!enforced && discardRole !== null)
   // ?v=<visitId> — arrived here from a row on the dashboard's live feed, which knows the visit but
@@ -557,13 +560,22 @@ export function FieldVisitsAdminPage() {
       atUtc = new Date(Date.UTC(+yyyy, +mm - 1, +dd, +hh - 4, +mi)).toISOString()
     }
 
-    const { status, data } = await forceCheckOutFieldVisit(v.id, atUtc)
+    const why = await askReason({
+      title: 'Ziyarəti bağla',
+      detail: `«${v.employeeName}» — ${atUtc ? 'yazdığınız vaxtla' : 'İNDİKİ vaxtla'}. Həmin gün açıq qalan girişi varsa, mümkün olduqda o da bu vaxtla bağlanır.`,
+      confirmLabel: 'Bağla',
+      presets: ['Çıxış vurmağı unudub', 'İşçi getdiyi vaxtı bildirdi', 'Telefon və ya internet problemi — çıxış edə bilmədi'],
+    })
+    if (why === null) return
+
+    const { status, data } = await forceCheckOutFieldVisit(v.id, atUtc, why)
     if (status === 200) { setDetail(null); await load(); return }
     const code = (data as { error?: string } | null)?.error
     setError(code === 'BeforeCheckIn' ? 'Yazdığınız vaxt girişdən əvvəldir'
       : code === 'InFuture' ? 'Yazdığınız vaxt gələcəkdədir'
-      // DAT-001: no visit is longer than a day — «now» on an old visit is refused, the real time must be typed.
-      : code === 'SpanTooLong' ? 'Ziyarət 24 saatdan uzun ola bilməz — işçinin getdiyi real vaxtı yazın'
+      // DAT-001: no visit is longer than a stretch can be — «now» on an old visit is refused, the real time must be typed.
+      : code === 'SpanTooLong' ? `Ziyarət ${MAX_SPAN_HOURS} saatdan uzun ola bilməz — işçinin getdiyi real vaxtı yazın`
+      : code === 'ReasonRequired' ? CORRECTION_ERROR.ReasonRequired
       : 'Bağlanmadı')
   }
 
@@ -622,6 +634,7 @@ export function FieldVisitsAdminPage() {
 
   return (
     <div>
+      {reasonDialog}
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0 }}>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
-import { AWAITING_APPROVAL, CORRECTION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
+import { AWAITING_APPROVAL, CORRECTION_ERROR, MAX_SPAN_HOURS, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { adminUpdateRecord, closeOpenDays, getOpenRecords, type OpenRecord } from '../../api/attendance'
 import { IconCheck, IconClock, IconX } from '../../components/icons'
 import { fmtDate, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
@@ -105,10 +105,10 @@ export function OpenRecordsPage() {
       [
         `${data.closed} gün bağlandı`,
         data.awaiting ? `${data.awaiting} gün (öz gününüz) təsdiqə göndərildi` : null,
-        data.skipped > 0 ? `${data.skipped} gün toxunulmadı (bugünkü və ya səlahiyyətdən kənar)` : null,
+        data.skipped > 0 ? `${data.skipped} gün toxunulmadı (bugünkü, hələ bitməyən növbə və ya səlahiyyətdən kənar)` : null,
         data.flexible ? `${data.flexible} sərbəst qrafikli sessiya toxunulmadı — çıxış saatını sətirdə əl ilə yazın` : null,
-        // DAT-001: the shift's end would have written an impossible day (over 24 hours, or over another stretch).
-        data.implausible ? `${data.implausible} gün toxunulmadı — növbənin sonu ilə bağlamaq 24 saatdan uzun və ya başqa qeydlə üst-üstə düşən gün yaradardı; real çıxış saatını sətirdə yazın` : null,
+        // DAT-001: the shift's end would have written an impossible day (over MAX_SPAN_HOURS, or over another stretch).
+        data.implausible ? `${data.implausible} gün toxunulmadı — növbənin sonu ilə bağlamaq ${MAX_SPAN_HOURS} saatdan uzun və ya başqa qeydlə üst-üstə düşən gün yaradardı; real çıxış saatını sətirdə yazın` : null,
       ].filter(Boolean).join(' · '),
     )
     setPicked(new Set())

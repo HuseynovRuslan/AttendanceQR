@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { correctionError } from '../../components/CorrectionReason'
+import { CORRECTION_ERROR, DECISION_ERROR, MAX_SPAN_HOURS, correctionError } from '../../components/CorrectionReason'
 import { SelfCorrectionsPage } from './SelfCorrectionsPage'
 
 /**
@@ -79,5 +79,25 @@ describe('a refused correction of one’s own day says who can make it', () => {
   it('falls back to the plain refusal and to the screen’s own words', () => {
     expect(correctionError({ error: 'OwnAttendance' }, 'x')).toContain('Öz davamiyyətinizə düzəliş edə bilməzsiniz')
     expect(correctionError({ error: 'Something' }, 'Alınmadı')).toBe('Alınmadı')
+  })
+})
+
+describe('DAT-001: an impossible day is named, and on a decision screen the way out is the request', () => {
+  const codes = ['SpanTooLong', 'CheckInOutsideDay', 'OverlapsAnotherRecord', 'DayTooLong']
+
+  it('has words for every refusal on both kinds of screen, with the server’s limit', () => {
+    for (const code of codes) {
+      expect(CORRECTION_ERROR[code]).toBeTruthy()
+      expect(DECISION_ERROR[code]).toBeTruthy()
+    }
+    expect(MAX_SPAN_HOURS).toBe(28) // ManualTimeRules.MaxSpanHours
+    expect(correctionError({ error: 'SpanTooLong' }, 'x')).toContain('28 saatdan uzun')
+    expect(correctionError({ error: 'DayTooLong' }, 'x')).toContain('sahə ziyarətləri')
+  })
+
+  it('tells the decider to reject the request, not to edit times there is no box for', () => {
+    for (const code of codes) expect(correctionError({ error: code }, 'x', DECISION_ERROR)).toMatch(/rədd edin/)
+    // Everything else reads as on the edit screens.
+    expect(correctionError({ error: 'RecordChanged' }, 'x', DECISION_ERROR)).toBe(CORRECTION_ERROR.RecordChanged)
   })
 })

@@ -63,7 +63,9 @@ public record WorkPhotoRequest(string PhotoBase64);
 /// <param name="AtUtc">When they actually left, when the admin knows it. Null → now, which is the
 /// old unconditional behaviour and is only right for a visit being closed the same day: a visit left
 /// open on the 1st and closed on the 4th would otherwise record three days of work.</param>
-public record ForceCheckOutRequest(DateTime? AtUtc = null);
+/// <param name="Reason">Why — required, like every correction's (the owner's rule of 2026-10-15): it goes into the
+/// audit lines of the visit and of the poster day the close also closes.</param>
+public record ForceCheckOutRequest(DateTime? AtUtc = null, string? Reason = null);
 
 /// <summary>Discarding a completed visit that records no work.</summary>
 /// <param name="Reason">Free text for the audit line — «kabus», «səhv basılıb», whatever the admin

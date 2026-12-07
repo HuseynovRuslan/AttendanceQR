@@ -152,10 +152,10 @@ public class ManualTimePgTests
         await using (var db = rig.Db())
             Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).Update(office,
                 new AdminAttendanceUpdateRequest(null, Local(D, 20), Why))));
-        // The evening to 03:00: with the field morning, 25 hours of one day.
+        // The evening to 07:00: with the office and the field morning, 29 hours of one day.
         await using (var db = rig.Db())
             Assert.Equal(ManualTimeRules.DayTooLong, Error(await rig.Desk(db).Update(evening,
-                new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 3), Why))));
+                new AdminAttendanceUpdateRequest(null, Local(D.AddDays(1), 7), Why))));
 
         Assert.Equal((Local(D, 9), Local(D, 18)), await rig.TimesAsync(office));
         Assert.Equal((Local(D, 19), (DateTime?)null), await rig.TimesAsync(evening));
@@ -198,6 +198,31 @@ public class ManualTimePgTests
             var created = await db.AttendanceRecords.AsNoTracking().SingleAsync(r => r.AttendanceDate == dayBefore);
             Assert.Equal((Local(dayBefore, 20), Local(D, 8)), (created.CheckInAtUtc!.Value, created.CheckOutAtUtc!.Value));
         }
+    }
+
+    [PgFact]
+    public async Task An_open_stretch_is_judged_up_to_now_on_postgres()
+    {
+        // The security review's case over the real database: a night still open, its check-in moved over the night
+        // before. Nobody types its end — the morning scan closes it at any length — so it is judged when it is typed.
+        await using var rig = await Rig.CreateAsync();
+        var dayBefore = D.AddDays(-1);
+        await rig.RecordAsync(D.AddDays(-2), Local(D.AddDays(-2), 20), Local(dayBefore, 8));
+        var night = await rig.RecordAsync(dayBefore, Local(dayBefore, 20, 5), null);
+
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.CheckInOutsideDay, Error(await rig.Desk(db).Update(night,
+                new AdminAttendanceUpdateRequest(Local(D.AddDays(-2), 20), null, Why))));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).Update(night,
+                new AdminAttendanceUpdateRequest(Local(dayBefore, 7), null, Why))));
+        Assert.Equal((Local(dayBefore, 20, 5), (DateTime?)null), await rig.TimesAsync(night));
+        Assert.Empty(await rig.AuditAsync());
+
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db).Update(night,
+                new AdminAttendanceUpdateRequest(Local(dayBefore, 20), null, Why)));
+        Assert.Equal((Local(dayBefore, 20), (DateTime?)null), await rig.TimesAsync(night));
     }
 
     private sealed class NoSummary : IDailySummaryService
