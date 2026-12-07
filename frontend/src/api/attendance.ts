@@ -1,4 +1,5 @@
 import { apiRequest } from './client'
+import { rememberCompanyFeatures } from '../lib/companyFeatures'
 import { type AttendanceReport } from './admin'
 
 /** POST /api/attendance/reason — attach a late-arrival ("late") or early-departure ("early") reason to
@@ -175,6 +176,8 @@ export interface MyProfile {
   shiftEnd?: string | null
   /** «Elastik qrafik»: no hours (shiftStart/shiftEnd are null) — come and go any time, several sessions a day. */
   isFlexible?: boolean
+  /** The company's opt-in features that are switched on (see lib/companyFeatures). Absent = none known. */
+  features?: string[]
 }
 
 /** Records the employee's acceptance of the data-processing notice. Idempotent — the first
@@ -191,7 +194,13 @@ export function getMyProfile(
    *  not in the JWT. Omitted everywhere else. See RequestOptions.token. */
   token?: string,
 ) {
-  return apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : {})
+  const request = apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : {})
+  // The active session's answer is what the app shows from; a saved profile's (token given) is somebody else's.
+  if (!token)
+    void request.then((r) => {
+      if (r.status === 200 && r.data && Array.isArray(r.data.features)) rememberCompanyFeatures(r.data.features)
+    }).catch(() => {})
+  return request
 }
 
 // --- profile picture (PROFİL ŞƏKLİ) -------------------------------------------------------------

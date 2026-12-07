@@ -1421,6 +1421,8 @@ export interface SuperTenantDetail {
   monthlyPriceOverride: number | null
   trialEndsAtUtc: string | null
   disabledFeatures: string[]
+  /** The opt-in features (backend TenantFeatures.OptIn) with this company's state — the «Funksiyalar» card. */
+  optInFeatures?: { key: string; label: string; description: string; enabled: boolean }[]
   admins: { id: string; name: string; phone: string | null }[]
   recentActions: { actorName: string; action: string; details: string | null; createdAtUtc: string }[]
   selfCorrections: { last90Days: number; latest: SuperSelfCorrection[] }
@@ -1428,6 +1430,14 @@ export interface SuperTenantDetail {
 
 export function getSuperTenantDetail(id: string, signal?: AbortSignal) {
   return apiRequest<SuperTenantDetail | { error: string }>(`/api/super/tenants/${id}`, { signal })
+}
+
+/** PUT /api/super/tenants/{id}/features/{key} — switch ONE opt-in feature on or off for a company. Idempotent;
+ *  audited in the console and in the company's own log. Never part of the plan call, which replaces everything. */
+export function setSuperTenantFeature(id: string, key: string, enabled: boolean) {
+  return apiRequest<
+    { id: string; key: string; enabled: boolean; enabledFeatures: string[]; changed: boolean } | { error: string }
+  >(`/api/super/tenants/${id}/features/${encodeURIComponent(key)}`, { method: 'PUT', body: { enabled } })
 }
 
 /** GET /api/super/industries — the «Fəaliyyət sahəsi» catalogue. */

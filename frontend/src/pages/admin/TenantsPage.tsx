@@ -25,6 +25,7 @@ const AUDIT_LABELS: Record<string, string> = {
   TenantDisabled: 'Şirkət passiv edildi',
   TenantBrandingChanged: 'Brendinq dəyişdi',
   TenantPlanChanged: 'Plan dəyişdi',
+  TenantFeatureChanged: 'Funksiya dəyişdi',
   TenantProfileChanged: 'Profil dəyişdi',
   TenantInviteSent: 'Giriş dəvəti göndərildi',
   TenantInviteIssued: 'Giriş dəvəti hazırlandı',
