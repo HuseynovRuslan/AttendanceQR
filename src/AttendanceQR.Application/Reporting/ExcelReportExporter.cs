@@ -38,6 +38,18 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         };
 
     /// <summary>
+    /// Hourly leave («saatlıq icazə»): columns of their own after the rest, and only when the period has some. A
+    /// company without the module — or a month without a single approved hour — keeps the exact layout its accountant
+    /// copies from. «İşlənmiş saat» stays presence only; the leave sits beside it, never inside it, and
+    /// «Ödənişə hesablanan saat» is worked hours plus the paid leave that was not spent at work, so an hour is never
+    /// counted twice.
+    /// </summary>
+    private static readonly string[] HourlyLeaveHeaders =
+        {
+            "Saatlıq icazə (saat)", "Ödənişli icazə (saat)", "Ödənişsiz icazə (saat)", "Ödənişə hesablanan saat"
+        };
+
+    /// <summary>
     /// The site-by-site line the summary sheet is made of. Same shape as the detail sheet's columns,
     /// minus the two early-hours diagnostics — a summary that repeats every column of the table under
     /// it is not a summary, and nobody decides anything from "tez gəlmə" totalled across a park.
@@ -86,6 +98,8 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         BuildRangeSummary(workbook, report);
 
         var ws = workbook.Worksheets.Add("Davamiyyət");
+        var hourly = report.Rows.Any(x => x.HourlyLeaveHours > 0);
+        var lastCol = Headers.Length + (hourly ? HourlyLeaveHeaders.Length : 0);
 
         // Title block.
         var title = ws.Range(1, 1, 1, Headers.Length).Merge();
@@ -98,10 +112,11 @@ public sealed class ExcelReportExporter : IExcelReportExporter
 
         // Header row.
         const int headerRow = 5;
-        for (var c = 0; c < Headers.Length; c++)
+        var heads = hourly ? Headers.Concat(HourlyLeaveHeaders).ToArray() : Headers;
+        for (var c = 0; c < heads.Length; c++)
         {
             var cell = ws.Cell(headerRow, c + 1);
-            cell.Value = Headers[c];
+            cell.Value = heads[c];
             cell.Style.Font.Bold = true;
             cell.Style.Fill.BackgroundColor = XLColor.LightGray;
             cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
@@ -129,7 +144,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Cell(r, 13).Value = row.PermissionDays;
             ws.Cell(r, 14).Value = row.EarlyLeaveHours;
             ws.Cell(r, 15).Value = row.EarlyArriveHours;
-            for (var c = 1; c <= Headers.Length; c++)
+            if (hourly)
+            {
+                ws.Cell(r, 16).Value = row.HourlyLeaveHours;
+                ws.Cell(r, 17).Value = row.PaidLeaveHours;
+                ws.Cell(r, 18).Value = row.UnpaidLeaveHours;
+                ws.Cell(r, 19).Value = row.PayableHours;
+            }
+            for (var c = 1; c <= lastCol; c++)
                 ws.Cell(r, c).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
             r++;
         }
@@ -148,7 +170,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         ws.Cell(r, 13).Value = report.Totals.PermissionDays;
         ws.Cell(r, 14).Value = report.Totals.EarlyLeaveHours;
         ws.Cell(r, 15).Value = report.Totals.EarlyArriveHours;
-        var totalRange = ws.Range(r, 1, r, Headers.Length);
+        if (hourly)
+        {
+            ws.Cell(r, 16).Value = report.Totals.HourlyLeaveHours;
+            ws.Cell(r, 17).Value = report.Totals.PaidLeaveHours;
+            ws.Cell(r, 18).Value = report.Totals.UnpaidLeaveHours;
+            ws.Cell(r, 19).Value = report.Totals.PayableHours;
+        }
+        var totalRange = ws.Range(r, 1, r, lastCol);
         totalRange.Style.Font.Bold = true;
         totalRange.Style.Fill.BackgroundColor = XLColor.LightYellow;
         totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
@@ -368,16 +397,47 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             }
         }
 
+        // Hourly leave, after everything else and only when the period has some (see HourlyLeaveHeaders). The unpaid
+        // hours are already inside «Çıxılan» — the note under the table says so, or the accountant deducts them twice.
+        var hourly = report.Rows.Any(x => x.HourlyLeaveHours > 0);
+        var hourlyCol = PayrollHeaders.Length + 1 + (report.Rows.Any(x => x.SelfCorrectedDays > 0) ? 1 : 0);
+        if (hourly)
+        {
+            string[] heads = ["Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *"];
+            for (var i = 0; i < heads.Length; i++)
+            {
+                var head = ws.Cell(headerRow, hourlyCol + i);
+                head.Value = heads[i];
+                head.Style.Font.Bold = true;
+                head.Style.Fill.BackgroundColor = XLColor.LightGray;
+                head.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            }
+            var line = headerRow + 1;
+            foreach (var row in report.Rows)
+            {
+                ws.Cell(line, hourlyCol).Value = row.HourlyLeaveHours;
+                ws.Cell(line, hourlyCol + 1).Value = row.UnpaidLeaveHours;
+                ws.Cell(line, hourlyCol).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                ws.Cell(line, hourlyCol + 1).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                line++;
+            }
+            ws.Cell(r, hourlyCol).Value = Math.Round(report.Rows.Sum(x => x.HourlyLeaveHours), 2);
+            ws.Cell(r, hourlyCol + 1).Value = Math.Round(report.Rows.Sum(x => x.UnpaidLeaveHours), 2);
+        }
+
         ws.Cell(r, 1).Value = "CƏMİ";
         ws.Cell(r, 3).Value = report.TotalMonthlySalary;
         ws.Cell(r, 15).Value = report.TotalDeduction;
         ws.Cell(r, 16).Value = report.TotalPayable;
         foreach (var col in new[] { 3, 15, 16 })
             ws.Cell(r, col).Style.NumberFormat.Format = Money;
-        var totalRange = ws.Range(r, 1, r, PayrollHeaders.Length);
+        var totalRange = ws.Range(r, 1, r, hourly ? hourlyCol + 1 : PayrollHeaders.Length);
         totalRange.Style.Font.Bold = true;
         totalRange.Style.Fill.BackgroundColor = XLColor.LightYellow;
         totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        if (hourly)
+            ws.Cell(r + 2, 1).Value =
+                "* Ödənişsiz saatlıq icazə «Çıxılan» məbləğinə artıq daxildir — hər gün öz növbəsinin uzunluğuna nisbətdə.";
 
         ws.Columns().AdjustToContents();
 

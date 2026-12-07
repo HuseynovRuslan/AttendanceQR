@@ -1445,7 +1445,10 @@ public sealed class ReportQueryService : IReportQueryService
             SickDays: grouped.Sum(r => r.SickDays),
             UnpaidDays: grouped.Sum(r => r.UnpaidDays),
             RestDays: grouped.Sum(r => r.RestDays),
-            OffDayLeaveDays: grouped.Sum(r => r.OffDayLeaveDays));
+            OffDayLeaveDays: grouped.Sum(r => r.OffDayLeaveDays),
+            HourlyLeaveHours: Math.Round(grouped.Sum(r => r.HourlyLeaveHours), 2),
+            PaidLeaveHours: Math.Round(grouped.Sum(r => r.PaidLeaveHours), 2),
+            UnpaidLeaveHours: Math.Round(grouped.Sum(r => r.UnpaidLeaveHours), 2));
 
         return (ReportAccess.Allowed, new AttendanceReport(from, to, label, grouped, totals));
     }
@@ -1482,7 +1485,8 @@ public sealed class ReportQueryService : IReportQueryService
                 // the type here left every screen downstream unable to tell a granted rest day from
                 // the weekend, and the admin who granted it could not find it again on the card. The
                 // type is the only thing that separates them; it has to travel.
-                LeaveTypeFor(r.Date)))
+                LeaveTypeFor(r.Date),
+                HourlyLeaveMinutes: r.LeaveMinutes))
             .ToList();
         return (ReportAccess.Allowed, days);
     }

@@ -535,6 +535,10 @@ export function EmployeeProfilePage() {
                 <Stat label="Ödənişsiz" value={summary.unpaidDays ?? 0} metric="unpaid" open={openMetric} onOpen={setOpenMetric} />
               )}
               <Stat label="İcazə" value={summary.permissionDays} metric="permission" open={openMetric} onOpen={setOpenMetric} />
+              {/* Hourly leave, in hours, beside «Saat» — never inside it. Hidden at zero, like Ezamiyyət. */}
+              {(summary.hourlyLeaveHours ?? 0) > 0 && (
+                <Stat label="Saatlıq icazə" value={(summary.hourlyLeaveHours ?? 0).toFixed(1)} metric="hourlyLeave" open={openMetric} onOpen={setOpenMetric} />
+              )}
               {/* Apart from leave: on Ezamiyyət the person WAS working, away from a poster.
                   Folded into the leave figure, a driver on a month-long route read as a month
                   of annual holiday on their own card. Hidden at zero — most people never have one. */}
@@ -862,7 +866,7 @@ const METRIC_LABEL: Record<string, string> = {
   workDays: 'İş günləri', hours: 'İş saatları', late: 'Gecikmələr',
   absent: 'Qayıb günləri', incomplete: 'Natamam günlər',
   leave: 'Məzuniyyət', sick: 'Xəstəlik', unpaid: 'Ödənişsiz məzuniyyət',
-  permission: 'İcazə', trip: 'Ezamiyyət',
+  permission: 'İcazə', trip: 'Ezamiyyət', hourlyLeave: 'Saatlıq icazə',
 }
 
 /**
@@ -893,6 +897,7 @@ function daysForMetric(days: EmployeeDay[], metric: string): EmployeeDay[] {
     // by `ofType`. Its type now travels on the row, which is the only thing separating it from an
     // ordinary Sunday.
     case 'rest': return days.filter((d) => d.status === 'DayOff' && d.leaveType === 'Rest')
+    case 'hourlyLeave': return days.filter((d) => (d.hourlyLeaveMinutes ?? 0) > 0)
     default: return []
   }
 }
@@ -903,6 +908,8 @@ function dayDetail(d: EmployeeDay, metric: string): string {
   if (metric === 'absent') return 'Giriş yoxdur'
   if (metric === 'incomplete') return `Giriş ${ci} · çıxış yoxdur`
   if (metric === 'hours') return `${ci}–${co} · ${(d.workedMinutes / 60).toFixed(1)} saat`
+  if (metric === 'hourlyLeave')
+    return `${ci}–${co} · işlənib ${(d.workedMinutes / 60).toFixed(1)} saat · icazə ${((d.hourlyLeaveMinutes ?? 0) / 60).toFixed(1)} saat`
   if (['leave', 'sick', 'unpaid', 'permission', 'trip', 'rest'].includes(metric))
     return leaveVisual(d.leaveType)?.label ?? (d.status === 'Permission' ? 'İcazə' : 'Məzuniyyət')
   return `${ci}–${co}`

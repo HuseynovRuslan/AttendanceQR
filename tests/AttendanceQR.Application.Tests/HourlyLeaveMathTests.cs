@@ -285,6 +285,45 @@ public class HourlyLeaveMathTests
         Assert.Equal(60, (await h.NightlyAsync()).LeaveMinutes);
     }
 
+    [Fact]
+    public async Task The_report_keeps_worked_leave_and_payable_hours_apart_down_to_the_day()
+    {
+        using var h = new Rig();
+        h.Office(h.At(11, 30), h.At(16, 30));            // 5 hours at work
+        h.Hourly(h.At(9), h.At(11), paid: true);          // 2 paid hours away
+        h.Hourly(h.At(16), h.At(18), paid: false);        // 2 unpaid hours, the first half of it spent at work
+        await h.NightlyAsync();
+
+        var report = await h.StoredReportAsync();
+        var row = Assert.Single(report.Rows);
+        Assert.Equal(5.0, row.TotalWorkedHours, 2);
+        Assert.Equal(4.0, row.HourlyLeaveHours, 2);
+        Assert.Equal(2.0, row.PaidLeaveHours, 2);
+        Assert.Equal(1.5, row.UnpaidLeaveHours, 2);       // 16:30–18:00 — the half hour at work is not unpaid leave
+        Assert.Equal(7.0, row.PayableHours, 2);           // 5 worked + 2 paid away; nothing counted twice
+
+        Assert.Equal(row.HourlyLeaveHours, report.Totals.HourlyLeaveHours, 2);
+        Assert.Equal(row.PaidLeaveHours, report.Totals.PaidLeaveHours, 2);
+        Assert.Equal(row.UnpaidLeaveHours, report.Totals.UnpaidLeaveHours, 2);
+        Assert.Equal(row.PayableHours, report.Totals.PayableHours, 2);
+
+        var day = Assert.Single(await h.StoredDaysAsync(), d => d.Date == h.Day);
+        Assert.Equal(300, day.WorkedMinutes);
+        Assert.Equal(240, day.HourlyLeaveMinutes);
+
+        // Sent to the screens as its own figure, beside the worked hours.
+        var json = System.Text.Json.JsonSerializer.Serialize(row, System.Text.Json.JsonSerializerOptions.Web);
+        Assert.Contains("\"payableHours\":7", json);
+    }
+
+    [Fact]
+    public void A_row_from_before_hourly_leave_reads_its_worked_hours_as_payable()
+    {
+        var old = new EmployeeReportRow(Guid.NewGuid(), "Köhnə", "Ofis", 20, 0, 0, 0, 160.5, 0, 0, 0, 0);
+        Assert.Equal(0, old.HourlyLeaveHours);
+        Assert.Equal(160.5, old.PayableHours, 2);
+    }
+
     /// <summary>One person at a 09:00–18:00 branch, the day under test is yesterday (the nightly job refuses today).</summary>
     private sealed class Rig : IDisposable
     {
@@ -359,6 +398,22 @@ public class HourlyLeaveMathTests
             var (_, report) = await reports.GetSummaryAsync(Day, Day, null, EmployeeId, EmployeeRole.Admin);
             return Assert.Single(report!.Rows);
         }
+
+        /// <summary>The period read the next morning — from the stored rows the nightly job wrote.</summary>
+        public async Task<AttendanceReport> StoredReportAsync()
+        {
+            var (_, report) = await NextMorning().GetSummaryAsync(Day, Day, null, EmployeeId, EmployeeRole.Admin);
+            return report!;
+        }
+
+        public async Task<IReadOnlyList<EmployeeDayRow>> StoredDaysAsync()
+        {
+            var (_, days) = await NextMorning().GetEmployeeDaysAsync(EmployeeId, Day, Day, EmployeeId, EmployeeRole.Admin);
+            return days;
+        }
+
+        private ReportQueryService NextMorning() =>
+            new(Db, new AppOptions { TimeZone = "Asia/Baku" }, new FixedClock(new DateTimeOffset(At(9).AddDays(1), TimeSpan.Zero)));
 
         public void Dispose() => Db.Dispose();
     }

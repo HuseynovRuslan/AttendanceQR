@@ -120,6 +120,13 @@ export interface EmployeeReportRow {
   /** Ezamiyyət, apart from leave: on a trip the person WAS working, just away from a poster. */
   tripDays: number
   permissionDays: number
+  /** Approved hourly leave («saatlıq icazə») in the period: all of it, and the paid / unpaid parts not spent at work.
+   *  Beside totalWorkedHours, never inside it. Absent on a server from before the module. */
+  hourlyLeaveHours?: number
+  paidLeaveHours?: number
+  unpaidLeaveHours?: number
+  /** Worked hours plus the paid hourly leave not spent at work — what counts towards pay. */
+  payableHours?: number
 }
 
 export interface ReportTotals {
@@ -141,6 +148,13 @@ export interface ReportTotals {
   /** Ezamiyyət, apart from leave: on a trip the person WAS working, just away from a poster. */
   tripDays: number
   permissionDays: number
+  /** Approved hourly leave («saatlıq icazə») in the period: all of it, and the paid / unpaid parts not spent at work.
+   *  Beside totalWorkedHours, never inside it. Absent on a server from before the module. */
+  hourlyLeaveHours?: number
+  paidLeaveHours?: number
+  unpaidLeaveHours?: number
+  /** Worked hours plus the paid hourly leave not spent at work — what counts towards pay. */
+  payableHours?: number
 }
 
 export interface AttendanceReport {
@@ -487,6 +501,8 @@ export interface EmployeeDay {
   /** Which leave kind, when status is OnLeave — so the day breakdown names it (Xəstəlik / Ezamiyyət /
    *  Məzuniyyət) instead of collapsing all to "Məzuniyyət". Null on a non-leave day. */
   leaveType?: string | null
+  /** Approved hourly leave that day, in minutes — beside workedMinutes, never inside it. */
+  hourlyLeaveMinutes?: number
 }
 
 export function getEmployeeDays(employeeId: string, from: string, to: string) {
@@ -544,6 +560,9 @@ export interface PayrollRow {
   payable: number
   /** Days in the period the person corrected themselves — the accountant sees them before paying. */
   selfCorrectedDays?: number
+  /** Hourly leave in the period, and its unpaid part — which «deduction» already includes. */
+  hourlyLeaveHours?: number
+  unpaidLeaveHours?: number
 }
 
 export interface PayrollReport {

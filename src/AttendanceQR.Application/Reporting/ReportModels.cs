@@ -74,7 +74,14 @@ public sealed record EmployeeReportRow(
     double UnpaidLeaveHours = 0,
     // The unpaid part as a share of days, each day measured against its own shift (HourlyLeaveShare) — what the
     // payroll deducts for, beside absences and unpaid leave days.
-    decimal UnpaidLeaveDayShare = 0m);
+    decimal UnpaidLeaveDayShare = 0m)
+{
+    /// <summary>
+    /// Hours that count towards pay: the hours actually worked plus the paid hourly leave that was not spent at work.
+    /// Worked out here, never stored, so a historical row (written before hourly leave existed) reads its worked hours.
+    /// </summary>
+    public double PayableHours => Math.Round(TotalWorkedHours + PaidLeaveHours, 2);
+}
 
 /// <summary>Column totals across all rows.</summary>
 public sealed record ReportTotals(
@@ -114,7 +121,15 @@ public sealed record ReportTotals(
     // Leave/permission/trip days that landed on a day this person was not scheduled to work. Not a
     // figure anyone reads — it exists to be taken back OUT of the payroll divisor, which otherwise
     // counts a Sunday inside a holiday as a working day. See PayrollMath.Compute.
-    int OffDayLeaveDays = 0);
+    int OffDayLeaveDays = 0,
+    // Hourly leave across the rows (EmployeeReportRow): all of it, and the paid / unpaid parts not spent at work.
+    double HourlyLeaveHours = 0,
+    double PaidLeaveHours = 0,
+    double UnpaidLeaveHours = 0)
+{
+    /// <summary>The rows' payable hours added up — worked plus paid hourly leave (EmployeeReportRow.PayableHours).</summary>
+    public double PayableHours => Math.Round(TotalWorkedHours + PaidLeaveHours, 2);
+}
 
 /// <summary>The full report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record AttendanceReport(
@@ -138,7 +153,9 @@ public sealed record EmployeeDayRow(
     int LateMinutes,
     // The leave type behind an OnLeave day ("Vacation"/"Sick"/"Unpaid"/"BusinessTrip"), so the profile
     // day-breakdown can name it instead of collapsing every leave to "Məzuniyyət". Null when not leave.
-    string? LeaveType = null);
+    string? LeaveType = null,
+    // Approved hourly leave that day, in minutes — beside WorkedMinutes, never inside it.
+    int HourlyLeaveMinutes = 0);
 
 /// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model. Start from
 /// the monthly salary, deduct a per-day share for each unexcused absence. Leave/permission days are

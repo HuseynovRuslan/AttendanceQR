@@ -9,6 +9,7 @@ import {
 } from '../../api/admin'
 import { IconDownload, IconX } from '../../components/icons'
 import { formatMoney } from '../../lib/money'
+import { fmtHM } from '../../lib/format'
 
 function localDateISO(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0')
@@ -73,6 +74,9 @@ export function PayrollPage() {
   const noSalarySet = report && report.rows.length > 0 && report.rows.every((r) => r.monthlySalary == null)
   // A column for days somebody corrected themselves (the single-admin rule) — only when there is one.
   const hasSelf = !!report?.rows.some((r) => (r.selfCorrectedDays ?? 0) > 0)
+  // Hourly leave — only for a period that has some. Its unpaid hours are already inside «Çıxılan»; the note under the
+  // table says so, as the Excel does, or they get deducted twice by hand.
+  const hasHourly = !!report?.rows.some((r) => (r.hourlyLeaveHours ?? 0) > 0)
 
   return (
     <div>
@@ -152,6 +156,8 @@ export function PayrollPage() {
                 <th className="num">Çıxılan</th>
                 <th className="num">Ödəniləcək</th>
                 {hasSelf && <th className="num" title="İşçinin özü düzəltdiyi günlər">Öz düzəlişi</th>}
+                {hasHourly && <th className="num">Saatlıq icazə</th>}
+                {hasHourly && <th className="num" title="«Çıxılan» məbləğinə artıq daxildir">Ödənişsiz icazə *</th>}
               </tr>
             </thead>
             <tbody>
@@ -184,6 +190,8 @@ export function PayrollPage() {
                       {r.selfCorrectedDays || ''}
                     </td>
                   )}
+                  {hasHourly && <td data-label="Saatlıq icazə" className="num mono">{fmtHM(r.hourlyLeaveHours ?? 0)}</td>}
+                  {hasHourly && <td data-label="Ödənişsiz icazə" className="num mono">{fmtHM(r.unpaidLeaveHours ?? 0)}</td>}
                 </tr>
               ))}
               {report.rows.length === 0 && (
@@ -214,11 +222,19 @@ export function PayrollPage() {
                   <td className="num" />{/* İcazə */}
                   <td className="num mono">{azn(report.totalDeduction)}</td>
                   <td className="num mono" style={{ fontWeight: 800 }}>{azn(report.totalPayable)}</td>
+                  {hasSelf && <td className="num" />}
+                  {hasHourly && <td className="num mono">{fmtHM(report.rows.reduce((t, r) => t + (r.hourlyLeaveHours ?? 0), 0))}</td>}
+                  {hasHourly && <td className="num mono">{fmtHM(report.rows.reduce((t, r) => t + (r.unpaidLeaveHours ?? 0), 0))}</td>}
                 </tr>
               </tfoot>
             )}
           </table>
         </div>
+      )}
+      {hasHourly && (
+        <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+          * Ödənişsiz saatlıq icazə «Çıxılan» məbləğinə artıq daxildir — hər gün öz növbəsinin uzunluğuna nisbətdə.
+        </p>
       )}
     </div>
   )
