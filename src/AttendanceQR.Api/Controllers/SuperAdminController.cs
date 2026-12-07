@@ -212,6 +212,7 @@ public partial class SuperAdminController : ControllerBase
             monthlyPriceOverride = business ? t.MonthlyPriceOverride : null,
             trialEndsAtUtc = business ? t.TrialEndsAtUtc : null,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
+            enabledFeatures = TenantFeatures.ParseEnabled(t.EnabledFeatures),
             taxId = business ? t.TaxId : null,
             industry = business ? t.Industry : null,
             contactName = business ? t.ContactName : null,

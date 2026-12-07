@@ -1,0 +1,359 @@
+using System.Security.Claims;
+using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Controllers;
+using AttendanceQR.Api.Multitenancy;
+using AttendanceQR.Application.Common;
+using AttendanceQR.Domain;
+using AttendanceQR.Domain.Entities;
+using AttendanceQR.Domain.Enums;
+using AttendanceQR.Infrastructure.Multitenancy;
+using AttendanceQR.Infrastructure.Persistence;
+using AttendanceQR.Infrastructure.Security;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Xunit;
+
+namespace AttendanceQR.Application.Tests;
+
+/// <summary>
+/// Opt-in company features (TenantFeatures.OptIn): off for every company until the operator switches one on, one
+/// company and one feature at a time, every change audited in the console and in the company's own log, enforced
+/// on the server on every request, and never reaching another company.
+/// </summary>
+public class CompanyFeatureFlagsTests
+{
+    private static readonly string[] OptInKeys =
+        [TenantFeatures.SiteVisits, TenantFeatures.HourlyLeave, TenantFeatures.ExitFaceCheck];
+
+    // ---- the resolver -------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Every_opt_in_feature_is_off_for_a_company_that_never_switched_it_on()
+    {
+        foreach (var key in OptInKeys)
+        {
+            Assert.False(TenantFeatures.IsEnabled(null, null, key));
+            Assert.False(TenantFeatures.IsEnabled("", "", key));
+            // A company that turned opt-OUT features off is no different.
+            Assert.False(TenantFeatures.IsEnabled("payroll,announcements", null, key));
+        }
+    }
+
+    [Fact]
+    public void Switching_one_on_turns_on_that_one_alone()
+    {
+        var csv = TenantFeatures.ToEnabledCsv(new[] { TenantFeatures.HourlyLeave });
+        Assert.True(TenantFeatures.IsEnabled(null, csv, TenantFeatures.HourlyLeave));
+        Assert.False(TenantFeatures.IsEnabled(null, csv, TenantFeatures.SiteVisits));
+        Assert.False(TenantFeatures.IsEnabled(null, csv, TenantFeatures.ExitFaceCheck));
+    }
+
+    [Fact]
+    public void An_opt_in_key_is_never_read_from_the_opt_out_list_and_the_old_overload_fails_closed()
+    {
+        // The disabled list cannot switch an opt-in feature ON by leaving it out, nor can the opt-out
+        // overload, which does not see the enabled list.
+        foreach (var key in OptInKeys)
+        {
+            Assert.False(TenantFeatures.IsEnabled(null, key));
+            Assert.False(TenantFeatures.IsEnabled("payroll", key));
+        }
+    }
+
+    [Fact]
+    public void Opt_out_features_behave_exactly_as_before()
+    {
+        Assert.True(TenantFeatures.IsEnabled(null, TenantFeatures.Payroll));
+        Assert.True(TenantFeatures.IsEnabled(null, null, TenantFeatures.Payroll));
+        Assert.False(TenantFeatures.IsEnabled("payroll", null, TenantFeatures.Payroll));
+        Assert.False(TenantFeatures.IsEnabled("payroll", TenantFeatures.Payroll));
+        // An opt-out key in the ENABLED list changes nothing.
+        Assert.False(TenantFeatures.IsEnabled("payroll", "payroll", TenantFeatures.Payroll));
+        // The plan endpoint's CSV still only stores opt-out keys — an opt-in key cannot be parked there.
+        Assert.Equal("payroll", TenantFeatures.ToCsv(new[] { "payroll", TenantFeatures.HourlyLeave }));
+    }
+
+    [Fact]
+    public void The_enabled_list_keeps_known_keys_only_in_catalogue_order()
+    {
+        var csv = TenantFeatures.ToEnabledCsv(new[] { "EXIT_FACE_CHECK", "nonsense", "payroll", "site_visits", "site_visits" });
+        Assert.Equal("site_visits,exit_face_check", csv);
+        Assert.Null(TenantFeatures.ToEnabledCsv(Array.Empty<string>()));
+        Assert.Null(TenantFeatures.ToEnabledCsv(new[] { "payroll" }));
+        Assert.Equal(new[] { TenantFeatures.SiteVisits, TenantFeatures.ExitFaceCheck }, TenantFeatures.ParseEnabled("exit_face_check,bogus,site_visits"));
+    }
+
+    // ---- the server gate ----------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_gate_refuses_an_opt_in_feature_until_it_is_on_and_only_for_that_company()
+    {
+        using var w = new AccessWorld();
+        var a = Tenant(AccessWorld.TenantA);
+        var b = Tenant(AccessWorld.TenantB);
+        await using var dbA = w.Context(a);
+        await using var dbB = w.Context(b);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, (await GateAsync(dbA, a, TenantFeatures.HourlyLeave)).Status);
+
+        await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.HourlyLeave);
+
+        Assert.Null((await GateAsync(dbA, a, TenantFeatures.HourlyLeave)).Status);              // A: on
+        Assert.Equal(StatusCodes.Status403Forbidden, (await GateAsync(dbB, b, TenantFeatures.HourlyLeave)).Status); // B: still off
+        Assert.Equal(StatusCodes.Status403Forbidden, (await GateAsync(dbA, a, TenantFeatures.SiteVisits)).Status);  // A: only that one
+    }
+
+    [Fact]
+    public async Task Switching_off_takes_effect_on_the_next_request()
+    {
+        using var w = new AccessWorld();
+        var a = Tenant(AccessWorld.TenantA);
+        await using var db = w.Context(a);
+        await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.ExitFaceCheck);
+        Assert.Null((await GateAsync(db, a, TenantFeatures.ExitFaceCheck)).Status);
+
+        await SetEnabledAsync(w, AccessWorld.TenantA);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await GateAsync(db, a, TenantFeatures.ExitFaceCheck)).Status);
+    }
+
+    [Fact]
+    public async Task The_gate_leaves_opt_out_features_as_they_were()
+    {
+        using var w = new AccessWorld();
+        var a = Tenant(AccessWorld.TenantA);
+        await using var db = w.Context(a);
+        Assert.Null((await GateAsync(db, a, TenantFeatures.Payroll)).Status);
+
+        // A company row that cannot be found: an opt-out feature stays on as it always did, an opt-in one stays off.
+        var ghost = Tenant(Guid.NewGuid());
+        await using var ghostDb = w.Context(ghost);
+        Assert.Null((await GateAsync(ghostDb, ghost, TenantFeatures.Payroll)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await GateAsync(ghostDb, ghost, TenantFeatures.SiteVisits)).Status);
+    }
+
+    // ---- the operator console -----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_operator_switches_one_feature_and_both_logs_record_it_in_one_save()
+    {
+        using var h = new ConsoleRig();
+        var ok = Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, "hourly_leave", new TenantFeatureRequest(true)));
+        Assert.True(Prop<bool>(ok.Value!, "changed"));
+        Assert.True(Prop<bool>(ok.Value!, "enabled"));
+        Assert.Equal("hourly_leave", h.Customer().EnabledFeatures);
+
+        var companyRow = Assert.Single(h.CompanyAudit());
+        Assert.Equal(AuditEventType.CompanyFeatureChanged, companyRow.EventType);
+        Assert.Equal(h.CustomerId, companyRow.TenantId);
+        Assert.Null(companyRow.EmployeeId);
+        Assert.Contains("Saatlıq icazə", companyRow.Reason);
+        Assert.Contains("açıldı", companyRow.Reason);
+
+        var consoleRow = Assert.Single(h.ConsoleAudit("TenantFeatureChanged"));
+        Assert.Equal(h.CustomerId, consoleRow.TargetTenantId);
+        Assert.Contains("bağlı → açıq", consoleRow.Details);
+    }
+
+    [Fact]
+    public async Task Asking_for_the_state_it_is_already_in_changes_and_audits_nothing()
+    {
+        using var h = new ConsoleRig();
+        await h.Controller.SetFeature(h.CustomerId, TenantFeatures.SiteVisits, new TenantFeatureRequest(true));
+        var again = Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.SiteVisits, new TenantFeatureRequest(true)));
+        Assert.False(Prop<bool>(again.Value!, "changed"));
+        Assert.Single(h.CompanyAudit());
+        Assert.Single(h.ConsoleAudit("TenantFeatureChanged"));
+
+        // Off when already off: nothing either.
+        var off = Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(false)));
+        Assert.False(Prop<bool>(off.Value!, "changed"));
+        Assert.Single(h.CompanyAudit());
+    }
+
+    [Fact]
+    public async Task Each_switch_is_independent_and_switching_one_off_keeps_the_others()
+    {
+        using var h = new ConsoleRig();
+        foreach (var key in OptInKeys)
+            await h.Controller.SetFeature(h.CustomerId, key, new TenantFeatureRequest(true));
+        Assert.Equal("site_visits,hourly_leave,exit_face_check", h.Customer().EnabledFeatures);
+
+        await h.Controller.SetFeature(h.CustomerId, TenantFeatures.HourlyLeave, new TenantFeatureRequest(false));
+        Assert.Equal("site_visits,exit_face_check", h.Customer().EnabledFeatures);
+        Assert.Equal(4, h.CompanyAudit().Count);
+        Assert.Contains(h.CompanyAudit(), r => r.Reason!.Contains("Saatlıq icazə: bağlandı"));
+        // The opt-out list is not touched by any of it.
+        Assert.Null(h.Customer().DisabledFeatures);
+    }
+
+    [Fact]
+    public async Task Only_known_opt_in_keys_and_existing_companies_are_accepted()
+    {
+        using var h = new ConsoleRig();
+        Assert.IsType<BadRequestObjectResult>(await h.Controller.SetFeature(h.CustomerId, "payroll", new TenantFeatureRequest(true)));
+        Assert.IsType<BadRequestObjectResult>(await h.Controller.SetFeature(h.CustomerId, "teleport", new TenantFeatureRequest(true)));
+        Assert.IsType<NotFoundObjectResult>(await h.Controller.SetFeature(Guid.NewGuid(), "site_visits", new TenantFeatureRequest(true)));
+        Assert.Null(h.Customer().EnabledFeatures);
+        Assert.Empty(h.CompanyAudit());
+    }
+
+    [Theory]
+    [InlineData(OperatorRoleType.Support)]
+    [InlineData(OperatorRoleType.Billing)]
+    [InlineData(OperatorRoleType.GroupHead)]
+    public async Task Only_an_operator_who_manages_companies_may_switch_features(OperatorRoleType role)
+    {
+        using var h = new ConsoleRig(role);
+        var refused = Assert.IsType<ObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.SiteVisits, new TenantFeatureRequest(true)));
+        Assert.Equal(StatusCodes.Status403Forbidden, refused.StatusCode);
+        Assert.Null(h.Customer().EnabledFeatures);
+    }
+
+    [Fact]
+    public async Task Someone_who_is_not_an_operator_cannot_switch_anything()
+    {
+        using var h = new ConsoleRig(notOperator: true);
+        var refused = Assert.IsType<ObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.SiteVisits, new TenantFeatureRequest(true)));
+        Assert.Equal(StatusCodes.Status403Forbidden, refused.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_new_company_starts_with_every_opt_in_feature_off()
+    {
+        using var h = new ConsoleRig();
+        var ok = Assert.IsType<OkObjectResult>(await h.Controller.CreateTenant(new CreateTenantRequest(
+            Slug: "yeni-sirket", DisplayName: "Yeni şirkət", AdminName: "Admin", AdminPhone: "0501234567")));
+        var id = Prop<Guid>(ok.Value!, "id");
+        var row = h.Db.Tenants.AsNoTracking().Single(t => t.Id == id);
+        Assert.Null(row.EnabledFeatures);
+        foreach (var key in OptInKeys)
+            Assert.False(TenantFeatures.IsEnabled(row.DisabledFeatures, row.EnabledFeatures, key));
+    }
+
+    // ---- the client delivery ------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_panel_is_told_which_opt_in_features_are_on_for_its_own_company_only()
+    {
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        await SetEnabledAsync(w, AccessWorld.TenantB, TenantFeatures.SiteVisits);
+        await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.HourlyLeave);
+
+        var me = new MeController(w.Context(AccessWorld.TenantA), new MemoryCache(new MemoryCacheOptions()))
+        {
+            ControllerContext = Ctx(w.Admin1, "Admin"),
+        };
+        var ok = Assert.IsType<OkObjectResult>(await me.Access());
+        Assert.Equal(new[] { TenantFeatures.HourlyLeave }, Prop<IReadOnlyList<string>>(ok.Value!, "features"));
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static TenantContext Tenant(Guid id)
+    {
+        var t = new TenantContext();
+        t.Resolve(id);
+        return t;
+    }
+
+    private static async Task SetEnabledAsync(AccessWorld w, Guid tenantId, params string[] keys)
+    {
+        await using var db = w.Context(tenantId);
+        var row = await db.Tenants.SingleAsync(t => t.Id == tenantId);
+        row.EnabledFeatures = TenantFeatures.ToEnabledCsv(keys);
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<(int? Status, bool RanNext)> GateAsync(AppDbContext db, ITenantContext tenant, string key)
+    {
+        var filter = new RequireFeatureFilter(key, tenant, db);
+        var action = new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor());
+        var context = new ActionExecutingContext(action, new List<IFilterMetadata>(), new Dictionary<string, object?>(), new object());
+        var ran = false;
+        await filter.OnActionExecutionAsync(context, () =>
+        {
+            ran = true;
+            return Task.FromResult(new ActionExecutedContext(action, new List<IFilterMetadata>(), new object()));
+        });
+        return ((context.Result as ObjectResult)?.StatusCode, ran);
+    }
+
+    private static ControllerContext Ctx(Guid who, string role) => new()
+    {
+        HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", who.ToString()), new Claim("role", role)], "test")),
+        },
+    };
+
+    private static T Prop<T>(object o, string name) => (T)o.GetType().GetProperty(name)!.GetValue(o)!;
+
+    /// <summary>An operator in their own company and one customer company, as the console sees them.</summary>
+    private sealed class ConsoleRig : IDisposable
+    {
+        private static readonly Guid OperatorTenantId = Guid.Parse("00000000-0000-0000-0000-0000000000f1");
+        public AppDbContext Db { get; }
+        public SuperAdminController Controller { get; }
+        public Guid OperatorId { get; } = Guid.NewGuid();
+        public Guid CustomerId { get; } = Guid.NewGuid();
+
+        public ConsoleRig(OperatorRoleType? role = null, bool notOperator = false)
+        {
+            var tenant = new TenantContext();
+            tenant.Resolve(OperatorTenantId);
+            Db = new AppDbContext(
+                new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase($"features-{Guid.NewGuid()}").Options,
+                tenant);
+            Db.Tenants.Add(new Tenant { Id = OperatorTenantId, Name = "Operator", Slug = "operator", DisplayName = "Operator", IsActive = true });
+            Db.Tenants.Add(new Tenant { Id = CustomerId, Name = "Müştəri", Slug = "musteri", DisplayName = "Müştəri", IsActive = true });
+            Db.Employees.Add(new Employee
+            {
+                Id = OperatorId, TenantId = OperatorTenantId, FullName = "Operator Özü", Role = EmployeeRole.Admin,
+                IsActive = true, PasswordHash = "h", LocationId = Guid.NewGuid(),
+            });
+            if (role is OperatorRoleType r)
+                Db.OperatorProfiles.Add(new OperatorProfile { EmployeeId = OperatorId, Role = r });
+            Db.SaveChanges();
+
+            Controller = new SuperAdminController(Db, tenant, new Hasher(), new Jwt(),
+                new AppOptions { SuperAdminEmployeeIds = notOperator ? Guid.NewGuid().ToString() : OperatorId.ToString(), TimeZone = "Asia/Baku" })
+            {
+                ControllerContext = Ctx(OperatorId, "Admin"),
+            };
+        }
+
+        public Tenant Customer() => Db.Tenants.AsNoTracking().Single(t => t.Id == CustomerId);
+
+        public List<AuditLog> CompanyAudit() =>
+            Db.AuditLogs.IgnoreQueryFilters().AsNoTracking()
+                .Where(a => a.TenantId == CustomerId && a.EventType == AuditEventType.CompanyFeatureChanged).ToList();
+
+        public List<SuperAdminAuditLog> ConsoleAudit(string action) =>
+            Db.SuperAdminAuditLogs.AsNoTracking().Where(a => a.Action == action).ToList();
+
+        public void Dispose() => Db.Dispose();
+    }
+
+    private sealed class Hasher : IPasswordHasher
+    {
+        public string Hash(string password) => "hashed:" + password;
+        public bool Verify(string hash, string password) => hash == "hashed:" + password;
+    }
+
+    private sealed class Jwt : IJwtService
+    {
+        public string GenerateToken(Employee employee) => "token";
+        public string GenerateImpersonationToken(Employee employee, Guid by, bool readOnly = false) => "imp";
+    }
+}

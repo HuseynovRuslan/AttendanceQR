@@ -402,6 +402,13 @@ public class AttendanceController : ControllerBase
             .Select(r => r.FaceMatchStatus)
             .FirstOrDefaultAsync(HttpContext.RequestAborted) == FaceMatchStatus.NoFace;
 
+        // The company's opt-in features that are on (TenantFeatures.OptIn). The app shows a screen only when its
+        // feature is listed here, and keeps the last answer for offline — the server refuses the endpoints anyway.
+        var enabledCsv = await _db.Tenants.AsNoTracking()
+            .Where(t => t.Id == _db.CurrentTenantId)
+            .Select(t => t.EnabledFeatures)
+            .FirstOrDefaultAsync(HttpContext.RequestAborted);
+
         return Ok(new
         {
             profile.fullName, profile.email, profile.role, profile.position, profile.birthDate,
@@ -417,6 +424,7 @@ public class AttendanceController : ControllerBase
             isFlexible,
             unverifiedCheckIns = unverified,
             lastCheckInUnverified = lastWasUnverified,
+            features = TenantFeatures.ParseEnabled(enabledCsv),
         });
     }
 

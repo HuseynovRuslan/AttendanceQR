@@ -136,5 +136,11 @@ public enum AuditEventType
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
     // branch were switched off within two minutes, one of them a person still at work the next day, and nobody could
     // say who had done it. See ActivationAudit.
-    EmployeeActivationChanged = 45
+    EmployeeActivationChanged = 45,
+
+    // The platform operator switched one of the company's opt-in features (TenantFeatures.OptIn) on or off. Written
+    // into the COMPANY's own audit, in the same save as the change, so the customer can see what the platform changed
+    // in their account; EmployeeId is null (the operator is not one of the company's people), Reason names the
+    // feature, which way, and who did it. The operator console keeps its own row too (SuperAdminAuditLog).
+    CompanyFeatureChanged = 46
 }
