@@ -1,0 +1,109 @@
+using AttendanceQR.Application.Common;
+using AttendanceQR.Application.Reporting;
+using AttendanceQR.Domain.Entities;
+using AttendanceQR.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace AttendanceQR.Api;
+
+/// <summary>
+/// The half of DAT-001 that needs the database: a stretch written by hand must not lie over another stretch of the
+/// same person, and a day's stretches together must not come to more than a day (<see cref="ManualTimeRules"/> holds
+/// the limits and the rest of the reasoning).
+///
+/// Why both, on top of «one stretch is at most a day»: a day is not one row. A split shift is two, a flexible day any
+/// number, and every one of them is added into the day's worked minutes. Three sessions of one flexible day each
+/// edited to a lawful 24 hours, side by side, are 72 hours of that day; and a night whose check-out is moved into the
+/// following day's own shift pays those hours twice, once on each date. Neither is one long row, so the per-row limit
+/// alone never sees them.
+///
+/// Never stricter than the change: what is judged is whether THIS write makes the overlap or the day longer than it
+/// already was. A day that is already wrong in the database (written before this rule) can always be corrected towards
+/// right — shortening one of two overlapping rows is allowed even while they still overlap — and only a write that
+/// adds to the problem is refused. Voided rows are not presence and are left out, as every computation leaves them out;
+/// cancelled field visits likewise.
+/// </summary>
+public static class ManualTimeGuard
+{
+    /// <summary>
+    /// The refusal for writing <paramref name="newIn"/>–<paramref name="newOut"/> onto <paramref name="employeeId"/>'s
+    /// day <paramref name="date"/>, or null. <paramref name="recordId"/> is the row being changed (null for a new one),
+    /// <paramref name="oldIn"/>/<paramref name="oldOut"/> what it held before. Only a closed stretch is judged: an open
+    /// one adds no minutes to any day until it is closed, and closing it comes back here.
+    /// </summary>
+    public static async Task<string?> CheckAsync(
+        AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
+        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, CancellationToken ct = default)
+    {
+        if (ManualTimeRules.AsUtc(newIn) is not DateTime @in || ManualTimeRules.AsUtc(newOut) is not DateTime @out)
+            return null;
+        var before = ManualTimeRules.AsUtc(oldIn) is DateTime bi && ManualTimeRules.AsUtc(oldOut) is DateTime bo
+            ? (In: bi, Out: bo)
+            : ((DateTime In, DateTime Out)?)null;
+
+        // Every row that could touch the new stretch: a check-in may sit from noon of the day before to noon of the day
+        // after its date and a stretch lasts at most a day, so nothing filed more than two days away can reach it.
+        var from = date.AddDays(-2);
+        var to = date.AddDays(2);
+        var rows = await db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.EmployeeId == employeeId && r.AttendanceDate >= from && r.AttendanceDate <= to
+                        && r.VoidedAtUtc == null && r.CheckInAtUtc != null
+                        && (recordId == null || r.Id != recordId))
+            .Select(r => new { r.AttendanceDate, r.CheckInAtUtc, r.CheckOutAtUtc })
+            .ToListAsync(ct);
+
+        // Two places at once. A closed row: the time the two share. An open row: its check-in falling inside the new
+        // stretch — the person scanned in somewhere while this says they were already at work.
+        static TimeSpan Shared(DateTime s, DateTime e, DateTime otherIn, DateTime? otherOut) => otherOut is DateTime oo
+            ? ManualTimeRules.Overlap(s, e, otherIn, oo)
+            : otherIn > s && otherIn < e ? TimeSpan.FromMinutes(1) : TimeSpan.Zero;
+
+        var overlapAfter = TimeSpan.Zero;
+        var overlapBefore = TimeSpan.Zero;
+        foreach (var r in rows)
+        {
+            var otherIn = ManualTimeRules.AsUtc(r.CheckInAtUtc!.Value);
+            var otherOut = ManualTimeRules.AsUtc(r.CheckOutAtUtc);
+            overlapAfter += Shared(@in, @out, otherIn, otherOut);
+            if (before is { } b)
+                overlapBefore += Shared(b.In, b.Out, otherIn, otherOut);
+        }
+        if (overlapAfter > overlapBefore)
+            return ManualTimeRules.OverlapsAnotherRecord;
+
+        // The day as a whole: its other closed rows and its field visits — the stretches the summary adds the day up
+        // from — with this one, each minute counted once (no travel between them: that is the summary's to add).
+        var sameDay = rows
+            .Where(r => r.AttendanceDate == date && r.CheckOutAtUtc != null)
+            .Select(r => new AttendanceCalculator.WorkSpan(
+                ManualTimeRules.AsUtc(r.CheckInAtUtc!.Value), ManualTimeRules.AsUtc(r.CheckOutAtUtc!.Value)))
+            .ToList();
+        var visits = await db.FieldVisits.AsNoTracking()
+            .Where(v => v.EmployeeId == employeeId && v.VisitDate == date && v.Status != FieldVisitStatus.Cancelled
+                        && v.CheckInAtUtc != null && v.CheckOutAtUtc != null)
+            .Select(v => new { v.CheckInAtUtc, v.CheckOutAtUtc })
+            .ToListAsync(ct);
+        sameDay.AddRange(visits.Select(v => new AttendanceCalculator.WorkSpan(
+            ManualTimeRules.AsUtc(v.CheckInAtUtc!.Value), ManualTimeRules.AsUtc(v.CheckOutAtUtc!.Value))));
+
+        var dayAfter = AttendanceCalculator.WorkedMinutesAcross(
+            sameDay.Append(new AttendanceCalculator.WorkSpan(@in, @out)), travelGapCapMinutes: 0);
+        if (dayAfter <= ManualTimeRules.MaxDayHours * 60)
+            return null;
+        var dayBefore = AttendanceCalculator.WorkedMinutesAcross(
+            before is { } was ? sameDay.Append(new AttendanceCalculator.WorkSpan(was.In, was.Out)) : sameDay,
+            travelGapCapMinutes: 0);
+        return dayAfter > dayBefore ? ManualTimeRules.DayTooLong : null;
+    }
+
+    /// <summary>
+    /// <see cref="ManualTimeRules.Check"/> and then <see cref="CheckAsync"/>: everything a hand-written day of one
+    /// person must pass, in one call, for the endpoints that write one.
+    /// </summary>
+    public static async Task<string?> RefusalAsync(
+        AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
+        DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, TimeZoneInfo timeZone,
+        bool judgeCheckInDay, bool zeroLengthAllowed = true, CancellationToken ct = default)
+        => ManualTimeRules.Check(date, newIn, newOut, DateTime.UtcNow, timeZone, judgeCheckInDay, zeroLengthAllowed)
+           ?? await CheckAsync(db, employeeId, date, recordId, oldIn, oldOut, newIn, newOut, ct);
+}

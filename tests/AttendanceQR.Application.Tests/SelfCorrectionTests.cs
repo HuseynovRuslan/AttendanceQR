@@ -262,6 +262,35 @@ public class SelfCorrectionTests
     }
 
     [Fact]
+    public async Task An_approval_is_judged_again_against_the_day_as_it_is_now()
+    {
+        // DAT-001. The correction was a possible day when it was filed; by the time it is approved the evening has been
+        // written as a stretch of its own, and applying it would put the person in two places from 20:00 to 22:00.
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        await AloneAsync(w);
+        var owner = await OwnerApproverAsync(w);
+        var record = await RecordAsync(w, w.Admin1, At(9), At(18));
+
+        using (var db = Db(w))
+            Assert.IsType<OkObjectResult>(await Desk(db, w.Admin1).SetSelfCorrectionSetting(new SelfCorrectionSettingRequest(true)));
+        using (var db = Db(w))
+            Assert.IsType<AcceptedResult>(await Desk(db, w.Admin1).Update(record, new AdminAttendanceUpdateRequest(null, At(22), "Gec çıxdım")));
+        await RecordAsync(w, w.Admin1, At(20), At(23));
+
+        var waiting = w.Context(AccessWorld.TenantA).AttendanceSelfCorrections.AsNoTracking().Single(c => c.AwaitsApproval);
+        using (var db = Db(w))
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, ErrorOf(await Desk(db, owner, "Employee")
+                .DecideSelfCorrection(waiting.Id, new SelfCorrectionDecisionRequest(true, "Doğrudur"))));
+
+        // Nothing applied and nothing decided: the request still waits, to be rejected or filed again with the real time.
+        using var check = w.Context(AccessWorld.TenantA);
+        Assert.Equal(At(18), check.AttendanceRecords.AsNoTracking().Single(r => r.Id == record).CheckOutAtUtc);
+        Assert.DoesNotContain(check.AttendanceSelfCorrections.AsNoTracking().ToList(), c => c.DecisionForId == waiting.Id);
+        Assert.DoesNotContain(check.AuditLogs.AsNoTracking().ToList(), a => a.EventType == AuditEventType.SelfCorrectionDecided);
+    }
+
+    [Fact]
     public async Task The_day_says_öz_düzəlişi_on_the_board_the_tabel_and_the_payroll()
     {
         using var w = new AccessWorld();

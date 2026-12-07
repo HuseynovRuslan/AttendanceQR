@@ -1,4 +1,5 @@
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Enums;
@@ -24,11 +25,15 @@ public class AdminMissedCheckoutController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly IDailySummaryService _dailySummaryService;
+    private readonly TimeZoneInfo _timeZone;
 
-    public AdminMissedCheckoutController(AppDbContext db, IDailySummaryService dailySummaryService)
+    // The options are optional only so the tests that build this controller by hand keep compiling; the container
+    // always has them (Program.cs registers the one AppOptions), and their default zone is the company's.
+    public AdminMissedCheckoutController(AppDbContext db, IDailySummaryService dailySummaryService, AppOptions? appOptions = null)
     {
         _db = db;
         _dailySummaryService = dailySummaryService;
+        _timeZone = TimeZoneInfo.FindSystemTimeZoneById((appOptions ?? new AppOptions()).TimeZone);
     }
 
     [Permission(AccessPermissions.AttendanceView)]
@@ -135,7 +140,17 @@ public class AdminMissedCheckoutController : ControllerBase
         // Only write the checkout if the day is still open (an admin may have closed it in the meantime).
         var beforeOut = record.CheckOutAtUtc;
         if (record.CheckOutAtUtc is null)
+        {
+            // DAT-001: the time the employee claimed, held to what a hand-typed time is held to — and asked now, not
+            // only when it was filed: a request from before this rule, or one whose day has since gained a neighbour,
+            // must not be approved into an impossible day. Refused, nothing changes: the request still waits, and
+            // «Rədd et» or closing the day by hand with the real time is the way on.
+            if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                    record.CheckInAtUtc, null, record.CheckInAtUtc, mc.RequestedCheckOutAtUtc, _timeZone,
+                    judgeCheckInDay: false, zeroLengthAllowed: false, ct: ct) is { } refusal)
+                return BadRequest(new { error = refusal });
             record.CheckOutAtUtc = mc.RequestedCheckOutAtUtc;
+        }
 
         mc.Status = MissedCheckoutStatus.Approved;
         mc.ReviewedByEmployeeId = callerId;
@@ -146,8 +161,12 @@ public class AdminMissedCheckoutController : ControllerBase
                 record.CheckInAtUtc, beforeOut, record.CheckInAtUtc, record.CheckOutAtUtc, reason, awaitsApproval: false, ip);
         else
             _db.AuditLogs.Add(CorrectionReason.Audit(mc.EmployeeId, callerId, ip,
-                $"Unudulmuş çıxış təsdiqləndi, record {record.Id}: {record.AttendanceDate:yyyy-MM-dd} çıxış "
-                + $"{mc.RequestedCheckOutAtUtc:HH:mm} UTC (işçinin səbəbi: {mc.Reason})", reason));
+                // The day before and after with their dates (DAT-001): after equals before when the day had been closed
+                // in the meantime and the claimed time was therefore not written.
+                $"Unudulmuş çıxış təsdiqləndi, record {record.Id}: {record.AttendanceDate:yyyy-MM-dd}, "
+                + $"tələb olunan çıxış {mc.RequestedCheckOutAtUtc:yyyy-MM-dd HH:mm} UTC, "
+                + $"{SelfCorrection.Times(record.CheckInAtUtc, beforeOut)} → {SelfCorrection.Times(record.CheckInAtUtc, record.CheckOutAtUtc)} "
+                + $"(işçinin səbəbi: {mc.Reason})", reason));
         // Noted with the approval and rebuilt to the end even if the reviewer has gone (PlanRebuilds): a retry
         // cannot repair the day, it answers AlreadyReviewed.
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);

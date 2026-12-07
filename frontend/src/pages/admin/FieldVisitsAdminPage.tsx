@@ -562,6 +562,8 @@ export function FieldVisitsAdminPage() {
     const code = (data as { error?: string } | null)?.error
     setError(code === 'BeforeCheckIn' ? 'Yazdığınız vaxt girişdən əvvəldir'
       : code === 'InFuture' ? 'Yazdığınız vaxt gələcəkdədir'
+      // DAT-001: no visit is longer than a day — «now» on an old visit is refused, the real time must be typed.
+      : code === 'SpanTooLong' ? 'Ziyarət 24 saatdan uzun ola bilməz — işçinin getdiyi real vaxtı yazın'
       : 'Bağlanmadı')
   }
 

@@ -28,6 +28,11 @@ export const CORRECTION_ERROR: Record<string, string> = {
   // Undoing a check-out while a later stretch of the same day is still open would check the person in twice.
   AnotherBlockOpen: 'Bu gün işçinin başqa açıq girişi var — əvvəlcə o girişi bağlayın və ya silin, sonra bu çıxışı silin.',
   AlreadyReviewed: 'Bu sorğuya artıq qərar verilib.',
+  // DAT-001: a day nobody could have worked — refused by the server, whatever the screen sends.
+  SpanTooLong: 'Bir qeyd 24 saatdan uzun ola bilməz — giriş və çıxışın tarixini yoxlayın.',
+  CheckInOutsideDay: 'Giriş vaxtı qeydin gününə aid deyil — giriş həmin gün olmalıdır (gecə növbəsində ən gec növbəti gün saat 12:00-dək).',
+  OverlapsAnotherRecord: 'Bu vaxt işçinin başqa qeydi ilə üst-üstə düşür — əvvəlcə o qeydi düzəldin.',
+  DayTooLong: 'Bu günün qeydləri birlikdə 24 saatdan çox olur — saatları yoxlayın.',
   NoApprover: 'İkinci təsdiq üçün təsdiq hüququ olan başqa şəxs lazımdır — «Səlahiyyətlər»də birinə «Öz düzəlişini təsdiqləmək» verin.',
 }
 

@@ -804,21 +804,36 @@ public class FieldVisitController : ControllerBase
         // the 4th, would have recorded three days of work. The admin often DOES know the time (the
         // worker told them, or a phantom visit records the minute they tried to check out), and when
         // they do they must be able to say it.
-        var leftAt = request?.AtUtc ?? DateTime.UtcNow;
+        var leftAt = ManualTimeRules.AsUtc(request?.AtUtc) ?? DateTime.UtcNow;
         if (visit.CheckInAtUtc is DateTime ci && leftAt <= ci)
             return BadRequest(new { error = "BeforeCheckIn" });
         if (leftAt > DateTime.UtcNow.AddMinutes(5))
             return BadRequest(new { error = "InFuture" });
+        // DAT-001: and no visit is longer than a day. «Now» on a visit opened days ago is exactly the three days of work
+        // the comment above describes — the field side of the same refusal the attendance edit gives: type the real time.
+        if (visit.CheckInAtUtc is DateTime began && leftAt - ManualTimeRules.AsUtc(began) > ManualTimeRules.MaxSpan)
+            return BadRequest(new { error = ManualTimeRules.SpanTooLong });
 
         visit.Status = FieldVisitStatus.Completed;
         visit.CheckOutAtUtc = leftAt;
+        // Written by hand, so audited like every other hand-written time: who, which visit, the day, and when it now ends.
+        // The endpoint takes no reason (it predates the rule that every correction gives one), so none is quoted.
+        _db.AuditLogs.Add(new AuditLog
+        {
+            EmployeeId = visit.EmployeeId,
+            EventType = AuditEventType.RecordEditedByAdmin,
+            Reason = SafeText.Truncate($"Field visit force-closed by {Me}, visit {visit.Id}: {visit.VisitDate:yyyy-MM-dd}, "
+                + $"{SelfCorrection.Times(visit.CheckInAtUtc, null)} → {SelfCorrection.Times(visit.CheckInAtUtc, leftAt)}"
+                + (request?.AtUtc is null ? " (vaxt yazılmayıb — indiki an)" : ""), 1000),
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        });
         // No CheckOutLatitude/Longitude — the admin isn't on site; distance stays unmeasured.
         await PlanRebuilds.SaveWithNotesAsync(_db, [visit.VisitDate], ct);
 
         // Same follow-through as the worker's own check-out: this visit is being closed precisely
         // because nobody is going to pass the poster, so the open day would otherwise stay open.
         var closedDay = false;
-        try { closedDay = await TryCloseOpenAttendanceAsync(visit, ct); }
+        try { closedDay = await TryCloseOpenAttendanceAsync(visit, ct, byHand: true); }
         catch { /* the visit is closed; the day can still be closed by hand */ }
 
         // Rebuild that day's stored summary. Without it the correction is invisible: a PAST day is
@@ -849,7 +864,7 @@ public class FieldVisitController : ControllerBase
     /// Advisory in the sense that matters: it runs AFTER the field check-out is committed and can
     /// never undo it. It is not advisory in what it produces — this is the worker's day.
     /// </summary>
-    private async Task<bool> TryCloseOpenAttendanceAsync(FieldVisit visit, CancellationToken ct)
+    private async Task<bool> TryCloseOpenAttendanceAsync(FieldVisit visit, CancellationToken ct, bool byHand = false)
     {
         if (visit.CheckOutAtUtc is not DateTime leftAt)
             return false;
@@ -864,9 +879,25 @@ public class FieldVisitController : ControllerBase
         // and the reporting layer already synthesises the day from the visit itself.
         if (record is null || record.CheckInAtUtc >= leftAt)
             return false;
+        // DAT-001: never a day longer than a day. A poster check-in from much earlier than the visit's end is left open,
+        // for a person to close with the real time — the same thing that happens when there is no departure at all.
+        if (leftAt - ManualTimeRules.AsUtc(record.CheckInAtUtc!.Value) > ManualTimeRules.MaxSpan)
+            return false;
 
+        var before = SelfCorrection.Times(record.CheckInAtUtc, null);
         record.CheckOutAtUtc = leftAt;
         record.ClosedByFieldVisitId = visit.Id;
+        // Closed from the admin's force-checkout, the attendance day was changed by hand too: said in the audit, with
+        // both times and their dates. The worker's own field check-out is a scan, not a correction, and writes none.
+        if (byHand)
+            _db.AuditLogs.Add(new AuditLog
+            {
+                EmployeeId = record.EmployeeId,
+                EventType = AuditEventType.RecordEditedByAdmin,
+                Reason = SafeText.Truncate($"Closed by field visit {visit.Id} (by {Me}), record {record.Id}: "
+                    + $"{record.AttendanceDate:yyyy-MM-dd}, {before} → {SelfCorrection.Times(record.CheckInAtUtc, record.CheckOutAtUtc)}", 1000),
+                IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+            });
         await _db.SaveChangesAsync(ct);
         return true;
     }
