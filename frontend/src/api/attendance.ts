@@ -428,6 +428,18 @@ export function voidFraudRecord(
   )
 }
 
+/**
+ * «Yoxlanıldı» — SEC-003: the doubtful offline time(s) of this record were looked at and stand. Takes it off the
+ * Problems list, the tabel's «!» and the reports' count; the times themselves are not touched. A record judged false is
+ * voided instead. Answers `already: true` when somebody checked it first.
+ */
+export function reviewOfflineRecord(recordId: string, reason?: string) {
+  return apiRequest<{ reviewed: string; at: string; already: boolean } | { error: string }>(
+    `/api/admin/attendance/${recordId}/offline-review`,
+    { method: 'POST', body: { reason: reason?.trim() || null } },
+  )
+}
+
 export function unvoidRecord(recordId: string, reason: string) {
   return apiRequest<{ unvoided: string }>(`/api/admin/attendance/${recordId}/unvoid`, {
     method: 'POST',

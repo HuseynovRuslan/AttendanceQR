@@ -298,11 +298,17 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<bool?>("CheckInMockLocation")
                         .HasColumnType("boolean");
 
+                    b.Property<int>("CheckInOfflineFlags")
+                        .HasColumnType("integer");
+
                     b.Property<string>("CheckInPhotoKey")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
                     b.Property<DateTime?>("CheckInPhotoTakenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CheckInReceivedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("CheckOutAccuracyMeters")
@@ -313,6 +319,12 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.Property<bool?>("CheckOutMockLocation")
                         .HasColumnType("boolean");
+
+                    b.Property<int>("CheckOutOfflineFlags")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CheckOutReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("CheckoutReminderSentAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -339,6 +351,12 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("ManualByEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("OfflineReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OfflineReviewedByEmployeeId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("Status")
@@ -370,6 +388,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.HasIndex(new[] { "TenantId", "EmployeeId", "CheckOutAtUtc" }, "IX_AttendanceRecords_LastCheckOut")
                         .HasFilter("\"CheckOutAtUtc\" IS NOT NULL");
+
+                    b.HasIndex(new[] { "TenantId", "AttendanceDate" }, "IX_AttendanceRecords_OfflineToReview")
+                        .HasFilter("(\"CheckInOfflineFlags\" <> 0 OR \"CheckOutOfflineFlags\" <> 0) AND \"OfflineReviewedAtUtc\" IS NULL AND \"VoidedAtUtc\" IS NULL");
 
                     b.HasIndex(new[] { "EmployeeId", "AttendanceDate" }, "IX_AttendanceRecords_OneOpenPerDay")
                         .IsUnique()
@@ -2291,6 +2312,8 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("TenantId", "ProcessedAtUtc");
+
+                    b.HasIndex(new[] { "TenantId", "EmployeeId", "ProcessedAtUtc" }, "IX_ProcessedScans_Employee_ProcessedAt");
 
                     b.ToTable("ProcessedScans");
                 });

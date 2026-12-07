@@ -23,6 +23,20 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
         builder.Property(a => a.FaceMatchStatus)
             .HasConversion<int>();
 
+        // SEC-003: why each side's offline (phone) time is in doubt — a bit set, stored as int like the two above.
+        builder.Property(a => a.CheckInOfflineFlags)
+            .HasConversion<int>();
+        builder.Property(a => a.CheckOutOfflineFlags)
+            .HasConversion<int>();
+        // Computed from the columns; never a column of its own.
+        builder.Ignore(a => a.OfflineNeedsReview);
+
+        // The doubtful offline records nobody has looked at yet — the list at the top of «Problemlər», the tabel's
+        // marks. A handful of rows however long the history grows, so the partial index stays tiny.
+        builder.HasIndex(a => new { a.TenantId, a.AttendanceDate }, "IX_AttendanceRecords_OfflineToReview")
+            .HasFilter("(\"CheckInOfflineFlags\" <> 0 OR \"CheckOutOfflineFlags\" <> 0) "
+                       + "AND \"OfflineReviewedAtUtc\" IS NULL AND \"VoidedAtUtc\" IS NULL");
+
         // ONE OPEN record per employee per day — not one record per day.
         //
         // The old rule was "one record per employee per day", and it was never the guarantee that

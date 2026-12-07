@@ -67,6 +67,44 @@ describe('exportRow', () => {
     expect(out.checkIn).toBe('08:02 (oflayn)')
   })
 
+  it('SEC-003: puts the server receipt beside each offline side, and «ŞÜBHƏLİ» on an unchecked doubtful one', () => {
+    const out = exportRow(
+      row({
+        checkInAtUtc: '2026-09-07T04:02:00Z',
+        checkOutAtUtc: '2026-09-07T13:00:00Z',
+        wasOffline: true,
+        // The arrival came from the queue two days later and is doubted; the departure was scanned online.
+        checkInReceivedAtUtc: '2026-09-09T06:00:00Z',
+        checkInOfflineFlags: ['LateSync'],
+        checkOutReceivedAtUtc: null,
+        offlineNeedsReview: true,
+      }),
+      '2026-09-07',
+      'İşdə',
+    )
+    expect(out.checkIn).toBe('08:02 (oflayn · server 09.09 10:00 · ŞÜBHƏLİ)')
+    expect(out.checkOut).toBe('17:00')
+  })
+
+  it('SEC-003: a checked doubtful side keeps its server time but loses «ŞÜBHƏLİ»; an offline exit says so too', () => {
+    const out = exportRow(
+      row({
+        checkInAtUtc: '2026-09-07T04:02:00Z',
+        checkOutAtUtc: '2026-09-07T13:00:00Z',
+        wasOffline: true,
+        checkInReceivedAtUtc: '2026-09-09T06:00:00Z',
+        checkInOfflineFlags: ['LateSync'],
+        checkOutReceivedAtUtc: '2026-09-07T13:20:00Z',
+        checkOutOfflineFlags: [],
+        offlineNeedsReview: false,
+      }),
+      '2026-09-07',
+      'İşdə',
+    )
+    expect(out.checkIn).toBe('08:02 (oflayn · server 09.09 10:00)')
+    expect(out.checkOut).toBe('17:00 (oflayn · server 07.09 17:20)')
+  })
+
   it('keeps the late and early reasons the board shows', () => {
     const out = exportRow(
       row({

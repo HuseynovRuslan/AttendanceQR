@@ -61,6 +61,9 @@ export function ReportsPage() {
     }
   }
 
+  // SEC-003: the offline columns only for a period that has any — for most companies most months, none.
+  const offline = report?.rows.some((r) => (r.offlineDays ?? 0) > 0) ?? false
+
   return (
     <div>
       <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -127,6 +130,9 @@ export function ReportsPage() {
                 <th className="num">Əlavə iş</th>
                 <th className="num">Tez çıxma</th>
                 <th className="num">Tez gəlmə</th>
+                {/* SEC-003: shown only when the period has offline days — the phone's clock wrote those times. */}
+                {offline && <th className="num" title="İnternetsiz skan edilib, sonra göndərilib — vaxt telefonun saatı ilədir">Oflayn gün</th>}
+                {offline && <th className="num" title="Vaxtı şübhəli, hələ yoxlanılmayıb — «Problemlər» bölməsində">Şübhəli oflayn</th>}
               </tr>
             </thead>
             <tbody>
@@ -146,11 +152,21 @@ export function ReportsPage() {
                   <td data-label="Əlavə iş" className="num mono">{fmtHM(r.overtimeHours)}</td>
                   <td data-label="Tez çıxma" className="num mono">{fmtHM(r.earlyLeaveHours)}</td>
                   <td data-label="Tez gəlmə" className="num mono">{fmtHM(r.earlyArriveHours)}</td>
+                  {offline && <td data-label="Oflayn gün" className="num mono">{r.offlineDays ?? 0}</td>}
+                  {offline && (
+                    <td
+                      data-label="Şübhəli oflayn"
+                      className="num mono"
+                      style={(r.offlineSuspectDays ?? 0) > 0 ? { color: 'var(--amber)', fontWeight: 800 } : undefined}
+                    >
+                      {(r.offlineSuspectDays ?? 0) > 0 ? `${r.offlineSuspectDays} !` : 0}
+                    </td>
+                  )}
                 </tr>
               ))}
               {report.rows.length === 0 && (
                 <tr>
-                  <td colSpan={14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
+                  <td colSpan={offline ? 16 : 14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                     Bu aralıqda məlumat yoxdur
                   </td>
                 </tr>
@@ -178,6 +194,8 @@ export function ReportsPage() {
                   <td className="num mono">{fmtHM(report.totals.overtimeHours)}</td>
                   <td className="num mono">{fmtHM(report.totals.earlyLeaveHours)}</td>
                   <td className="num mono">{fmtHM(report.totals.earlyArriveHours)}</td>
+                  {offline && <td className="num mono">{report.rows.reduce((n, r) => n + (r.offlineDays ?? 0), 0)}</td>}
+                  {offline && <td className="num mono">{report.rows.reduce((n, r) => n + (r.offlineSuspectDays ?? 0), 0)}</td>}
                 </tr>
               </tfoot>
             )}

@@ -31,6 +31,15 @@ export interface DayAttendanceRow {
   earlyDepartureReason?: string | null
   // True when captured offline and synced later — the time is the phone's clock (older backends omit).
   wasOffline?: boolean
+  /** SEC-003: when the server actually RECEIVED each offline side. Null for a side scanned online — its time IS the
+   *  server's. The record's own check-in/out time is the phone's clock; these sit beside it. Older backends omit. */
+  checkInReceivedAtUtc?: string | null
+  checkOutReceivedAtUtc?: string | null
+  /** Why each side's phone time is in doubt — OfflineScanFlag names; empty/null for an ordinary scan. */
+  checkInOfflineFlags?: OfflineScanFlag[] | null
+  checkOutOfflineFlags?: OfflineScanFlag[] | null
+  /** A doubtful offline time nobody has checked («Yoxlanıldı») or voided yet. */
+  offlineNeedsReview?: boolean
   /** Where the employee stood at check-in (scan position); null on older/admin records. */
   checkInLatitude?: number | null
   checkInLongitude?: number | null
@@ -120,6 +129,10 @@ export interface EmployeeReportRow {
   /** Ezamiyyət, apart from leave: on a trip the person WAS working, just away from a poster. */
   tripDays: number
   permissionDays: number
+  /** SEC-003: days with a scan synced from the offline queue (phone time), and of those the ones whose time is in
+   *  doubt and not yet checked. Older backends omit. */
+  offlineDays?: number
+  offlineSuspectDays?: number
 }
 
 export interface ReportTotals {
@@ -2140,6 +2153,8 @@ export interface TabelLegendItem {
 export interface TabelRow {
   /** Days of the month (1-based) the person corrected themselves — marked on the grid. */
   selfCorrectedDays?: number[] | null
+  /** SEC-003: days (1-based) recorded at a doubtful offline phone time nobody has checked yet — marked «!». */
+  offlineSuspectDays?: number[] | null
   employeeId: string
   employeeName: string
   position: string | null
@@ -2309,6 +2324,39 @@ export interface StuckDeviceRow {
 /** GET /api/reports/stuck-devices */
 export function getStuckDevices() {
   return apiRequest<StuckDeviceRow[] | { error: string }>('/api/reports/stuck-devices')
+}
+
+// --- doubtful offline records (SEC-003) ----------------------------------------
+// An offline scan is written at the phone's time, and the phone's clock is the person's to change. The server records
+// every such scan — a crew with no signal must never lose its day — and marks the ones whose time it cannot believe.
+// This list is those marks nobody has looked at: date-independent, like the stuck devices above.
+
+/** Why an offline scan's phone time is in doubt — the server's OfflineScanFlags, by name. */
+export type OfflineScanFlag = 'LateSync' | 'ClockSkew' | 'ClockBehindServer' | 'OnlineSinceScan'
+
+export interface OfflineSuspectRow {
+  recordId: string
+  employeeId: string
+  employeeName: string
+  locationName: string
+  /** The attendance day (yyyy-MM-dd). */
+  date: string
+  /** Each side: the phone's time (the record's), when the server received it (null = scanned online), and why. */
+  checkInAtUtc: string | null
+  checkInReceivedAtUtc: string | null
+  checkInFlags: OfflineScanFlag[]
+  checkOutAtUtc: string | null
+  checkOutReceivedAtUtc: string | null
+  checkOutFlags: OfflineScanFlag[]
+  /** An admin has since changed the times by hand — their name. */
+  manualBy: string | null
+  /** The requester's own record: they cannot check their own day. */
+  isOwn: boolean
+}
+
+/** GET /api/reports/offline-suspects */
+export function getOfflineSuspects() {
+  return apiRequest<OfflineSuspectRow[] | { error: string }>('/api/reports/offline-suspects')
 }
 
 /** «İşçi Statistikaları» — one person's figures over the period (finished days) plus today, live. */

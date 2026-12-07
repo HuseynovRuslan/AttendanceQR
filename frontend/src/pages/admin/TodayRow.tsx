@@ -5,6 +5,7 @@ import { StatusBadge, dayVisual } from '../../components/StatusBadge'
 import { FaceFlagBadge } from '../../components/FaceFlagBadge'
 import { IconCamera, IconClock, IconPencil } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
+import { offlineTitle } from '../../lib/offlineFlags'
 import { POOR_ACCURACY_METERS } from '../../lib/geo'
 import { initials, shiftHours, shiftTitle } from './todayShift'
 import { boardExitOf } from './exportRows'
@@ -207,12 +208,18 @@ function Row({
           </span>
         )}
         {r.wasOffline && (
+          // SEC-003: the tooltip puts the phone's time beside the server's for each offline side. A time the server
+          // doubts and nobody has checked reads «şübhəli» — it is on «Problemlər» to be checked or voided.
           <span
             className="tag"
-            title="Oflayn qeydə alınıb — vaxt telefonun saatı ilədir"
-            style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--amber)' }}
+            title={offlineTitle(r)}
+            style={{
+              marginLeft: 6,
+              background: r.offlineNeedsReview ? 'var(--clay-bg, #fde2d6)' : 'var(--amber-bg)',
+              color: r.offlineNeedsReview ? 'var(--clay)' : 'var(--amber)',
+            }}
           >
-            📴 oflayn
+            {r.offlineNeedsReview ? '⚠️ şübhəli oflayn' : '📴 oflayn'}
           </span>
         )}
         <PlaceTags accuracy={r.checkInAccuracyMeters} mock={r.checkInMockLocation} />

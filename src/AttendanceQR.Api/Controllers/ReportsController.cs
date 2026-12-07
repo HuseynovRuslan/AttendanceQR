@@ -394,4 +394,18 @@ public class ReportsController : ControllerBase
         return Ok(rows);
     }
 
+    // GET /api/reports/offline-suspects — SEC-003: records whose offline (phone) time is in doubt and that nobody has
+    // checked or voided yet, each side with the phone's time, the server's receipt and why. Date-independent like the
+    // stuck-device register: an unchecked one stays on top of «Problemlər» until somebody acts on it.
+    [Permission(AccessPermissions.AttendanceView, LegacyRoles = "Admin,Manager")]
+    [HttpGet("offline-suspects")]
+    public async Task<IActionResult> OfflineSuspects()
+    {
+        var (access, rows) = await _reports.GetOfflineSuspectsAsync(
+            User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
+        if (access == ReportAccess.Forbidden)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
+        return Ok(rows);
+    }
+
 }

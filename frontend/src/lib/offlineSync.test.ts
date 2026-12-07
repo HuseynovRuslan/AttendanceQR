@@ -191,7 +191,35 @@ describe('draining the offline queue', () => {
     expect((apiRequest.mock.calls[0][1] as { body: unknown }).body).toEqual({
       qrToken: 't', deviceFingerprint: 'fp', latitude: 40, longitude: 49,
       clientScanId: 'legacy', clientTimestampUtc: legacy.clientTimestampUtc, offline: true,
+      // SEC-003: the phone's clock as it sends goes with every replay, the old ones too — it only marks, never refuses.
+      clientSentAtUtc: expect.any(String),
     })
+  })
+
+  it('SEC-003: sends the phone clock at send time and the server time seen before the tap', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-07T10:00:00Z'))
+      queue.push({ ...item('dated'), clientTimestampUtc: '2026-12-05T04:55:00.000Z', lastServerTimeUtc: '2026-12-06T18:00:00.000Z' })
+      apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckIn' } })
+      await syncOfflineScans()
+      const body = (apiRequest.mock.calls[0][1] as { body: Record<string, unknown> }).body
+      // The record time is still the phone's — nothing about it changes; the two new fields sit beside it.
+      expect(body.clientTimestampUtc).toBe('2026-12-05T04:55:00.000Z')
+      expect(body.clientSentAtUtc).toBe('2026-12-07T10:00:00.000Z')
+      expect(body.lastServerTimeUtc).toBe('2026-12-06T18:00:00.000Z')
+      expect(body.offline).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('SEC-003: sends no lastServerTimeUtc for a phone that had never reached the server', async () => {
+    queue.push(item('fresh'))
+    apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckIn' } })
+    await syncOfflineScans()
+    const body = (apiRequest.mock.calls[0][1] as { body: Record<string, unknown> }).body
+    expect('lastServerTimeUtc' in body).toBe(false)
   })
 
   it('keeps every scan: a sent one is archived as sent, a refused one with its reason', async () => {

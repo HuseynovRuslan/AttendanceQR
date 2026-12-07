@@ -74,6 +74,13 @@ public interface IReportQueryService
         Guid requesterId, EmployeeRole role, CancellationToken ct = default);
 
     /// <summary>
+    /// SEC-003: records whose offline (phone) time is in doubt and that nobody has checked or voided yet — the list at the
+    /// top of «Problemlər». Same scope as the other reports.
+    /// </summary>
+    Task<(ReportAccess Access, IReadOnlyList<OfflineSuspectRow> Rows)> GetOfflineSuspectsAsync(
+        Guid requesterId, EmployeeRole role, CancellationToken ct = default);
+
+    /// <summary>
     /// Payroll for the period on the fixed-monthly-salary model: each employee's salary, minus a
     /// per-day share for every unexcused absence. Built on top of <see cref="GetSummaryAsync"/>, so it
     /// shares the same scope authority and day-counting.
@@ -796,6 +803,9 @@ public sealed class ReportQueryService : IReportQueryService
         // Fast lookup of the computed day per (employee, date).
         var byKey = dayRows.ToDictionary(r => (r.EmployeeId, r.Date));
 
+        // SEC-003: the days whose offline (phone) time nobody has checked yet — «!» on those cells.
+        var offlineDays = await OfflineDaysAsync(from, to, employeeIds, ct);
+
         // Company holidays, for the flexible norm: a bayram is not a day anybody is expected to make hours on.
         var monthHolidays = await _db.NonWorkingDays
             .Where(n => n.Date >= weekFrom && n.Date <= weekTo)
@@ -994,7 +1004,8 @@ public sealed class ReportQueryService : IReportQueryService
                 flexCells,
                 anyNorm ? Math.Round(normMinutes / 60.0, 1) : null,
                 normWeeks,
-                normWeeks is { Count: > 0 } ? normWeeks[^1].NormHours : null));
+                normWeeks is { Count: > 0 } ? normWeeks[^1].NormHours : null,
+                OfflineSuspectDays: SuspectDaysOf(offlineDays, e.Id)));
         }
 
         // Overlay admin-declared non-working days (bayram) as B, on the cells that are otherwise empty
@@ -1337,6 +1348,9 @@ public sealed class ReportQueryService : IReportQueryService
         // distinction (GetDashboardAsync); the report it shares its rows with never did.
         var todayLocal = LocalToday();
 
+        // SEC-003: which of these days rest on a phone's clock, and which of those nobody has checked yet.
+        var offlineDays = await OfflineDaysAsync(from, to, reportEmployeeIds, ct);
+
         var grouped = rows
             .GroupBy(x => new { x.EmployeeId, x.FullName })
             .Select(g => new EmployeeReportRow(
@@ -1384,7 +1398,10 @@ public sealed class ReportQueryService : IReportQueryService
                     && !IsScheduledDay(x.EmployeeId, x.Date)),
                 PaperEmployer: scheduleOf.GetValueOrDefault(g.Key.EmployeeId)?.PaperEmployer,
                 PaperSite: scheduleOf.GetValueOrDefault(g.Key.EmployeeId)?.PaperSite,
-                PendingDays: g.Count(x => x.Status == DailySummaryStatus.Absent && x.Pending)))
+                PendingDays: g.Count(x => x.Status == DailySummaryStatus.Absent && x.Pending),
+                OfflineDays: g.Select(x => x.Date).Distinct().Count(d => offlineDays.ContainsKey((g.Key.EmployeeId, d))),
+                OfflineSuspectDays: g.Select(x => x.Date).Distinct()
+                    .Count(d => offlineDays.TryGetValue((g.Key.EmployeeId, d), out var suspect) && suspect)))
             .OrderBy(r => r.EmployeeName)
             .ToList();
 
@@ -1697,7 +1714,12 @@ public sealed class ReportQueryService : IReportQueryService
                     d.Computed.WorkedMinutes,
                     // How sure the phone was of its place, and whether the app caught a mock-location app (P1-3, P1-6).
                     d.Record?.CheckInAccuracyMeters, d.Record?.CheckOutAccuracyMeters,
-                    d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation);
+                    d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation,
+                    // SEC-003: the server's receipt beside each offline (phone) time, and what is in doubt about it.
+                    d.Record?.CheckInReceivedAtUtc, d.Record?.CheckOutReceivedAtUtc,
+                    d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckInOfflineFlags),
+                    d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckOutOfflineFlags),
+                    d.Record?.OfflineNeedsReview ?? false);
             })
             .OrderBy(r => r.EmployeeName)
             .ToList();
@@ -1850,6 +1872,7 @@ public sealed class ReportQueryService : IReportQueryService
             // logged as CheckInRejected was a check-OUT attempt mislabelled "Giriş".
             AuditEventType.CheckInRejected => "Scan",
             AuditEventType.CheckInOutsideFence => "Scan",
+            AuditEventType.OfflineScanSuspicious => "Scan",
             AuditEventType.CheckOutRejected => "CheckOut",
             _ => "Device"
         };
@@ -1870,7 +1893,10 @@ public sealed class ReportQueryService : IReportQueryService
             .Where(a => a.EventType is AuditEventType.CheckInRejected
                 or AuditEventType.CheckOutRejected
                 or AuditEventType.ScanBlockedOnDevice
-                or AuditEventType.CheckInOutsideFence)
+                or AuditEventType.CheckInOutsideFence
+                // SEC-003: recorded, not refused — but at a phone time that is in doubt. Its detail says which side,
+                // the day, both times and why; the list above the table is where it is checked or voided.
+                or AuditEventType.OfflineScanSuspicious)
             .Where(a => InScope(a.EmployeeId))
             .Select(a =>
             {
@@ -2247,6 +2273,96 @@ public sealed class ReportQueryService : IReportQueryService
         return (ReportAccess.Allowed, new ShiftMismatchReport(days, judged, rows));
     }
 
+
+    /// <summary>How far back the «Problemlər» list looks for an unchecked offline record: twice the thirty days an
+    /// offline scan may still arrive in, so the last scan the window lets through has a month to be looked at.</summary>
+    internal const int OfflineSuspectLookbackDays = 60;
+
+    public async Task<(ReportAccess Access, IReadOnlyList<OfflineSuspectRow> Rows)> GetOfflineSuspectsAsync(
+        Guid requesterId, EmployeeRole role, CancellationToken ct = default)
+    {
+        // Enforced (Phase 5): the role the model gives for this report; today's role otherwise.
+        role = await LocationScopeRules.EffectiveRoleAsync(_db, requesterId, role, AccessPermissions.AttendanceView, ct);
+        if (role == EmployeeRole.Employee)
+            return (ReportAccess.Forbidden, []);
+
+        var (access, employees) = await ScopedEmployeesAsync(null, requesterId, role, ct);
+        if (access == ReportAccess.Forbidden)
+            return (ReportAccess.Forbidden, []);
+        var names = employees.ToDictionary(e => e.Id, e => (e.FullName, e.LocationId));
+        var ids = names.Keys.ToList();
+        var since = LocalToday().AddDays(-OfflineSuspectLookbackDays);
+
+        // The partial index IX_AttendanceRecords_OfflineToReview is exactly this filter.
+        var records = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => (r.CheckInOfflineFlags != OfflineScanFlags.None || r.CheckOutOfflineFlags != OfflineScanFlags.None)
+                        && r.OfflineReviewedAtUtc == null && r.VoidedAtUtc == null
+                        && r.AttendanceDate >= since && ids.Contains(r.EmployeeId))
+            .ToListAsync(ct);
+        if (records.Count == 0)
+            return (ReportAccess.Allowed, []);
+
+        var manualIds = records.Where(r => r.ManualByEmployeeId != null).Select(r => r.ManualByEmployeeId!.Value).Distinct().ToList();
+        var manualNames = manualIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Employees.AsNoTracking().Where(e => manualIds.Contains(e.Id))
+                .ToDictionaryAsync(e => e.Id, e => e.FullName, ct);
+        var locationNames = await _db.Locations.AsNoTracking().ToDictionaryAsync(l => l.Id, l => l.Name, ct);
+
+        var rows = records
+            // Newest arrival first: what came in last is what nobody has seen yet.
+            .OrderByDescending(r => Max(r.CheckInReceivedAtUtc, r.CheckOutReceivedAtUtc) ?? r.SubmittedAtUtc)
+            .ThenBy(r => r.AttendanceDate)
+            .Select(r => new OfflineSuspectRow(
+                r.Id, r.EmployeeId,
+                names.TryGetValue(r.EmployeeId, out var who) ? who.FullName : "(naməlum)",
+                // The branch the scan was recorded at — that is where the poster was.
+                locationNames.GetValueOrDefault(r.LocationId, "—"),
+                r.AttendanceDate,
+                r.CheckInAtUtc, r.CheckInReceivedAtUtc, OfflineScanRules.Names(r.CheckInOfflineFlags),
+                r.CheckOutAtUtc, r.CheckOutReceivedAtUtc, OfflineScanRules.Names(r.CheckOutOfflineFlags),
+                r.ManualByEmployeeId is Guid by ? manualNames.GetValueOrDefault(by, "—") : null,
+                IsOwn: r.EmployeeId == requesterId))
+            .ToList();
+        return (ReportAccess.Allowed, rows);
+
+        static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
+    }
+
+    /// <summary>
+    /// SEC-003: per (employee, day) in [from..to], whether the day has a record scanned offline (the key is there) and
+    /// whether one of them is in doubt and still unchecked (the value). Voided records count for neither — a voided day
+    /// is already decided. One query for the whole range.
+    /// </summary>
+    private async Task<Dictionary<(Guid EmployeeId, DateOnly Date), bool>> OfflineDaysAsync(
+        DateOnly from, DateOnly to, IReadOnlyCollection<Guid> employeeIds, CancellationToken ct)
+    {
+        var result = new Dictionary<(Guid, DateOnly), bool>();
+        if (employeeIds.Count == 0)
+            return result;
+        var ids = employeeIds.ToList();
+        var offline = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.WasOffline && r.VoidedAtUtc == null
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate, r.CheckInOfflineFlags, r.CheckOutOfflineFlags, r.OfflineReviewedAtUtc })
+            .ToListAsync(ct);
+        foreach (var r in offline)
+        {
+            var suspect = (r.CheckInOfflineFlags | r.CheckOutOfflineFlags) != OfflineScanFlags.None
+                          && r.OfflineReviewedAtUtc is null;
+            var key = (r.EmployeeId, r.AttendanceDate);
+            result[key] = (result.TryGetValue(key, out var already) && already) || suspect;
+        }
+        return result;
+    }
+
+    /// <summary>The 1-based days of the month with an unchecked doubtful offline time, or null when there are none.</summary>
+    private static IReadOnlyList<int>? SuspectDaysOf(Dictionary<(Guid EmployeeId, DateOnly Date), bool> offlineDays, Guid employeeId)
+    {
+        var days = offlineDays.Where(kv => kv.Value && kv.Key.EmployeeId == employeeId)
+            .Select(kv => kv.Key.Date.Day).Order().ToList();
+        return days.Count == 0 ? null : days;
+    }
 
     public async Task<(ReportAccess Access, IReadOnlyList<StuckDeviceRow> Rows)> GetStuckDevicesAsync(
         Guid requesterId, EmployeeRole role, CancellationToken ct = default)

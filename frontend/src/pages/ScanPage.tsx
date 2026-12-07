@@ -17,6 +17,7 @@ import { successFeedback, errorFeedback, savedFeedback, primeFeedbackOnGesture }
 import { sendOwnQueueFirst } from '../lib/offlineSync'
 import { handOverLeftScan, noteLeftScanSending } from '../lib/leftScan'
 import { mockLocationNow } from '../lib/mockLocation'
+import { lastServerTime } from '../lib/serverClock'
 import { getDeviceFingerprint } from '../lib/device'
 import { deviceRefusalCopy } from '../lib/deviceRefusal'
 import { shouldShowPushGate } from '../lib/push'
@@ -1761,6 +1762,9 @@ export function ScanPage() {
     // a second check-in. clientTimestampUtc is only used by the server if the scan syncs offline.
     const clientScanId = crypto.randomUUID()
     const clientTimestampUtc = new Date().toISOString()
+    // SEC-003: the newest server time the phone had seen BEFORE this tap — read now, because the online try below may
+    // bring a newer one. Travels with the scan if it is queued; the server compares the scan's time with it.
+    const serverSeenUtc = lastServerTime()
     // Set once the employee has answered «bəli, çıxıram». Travels with the scan, online or queued —
     // soon after arriving the server takes a check-out only with it (EarlyCheckOutRules).
     let confirmEarlyCheckOut = false
@@ -1869,6 +1873,7 @@ export function ScanPage() {
           longitude: coords.longitude,
           photoBase64: photoBase64 ?? undefined,
           clientTimestampUtc,
+          ...(serverSeenUtc ? { lastServerTimeUtc: serverSeenUtc } : {}),
           queuedAtMs: Date.now(),
           // Stamp WHOSE scan this is. The queue is device storage, not session storage, so on a
           // shared site phone the next person to sign in would otherwise replay this as their own.

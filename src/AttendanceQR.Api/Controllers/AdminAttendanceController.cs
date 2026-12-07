@@ -713,6 +713,58 @@ public class AdminAttendanceController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// SEC-003: «Yoxlanıldı» — somebody looked at an offline record whose phone time was in doubt (OfflineScanFlags) and
+    /// accepts it. Nothing about the day changes: the times stand, the day was already counted as they say, and the
+    /// reasons stay on the record for whoever reads it later. Only the record leaves the «Problemlər» list and the
+    /// tabel's «!» goes. A record judged false is voided instead (void-fraud), which keeps the selfie and the day reads
+    /// Qayıb; a wrong time is corrected with the edit beside this one.
+    ///
+    /// Who may: whoever may correct the day (attendance.correct, in their own branches) — and never on their own day,
+    /// the rule every write here keeps. A NEW doubtful side arriving later (a check-out synced after the check-in was
+    /// checked) opens the record again, so this answers for the scans that existed when it was pressed.
+    /// </summary>
+    [Permission(AccessPermissions.AttendanceCorrect)]
+    [HttpPost("{recordId:guid}/offline-review")]
+    public async Task<IActionResult> OfflineReview(
+        Guid recordId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AttendanceCorrectionRequest? request)
+    {
+        var ct = HttpContext.RequestAborted;
+        var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
+        if (record is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (OwnDay(record.EmployeeId) is { } own)
+            return own;
+        if (!await LocationScopeRules.CanManageEmployeeAsync(
+                _db, User.EmployeeId(), User.Role(), record.EmployeeId, ct))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
+        if ((record.CheckInOfflineFlags | record.CheckOutOfflineFlags) == OfflineScanFlags.None)
+            return Conflict(new { error = "NotSuspicious" });
+        if (record.VoidedAtUtc is not null)
+            return Conflict(new { error = "AlreadyVoided" });
+        // Pressed twice, or by two admins at once: the first one stands, and saying so is not an error worth a red card.
+        if (record.OfflineReviewedAtUtc is not null)
+            return Ok(new { reviewed = recordId, at = record.OfflineReviewedAtUtc, already = true });
+
+        var requesterId = User.EmployeeId();
+        record.OfflineReviewedAtUtc = DateTime.UtcNow;
+        record.OfflineReviewedByEmployeeId = requesterId;
+        var note = CorrectionReason.Clean(request?.Reason);
+        _db.AuditLogs.Add(new AuditLog
+        {
+            EmployeeId = record.EmployeeId,
+            EventType = AuditEventType.RecordEditedByAdmin,
+            // «Səbəb:» like every other line here, so one search finds them all; the reasons as they were when checked.
+            Reason = Cap($"Offline time reviewed by {requesterId}: {record.AttendanceDate:yyyy-MM-dd} "
+                         + $"giriş {record.CheckInAtUtc:HH:mm} UTC ({record.CheckInOfflineFlags}), "
+                         + $"çıxış {(record.CheckOutAtUtc is DateTime outAt ? outAt.ToString("HH:mm") : "—")} UTC ({record.CheckOutOfflineFlags})"
+                         + (note is null ? "" : $". Səbəb: {note}")),
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        });
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { reviewed = recordId, at = record.OfflineReviewedAtUtc, already = false });
+    }
+
     /// <summary>Undo of the above. It exists because the judgement being undone is a judgement about
     /// a photograph of a face, and people get those wrong.</summary>
     [Permission(AccessPermissions.AttendanceFraud)]

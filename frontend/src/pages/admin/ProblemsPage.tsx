@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { getStuckDevices, getProblems, type ProblemRow, type ProblemsReport , type StuckDeviceRow } from '../../api/admin'
 import { ProblemsMap, parseRejectPoints } from './ProblemsMap'
+import { OfflineSuspectsCard } from './OfflineSuspectsCard'
 import { IconX } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
 import { companyDate } from '../../lib/att'
@@ -38,6 +39,9 @@ const REASON: Record<string, { label: string; cls: string; blocking?: boolean }>
   // this screen already splits off as the detail — without it the row is unactionable.
   OfflineRejected: { label: 'Oflayn skan qəbul edilmədi', cls: 'bg-red-100 text-red-700', blocking: true },
   OfflineExpired: { label: 'Oflayn skan gec göndərildi', cls: 'bg-red-100 text-red-700', blocking: true },
+  // SEC-003: RECORDED, not refused — at a phone time the server cannot believe. Not blocking: the day exists. The card
+  // above the table lists the ones nobody has checked; this row is the history, with both times in its detail.
+  OfflineSuspicious: { label: 'Şübhəli oflayn vaxt — qeydə alınıb', cls: 'bg-amber-100 text-amber-700' },
   // The server itself failed on the scan (a bug, not the employee). Reported by the phone, because a server that throws
   // writes no row of its own. The queued one was retried for an hour first, then set aside so it stopped holding the
   // person's later scans; its day has to be entered by hand.
@@ -258,6 +262,8 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
           </details>
         </div>
       )}
+
+      <OfflineSuspectsCard />
 
       <div className="chip-row" style={{ marginBottom: 14 }}>
         <span className={`chip${from === todayLocal() ? ' active' : ''}`} onClick={() => setRange(1)}>Bu gün</span>
