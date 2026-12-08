@@ -4,7 +4,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AttendanceQR.Api.SiteVisits;
 
-/// <summary>What the screens are sent about site visits. Never the photo — that is a separate, flagged-only request.</summary>
+/// <summary>What the screens are sent about site visits. Never the photo — that is a separate request, refused for a
+/// verified visit nobody has to decide (SiteVisitRules.PhotoMayBeShown).</summary>
 public static class SiteVisitViews
 {
     public sealed record View(
@@ -20,7 +21,8 @@ public static class SiteVisitViews
         string FaceStatus,
         int? FaceScore,
         string Review, string? ReviewedByName, DateTime? ReviewedAtUtc, string? ReviewNote,
-        // The selfie is still kept, and this visit is one whose photo may be looked at (flagged or decided).
+        // The selfie is still kept, and this visit is one whose photo may be looked at: the face check has not confirmed
+        // it (still waiting, or no match), it arrived late, or a manager has decided it (SiteVisitRules.PhotoMayBeShown).
         bool PhotoAvailable,
         // The selfie was there and has aged out of the retention period.
         bool PhotoExpired,
