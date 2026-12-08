@@ -291,18 +291,56 @@ public class ReferencePhotoResetAuditTests
     }
 
     [Fact]
-    public async Task A_reason_full_of_characters_json_escapes_still_fits_the_column()
+    public async Task A_reason_full_of_characters_json_escapes_is_refused_rather_than_cut()
     {
-        // 300 of «<» is 1800 characters of JSON. A row that does not fit fails the save — the reset with it.
+        // 300 of «<» is 1800 characters of JSON: it cannot fit the 1000-character column, and cutting it would keep a
+        // reason the admin never wrote. Refused before anything is cleared.
+        using var w = new World();
+        var (person, key) = w.Person();
+
+        var result = await w.Admin().ResetReferencePhoto(person, Why(new string('<', 300)));
+
+        Assert.Equal("ReasonTooLong", Prop(result, "error"));
+        Assert.Equal(key, w.KeyOf(person));
+        Assert.Empty(w.Rows());
+    }
+
+    [Fact]
+    public async Task An_accepted_reason_is_never_cut_however_often_the_row_is_updated()
+    {
+        // The longest reason the endpoint accepts — as many JSON-escaped characters as still fit — goes through a failed
+        // delete, a failed retry and being given up: every update makes the row longer, and the reason stays whole.
         using var w = new World();
         var (person, _) = w.Person();
+        var reason = Enumerable.Range(0, 301)
+            .Select(k => new string('"', k) + new string('ə', ReferencePhotoAudit.MaxReasonLength - k))
+            .Last(r => ReferencePhotoAudit.ReasonFits(r, 1000));
+        Assert.Contains('"', reason);
+        w.Store.Down = true;
 
-        Assert.IsType<OkObjectResult>(await w.Admin().ResetReferencePhoto(person, Why(new string('<', 300))));
+        Assert.IsType<OkObjectResult>(await w.Admin().ResetReferencePhoto(person, Why(reason)));
+        await w.RetryAsync(DateTime.UtcNow.AddDays(1));
+        w.SetCreatedAt(w.Rows().Single().Row.Id, DateTime.UtcNow.AddDays(-(ReferencePhotoAudit.RetryDays + 1)));
+        await w.RetryAsync(DateTime.UtcNow);
 
         var (row, entry) = Assert.Single(w.Rows());
+        Assert.Equal((ReferencePhotoAudit.Photo.Abandoned, 2), (entry.Photo, entry.Tries));
+        Assert.Equal(reason, entry.Why);
         Assert.True(row.Reason!.Length <= 1000, $"{row.Reason.Length} characters");
-        Assert.EndsWith("…", entry.Why);
-        Assert.Equal(ReferencePhotoAudit.Photo.Deleted, entry.Photo);
+    }
+
+    [Fact]
+    public void A_row_that_could_not_fit_is_cut_to_the_column_as_a_last_resort()
+    {
+        // Never reached through the endpoints (ReasonFits refuses first); kept so a save can never fail on the column.
+        var entry = new ReferencePhotoAudit.Entry(1, ReferencePhotoAudit.Actions.Reset, TenantId, Guid.NewGuid(), Guid.NewGuid(),
+            null, ReferencePhotoAudit.Via.AdminReset, new string('<', 300), null, 1, ReferencePhotoAudit.Results.Cleared,
+            ReferencePhotoAudit.Photo.Pending, "reference/a/b.jpg", 0, null);
+
+        var json = ReferencePhotoAudit.Serialize(entry, 1000);
+
+        Assert.True(json.Length <= 1000, $"{json.Length} characters");
+        Assert.EndsWith("…", ReferencePhotoAudit.Parse(json)!.Why);
     }
 
     // ─── everyone ────────────────────────────────────────────────────────────────────────────────

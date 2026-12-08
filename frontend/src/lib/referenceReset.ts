@@ -29,7 +29,9 @@ export function resetRefusalText(error: string | undefined): string {
     case 'ReasonRequired':
       return 'Səbəbi yazın'
     case 'ReasonTooLong':
-      return `Səbəb ${REFERENCE_REASON_MAX} simvoldan uzun ola bilməz`
+      return `Səbəb çox uzundur: ${REFERENCE_REASON_MAX} simvola qədər yazın (dırnaq və < > kimi işarələr daha çox yer tutur)`
+    case 'ReferenceChanged':
+      return 'Bu arada referans dəyişib — heç nə sıfırlanmadı. Səhifəni yeniləyib yenidən baxın.'
     case 'ExpectedCountRequired':
       return 'İşçi sayı təsdiqlənməyib'
     case 'EmployeeNotFound':

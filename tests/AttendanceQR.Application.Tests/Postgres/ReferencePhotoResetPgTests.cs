@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Claims;
 using AttendanceQR.Api;
 using AttendanceQR.Api.Contracts;
@@ -11,6 +12,7 @@ using AttendanceQR.Infrastructure.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -66,12 +68,34 @@ public class ReferencePhotoResetPgTests
         ReferencePhotoKey = key, ReferencePhotoTakenAtUtc = key is null ? null : DateTime.UtcNow.AddDays(-3),
     };
 
-    private static AppDbContext Context(PgDatabase database)
+    private static AppDbContext Context(PgDatabase database, params IInterceptor[] interceptors)
     {
         var tenant = new TenantContext();
         tenant.Resolve(TenantId);
-        return database.Context(tenant);
+        return database.Context(tenant, interceptors);
     }
+
+    /// <summary>Another session changes a reference right after this request has read it — inside the window between the
+    /// read and the clear — the way another admin's reset followed by a re-seed from the next check-in would.</summary>
+    private sealed class ChangeAfterRead(PgDatabase database, Guid employeeId, string newKey) : DbCommandInterceptor
+    {
+        private int _done;
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("FROM \"Employees\"") && Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                await using var other = Context(database);
+                await other.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE \"Employees\" SET \"ReferencePhotoKey\" = {newKey} WHERE \"Id\" = {employeeId}", ct);
+            }
+            return result;
+        }
+    }
+
+    private static object? Prop(IActionResult result, string name)
+        => (result as ObjectResult)?.Value?.GetType().GetProperty(name)?.GetValue((result as ObjectResult)!.Value);
 
     private static AdminController Admin(AppDbContext db, Guid adminId, ReferenceStore store) => new(
         db, Options.Create(new InvitationOptions()), new PasswordHasher(),
@@ -108,6 +132,14 @@ public class ReferencePhotoResetPgTests
         WHEN (OLD."ReferencePhotoKey" IS DISTINCT FROM NEW."ReferencePhotoKey") EXECUTE FUNCTION qrlog_test_refuse();
         """;
 
+    /// <summary>The database's refusal reaches the caller: through SaveChanges as a DbUpdateException (the audit row), or
+    /// straight from the conditional clear's own statement as the PostgresException itself.</summary>
+    private static async Task AssertRefusedAsync(Func<Task<IActionResult>> reset)
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(reset);
+        Assert.True(ex is DbUpdateException or Npgsql.PostgresException, ex.GetType().Name);
+    }
+
     private static async Task AssertNothingMovedAsync(Seeded s, ReferenceStore store)
     {
         await using var db = Context(s.Database);
@@ -126,7 +158,7 @@ public class ReferencePhotoResetPgTests
         var store = new ReferenceStore();
 
         await using (var db = Context(s.Database))
-            await Assert.ThrowsAnyAsync<DbUpdateException>(
+            await AssertRefusedAsync(
                 () => Admin(db, s.AdminId, store).ResetReferencePhoto(s.People[0].Id, new ReferenceResetRequest("Səhv üz")));
 
         await AssertNothingMovedAsync(s, store);
@@ -140,7 +172,7 @@ public class ReferencePhotoResetPgTests
         var store = new ReferenceStore();
 
         await using (var db = Context(s.Database))
-            await Assert.ThrowsAnyAsync<DbUpdateException>(
+            await AssertRefusedAsync(
                 () => Admin(db, s.AdminId, store).ResetReferencePhoto(s.People[0].Id, new ReferenceResetRequest("Səhv üz")));
 
         await AssertNothingMovedAsync(s, store);
@@ -154,7 +186,7 @@ public class ReferencePhotoResetPgTests
         var store = new ReferenceStore();
 
         await using (var db = Context(s.Database))
-            await Assert.ThrowsAnyAsync<DbUpdateException>(
+            await AssertRefusedAsync(
                 () => Admin(db, s.AdminId, store).ResetAllReferencePhotos(new ReferenceResetAllRequest("Təmizlik", 3)));
 
         await AssertNothingMovedAsync(s, store);
@@ -168,10 +200,58 @@ public class ReferencePhotoResetPgTests
         var store = new ReferenceStore();
 
         await using (var db = Context(s.Database))
-            await Assert.ThrowsAnyAsync<DbUpdateException>(
+            await AssertRefusedAsync(
                 () => Admin(db, s.AdminId, store).ResetAllReferencePhotos(new ReferenceResetAllRequest("Təmizlik", 3)));
 
         await AssertNothingMovedAsync(s, store);
+    }
+
+    [PgFact]
+    public async Task A_reference_that_changed_after_it_was_read_is_neither_cleared_nor_recorded()
+    {
+        // Without the condition the clear would null the picture the person just got, and the row would name the old one:
+        // the new picture would be named by nothing and never deleted.
+        await using var s = await SeedAsync(1);
+        var store = new ReferenceStore();
+        var id = s.People[0].Id;
+        var reseeded = $"reference/{id}/{Guid.NewGuid():N}.jpg";
+
+        await using (var db = Context(s.Database, new ChangeAfterRead(s.Database, id, reseeded)))
+        {
+            var result = await Admin(db, s.AdminId, store).ResetReferencePhoto(id, new ReferenceResetRequest("Səhv üz"));
+            Assert.IsType<ConflictObjectResult>(result);
+            Assert.Equal("ReferenceChanged", Prop(result, "error"));
+        }
+
+        await using var check = Context(s.Database);
+        Assert.Equal(reseeded, await check.Employees.AsNoTracking().Where(e => e.Id == id).Select(e => e.ReferencePhotoKey).SingleAsync());
+        Assert.Equal(0, await check.AuditLogs.CountAsync(a => a.EventType == AuditEventType.ReferencePhotoReset));
+        Assert.Equal(0, store.Calls);
+    }
+
+    [PgFact]
+    public async Task A_reset_of_everyone_is_refused_when_a_reference_changed_after_it_was_read()
+    {
+        await using var s = await SeedAsync(3);
+        var store = new ReferenceStore();
+        var changed = s.People[1].Id;
+        var reseeded = $"reference/{changed}/{Guid.NewGuid():N}.jpg";
+
+        await using (var db = Context(s.Database, new ChangeAfterRead(s.Database, changed, reseeded)))
+        {
+            var result = await Admin(db, s.AdminId, store).ResetAllReferencePhotos(new ReferenceResetAllRequest("Təmizlik", 3));
+            Assert.IsType<ConflictObjectResult>(result);
+            Assert.Equal("CountChanged", Prop(result, "error"));
+            Assert.Equal(3, Prop(result, "count"));
+        }
+
+        await using var check = Context(s.Database);
+        var expected = new[] { s.People[0].Key, reseeded, s.People[2].Key };
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(expected[i],
+                await check.Employees.AsNoTracking().Where(e => e.Id == s.People[i].Id).Select(e => e.ReferencePhotoKey).SingleAsync());
+        Assert.Equal(0, await check.AuditLogs.CountAsync(a => a.EventType == AuditEventType.ReferencePhotoReset));
+        Assert.Equal(0, store.Calls);
     }
 
     [PgFact]

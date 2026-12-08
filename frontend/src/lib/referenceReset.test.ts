@@ -27,6 +27,7 @@ describe('reference reset rules', () => {
   it('says why the server refused', () => {
     expect(resetRefusalText('ReasonRequired')).toBe('Səbəbi yazın')
     expect(resetRefusalText('ReasonTooLong')).toMatch(/300/)
+    expect(resetRefusalText('ReferenceChanged')).toMatch(/heç nə sıfırlanmadı/)
     expect(resetRefusalText(undefined)).toBe('Referans sıfırlanmadı')
   })
 })

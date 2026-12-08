@@ -34,11 +34,12 @@ export function ReferenceResetDialog({ name, count, busy, error, notice, onCance
   const canSend = !busy && problem === null && confirmed
 
   return (
+    // No close on a backdrop click: a stray click, or a text selection dragged past the card, would throw away the
+    // reason and the typed number. «Ləğv et» closes it.
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="ref-reset-title"
-      onClick={busy ? undefined : onCancel}
       style={{
         position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center',
         justifyContent: 'center', zIndex: 100, padding: 20,
@@ -47,7 +48,6 @@ export function ReferenceResetDialog({ name, count, busy, error, notice, onCance
       <form
         className="card card-pad"
         style={{ maxWidth: 480, width: '100%' }}
-        onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault()
           setTouched(true)

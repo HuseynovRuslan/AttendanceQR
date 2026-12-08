@@ -119,6 +119,21 @@ public static class ReferencePhotoAudit
         return Regex.Replace(reason.Trim(), @"\s+", " ");
     }
 
+    /// <summary>
+    /// Does <paramref name="why"/> fit the row at its longest — every field the deletion fills in later at its widest
+    /// (abandoned, tries, a timestamp), the longer route, a key longer than any stored? Checked before anything is
+    /// cleared, so a reason the endpoint accepts is never cut afterwards when the row is updated; one full of characters
+    /// JSON must escape (each «"» or «&lt;» takes six) is refused instead.
+    /// </summary>
+    public static bool ReasonFits(string why, int max)
+    {
+        var route = new[] { Via.AdminReset, Via.AdminResetAll }.Select(v => v.Split(" · ")[0]).MaxBy(r => r.Length)!;
+        var widest = new Entry(1, Actions.ResetAll, Guid.Empty, Guid.Empty, Guid.Empty, Guid.Empty, route, why, Guid.Empty,
+            int.MaxValue, Results.Cleared, Photo.Abandoned, new string('k', 128), int.MaxValue,
+            DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc));
+        return JsonSerializer.Serialize(widest, Json).Length <= max;
+    }
+
     /// <summary>Is this a key the reset may delete? Only reference pictures — never a check-in selfie, a work photo or an
     /// avatar, whatever a row ends up naming.</summary>
     public static bool IsReferenceKey(string key) =>

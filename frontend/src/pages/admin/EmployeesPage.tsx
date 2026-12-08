@@ -1018,56 +1018,70 @@ export function EmployeesPage() {
   async function onResetAllReferences() {
     setError(null)
     setRefBusy(true)
-    const { status, data } = await getReferencePhotoSummary()
-    setRefBusy(false)
-    if (status !== 200 || !data) {
-      setError('Referansı olan işçilərin sayı alınmadı')
-      return
+    try {
+      const { status, data } = await getReferencePhotoSummary()
+      if (status !== 200 || !data) {
+        setError('Referansı olan işçilərin sayı alınmadı')
+        return
+      }
+      if (data.withReference === 0) {
+        setOk('Referans şəkli olan işçi yoxdur — sıfırlanacaq heç nə yoxdur.')
+        return
+      }
+      setRefDialog({ employee: null, count: data.withReference, error: null, notice: null })
+    } catch {
+      setError('Bağlantı kəsildi — referansı olan işçilərin sayı alınmadı')
+    } finally {
+      setRefBusy(false)
     }
-    if (data.withReference === 0) {
-      setOk('Referans şəkli olan işçi yoxdur — sıfırlanacaq heç nə yoxdur.')
-      return
-    }
-    setRefDialog({ employee: null, count: data.withReference, error: null, notice: null })
   }
 
   async function confirmReferenceReset(reason: string) {
     if (!refDialog) return
+    const dialog = refDialog
     setRefBusy(true)
-    if (refDialog.employee) {
-      const e = refDialog.employee
-      const { status, data } = await resetReferencePhoto(e.id, reason)
-      setRefBusy(false)
-      if (status === 200) {
-        setRefDialog(null)
-        setOk(`"${e.fullName}" üçün referans sıfırlandı — növbəti girişdə yenilənəcək.`)
-      } else {
-        setRefDialog({ ...refDialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
-      }
-      return
-    }
-    const { status, data } = await resetAllReferencePhotos(reason, refDialog.count)
-    setRefBusy(false)
-    if (status === 200 && data && 'reset' in data) {
-      setRefDialog(null)
-      setOk(`${data.reset} işçinin referansı sıfırlandı — hərə növbəti girişdə yenilənəcək.`)
-      return
-    }
-    if (status === 409 && data && 'count' in data && typeof data.count === 'number') {
-      if (data.count === 0) {
-        setRefDialog(null)
-        setOk('Artıq referans şəkli olan işçi qalmayıb — heç nə sıfırlanmadı.')
+    try {
+      if (dialog.employee) {
+        const e = dialog.employee
+        const { status, data } = await resetReferencePhoto(e.id, reason)
+        if (status === 200) {
+          setRefDialog(null)
+          setOk(`"${e.fullName}" üçün referans sıfırlandı — növbəti girişdə yenilənəcək.`)
+        } else {
+          setRefDialog({ ...dialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
+        }
         return
       }
+      const { status, data } = await resetAllReferencePhotos(reason, dialog.count)
+      if (status === 200 && data && 'reset' in data) {
+        setRefDialog(null)
+        setOk(`${data.reset} işçinin referansı sıfırlandı — hərə növbəti girişdə yenilənəcək.`)
+        return
+      }
+      if (status === 409 && data && 'count' in data && typeof data.count === 'number') {
+        if (data.count === 0) {
+          setRefDialog(null)
+          setOk('Artıq referans şəkli olan işçi qalmayıb — heç nə sıfırlanmadı.')
+          return
+        }
+        setRefDialog({
+          ...dialog,
+          count: data.count,
+          error: null,
+          notice: `İşçi sayı dəyişib: indi ${data.count} nəfərdir. Heç nə sıfırlanmadı — yeni sayı yazıb yenidən təsdiqləyin.`,
+        })
+        return
+      }
+      setRefDialog({ ...dialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
+    } catch {
+      // The answer never came: the reset may or may not have happened. Said so, and the dialog is not left spinning.
       setRefDialog({
-        ...refDialog,
-        count: data.count,
-        error: null,
-        notice: `İşçi sayı dəyişib: indi ${data.count} nəfərdir. Heç nə sıfırlanmadı — yeni sayı yazıb yenidən təsdiqləyin.`,
+        ...dialog,
+        error: 'Bağlantı kəsildi — sıfırlamanın alınıb-alınmadığı bilinmir. Səhifəni yeniləyib yoxlayın.',
       })
-      return
+    } finally {
+      setRefBusy(false)
     }
-    setRefDialog({ ...refDialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
   }
 
   async function openAttendance(e: AdminEmployeeRow) {
