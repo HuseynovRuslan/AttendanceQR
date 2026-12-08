@@ -23,6 +23,9 @@ export interface SiteVisit {
   wasOffline: boolean
   /** The phone's clock could not be believed: the visit carries the server's time instead. */
   clockAdjusted: boolean
+  /** Sent from the offline queue more than 24 hours after the phone says it was made (or with no time from the phone):
+   *  it waits for a manager even when the face matched — the time rests on the phone's clock alone. */
+  syncedLate: boolean
   latitude: number
   longitude: number
   accuracyMeters: number | null

@@ -10,6 +10,8 @@ public static class SiteVisitViews
     public sealed record View(
         Guid Id, Guid EmployeeId, string EmployeeName, string? Position, string? LocationName, string? StructureName,
         DateTime VisitedAtUtc, DateTime ReceivedAtUtc, DateTime? FaceCheckedAtUtc, bool WasOffline, bool ClockAdjusted,
+        // Sent more than a day after the phone says it happened: waits for a manager even with a matching face.
+        bool SyncedLate,
         double Latitude, double Longitude, double? AccuracyMeters, bool LowAccuracy, bool? MockLocation,
         string? Note,
         // Verified / Pending / NeedsReview / Approved / Rejected — what a reader should make of it.
@@ -54,7 +56,7 @@ public static class SiteVisitViews
                 r.Id, r.EmployeeId, person?.FullName ?? "—", person?.Position,
                 r.LocationId is Guid l ? branches.GetValueOrDefault(l) : null,
                 r.StructureId is Guid s ? structures.GetValueOrDefault(s) : null,
-                r.VisitedAtUtc, r.ReceivedAtUtc, r.FaceCheckedAtUtc, r.WasOffline, r.ClockAdjusted,
+                r.VisitedAtUtc, r.ReceivedAtUtc, r.FaceCheckedAtUtc, r.WasOffline, r.ClockAdjusted, r.SyncedLate,
                 r.Latitude, r.Longitude, r.AccuracyMeters, r.LowAccuracy, r.MockLocation,
                 r.Note,
                 SiteVisitRules.StatusOf(r), r.FaceStatus.ToString(), r.FaceScore,

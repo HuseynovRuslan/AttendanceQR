@@ -39,7 +39,7 @@ function visit(over: Partial<SiteVisit> = {}): SiteVisit {
   return {
     id: 'v1', employeeId: 'e1', employeeName: 'Aysel Məmmədova', position: 'Tibbi nümayəndə', locationName: 'Mərkəz',
     structureName: null, visitedAtUtc: '2026-12-07T06:00:00Z', receivedAtUtc: '2026-12-07T06:00:00Z', faceCheckedAtUtc: null,
-    wasOffline: false, clockAdjusted: false, latitude: 40.41, longitude: 49.87, accuracyMeters: 14, lowAccuracy: false,
+    wasOffline: false, clockAdjusted: false, syncedLate: false, latitude: 40.41, longitude: 49.87, accuracyMeters: 14, lowAccuracy: false,
     mockLocation: false, note: 'Aptek', status: 'NeedsReview', faceStatus: 'NoReference', faceScore: null, review: 'None',
     reviewedByName: null, reviewedAtUtc: null, reviewNote: null, photoAvailable: true, photoExpired: false, own: false,
     ...over,
@@ -85,6 +85,20 @@ describe('the site visits screen', () => {
     expect(within(row).getByText(/etalon şəkli yoxdur/)).toBeTruthy()
     expect(screen.getByText('Baxılmalı (1)')).toBeTruthy()
     expect(screen.getByText('Struktur')).toBeTruthy()
+  })
+
+  it('a visit sent more than a day late waits for a decision even with a matching face, and says why', async () => {
+    api.getSiteVisits.mockResolvedValue(list([visit({
+      status: 'NeedsReview', faceStatus: 'Verified', faceScore: 97, wasOffline: true, syncedLate: true,
+      receivedAtUtc: '2026-12-08T09:00:00Z',
+    })]))
+    render(<SiteVisitsAdminPage />)
+    await shown('Aysel Məmmədova')
+    const row = rowOf('Aysel Məmmədova')
+    expect(within(row).getByText('Baxılmalıdır')).toBeTruthy()
+    expect(within(row).getByText(/Serverə 24 saatdan gec çatıb/)).toBeTruthy()
+    expect(within(row).getByText('Təsdiqlə')).toBeTruthy()
+    expect(within(row).getByText('Şəkli gör')).toBeTruthy()
   })
 
   it('a verified visit offers neither a photo nor a decision', async () => {

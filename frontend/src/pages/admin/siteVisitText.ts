@@ -34,6 +34,12 @@ export function faceReason(v: Pick<SiteVisit, 'faceStatus' | 'faceScore'>): stri
   }
 }
 
+/**
+ * The other reason a visit waits for a manager, whatever its face says: it reached the server more than 24 hours after
+ * the phone says it was made (SiteVisitRules.LateSyncAfter), so its time rests on the phone's clock alone.
+ */
+export const LATE_SYNC_TEXT = 'Serverə 24 saatdan gec çatıb — vaxt telefonun saatına görə yazılıb, yoxlayın'
+
 /** What a refused decision means, in the panel's words. */
 export function reviewErrorText(code: string | undefined): string {
   switch (code) {

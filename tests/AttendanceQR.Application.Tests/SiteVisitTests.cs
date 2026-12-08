@@ -12,6 +12,7 @@ using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
 using AttendanceQR.Infrastructure.Persistence;
 using AttendanceQR.Infrastructure.Services;
+using AttendanceQR.Infrastructure.Services.Access;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc;
@@ -200,6 +201,64 @@ public class SiteVisitTests
         var wild = (SiteVisitViews.View)((ObjectResult)await r.RecordAsync(r.W.E1, offline: true, capturedAt: r.Now.AddDays(-5))).Value!;
         Assert.Equal(r.Now, wild.VisitedAtUtc);
         Assert.True(wild.ClockAdjusted);
+    }
+
+    [Fact]
+    public async Task An_offline_visit_sent_more_than_a_day_late_waits_for_a_manager_even_with_a_matching_face()
+    {
+        // Owner's decision, 08.12.2026: the selfie and the GPS prove the person and the place, but a visit that reaches
+        // the server more than 24 hours after the phone says it was made rests on the phone's clock alone.
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        var late = (SiteVisitViews.View)((ObjectResult)await r.RecordAsync(r.W.E1, offline: true, capturedAt: r.Now.AddHours(-30))).Value!;
+        var inTime = (SiteVisitViews.View)((ObjectResult)await r.RecordAsync(r.W.E1, offline: true, capturedAt: r.Now.AddHours(-20))).Value!;
+        Assert.True(late.SyncedLate);
+        Assert.False(inTime.SyncedLate);
+        Assert.Equal(r.Now.AddHours(-30), late.VisitedAtUtc);   // the phone's time is still the one recorded — only looked at
+        Assert.False(late.ClockAdjusted);
+
+        // The face matches both.
+        r.Face.Compare = () => new FaceMatchOutcome(97, 1, FaceMatchStatus.Ok);
+        Assert.Equal(2, await r.CheckAsync(r.Now.AddMinutes(1)));
+        Assert.All(r.Visits(), v => Assert.Equal(SiteVisitFaceStatus.Verified, v.FaceStatus));
+
+        var views = (await r.ListAsync(r.W.M1, "Manager", from: r.Today.AddDays(-3))).ToDictionary(v => v.Id);
+        Assert.Equal("NeedsReview", views[late.Id].Status);
+        Assert.Equal("Verified", views[inTime.Id].Status);
+        Assert.Equal(1, Count(await r.Admin(r.W.M1).ReviewCount()));
+        Assert.Equal(new[] { late.Id }, Items(await r.Admin(r.W.M1).List(r.Today.AddDays(-3), null, null, null, null, "review")).Select(v => v.Id));
+        Assert.Equal(new[] { inTime.Id }, Items(await r.Admin(r.W.M1).List(r.Today.AddDays(-3), null, null, null, null, "verified")).Select(v => v.Id));
+        Assert.True(r.Visit(late.Id).NeedsReview);
+        Assert.False(r.Visit(inTime.Id).NeedsReview);
+
+        // Whoever decides it may look at the selfie; the one that arrived in time is nobody's to open.
+        Assert.True(views[late.Id].PhotoAvailable);
+        Assert.False(views[inTime.Id].PhotoAvailable);
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).Photo(late.Id));
+        Assert.Equal("NotFlagged", Error(await r.Admin(r.W.M1).Photo(inTime.Id)));
+
+        // A manager decides the late one; the one in time needs nobody.
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).ReviewVisit(late.Id, new(true)));
+        Assert.Equal("NothingToReview", Error(await r.Admin(r.W.M1).ReviewVisit(inTime.Id, new(true))));
+        Assert.Equal("Approved", r.Visit(late.Id).Review.ToString());
+        Assert.Contains("serverə 24 saatdan gec çatıb", Assert.Single(r.Audit(AuditEventType.SiteVisitReviewed)).Reason);
+        Assert.Equal(0, Count(await r.Admin(r.W.M1).ReviewCount()));
+    }
+
+    [Fact]
+    public async Task A_visit_sent_late_with_a_doubtful_face_is_one_decision_not_two()
+    {
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        var late = (SiteVisitViews.View)((ObjectResult)await r.RecordAsync(r.W.E1, offline: true, capturedAt: r.Now.AddHours(-40))).Value!;
+        // Still being checked: not anybody's job yet, late or not.
+        Assert.Equal("Pending", late.Status);
+        Assert.Equal(0, Count(await r.Admin(r.W.M1).ReviewCount()));
+
+        r.Face.Compare = () => new FaceMatchOutcome(20, 1, FaceMatchStatus.Mismatch);
+        await r.CheckAsync(r.Now.AddMinutes(1));
+        Assert.Equal("NeedsReview", Assert.Single(await r.ListAsync(r.W.M1, "Manager", from: r.Today.AddDays(-3))).Status);
+        Assert.Equal(1, Count(await r.Admin(r.W.M1).ReviewCount()));
     }
 
     [Theory]
@@ -489,6 +548,55 @@ public class SiteVisitTests
     }
 
     [Fact]
+    public async Task A_visit_still_waiting_for_its_face_check_shows_its_selfie_only_to_the_photo_right_within_reach()
+    {
+        // Owner's decision, 08.12.2026: a visit whose face check has not finished is not «confirmed», so a manager who
+        // may decide it may look at it — within their own reach, with the photo right, inside their own company.
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        var waiting = r.Store(r.W.E1, r.W.B1, SiteVisitFaceStatus.Pending);
+
+        var shown = Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).Photo(waiting));        // E1's branch manager
+        Assert.StartsWith("https://photos/checkins/", Prop<string>(shown.Value!, "visitPhotoUrl"));
+        Assert.Equal("https://photos/" + r.ReferenceKey(r.W.E1), Prop<string>(shown.Value!, "referencePhotoUrl"));
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.Admin1, "Admin").Photo(waiting));       // the company's admin
+        Assert.True(Assert.Single(await r.ListAsync(r.W.M1, "Manager")).PhotoAvailable);
+
+        // Another branch's manager, plain staff, another company's administrator: none of theirs.
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.M2).Photo(waiting));
+        Assert.IsType<NotFoundObjectResult>(await r.Admin(r.W.E2, "Employee").Photo(waiting));
+        Assert.IsType<NotFoundObjectResult>(
+            await r.Admin(r.W.OtherCompanyManager, "Admin", tenant: AccessWorld.TenantB).Photo(waiting));
+    }
+
+    [Fact]
+    public async Task On_the_permission_model_a_timekeeper_reads_the_visit_but_never_its_selfie()
+    {
+        // «attendance.photos.view» is its own right: a timekeeper («Tabelçi») sees their branch's visits and days, not
+        // faces. Asked as «Manager» — what the middleware makes of somebody holding the list's right — so the
+        // controller's own check is what refuses, not the role.
+        using var r = new Rig();
+        await r.W.ReconcileAndLoadAsync();
+        r.GiveReference(r.W.E1);
+        var waiting = r.Store(r.W.E1, r.W.B1, SiteVisitFaceStatus.Pending);
+        r.Seed(db =>
+        {
+            db.RoleAssignments.Add(new RoleAssignment
+            {
+                TenantId = AccessWorld.TenantA, EmployeeId = r.W.E2,
+                AccessRoleId = db.AccessRoles.Single(x => x.TemplateKey == AccessRoleTemplates.Timekeeper).Id,
+                Scope = AccessScopeType.Branch, LocationId = r.W.B1, CreatedByEmployeeId = r.W.Admin1,
+            });
+            db.Tenants.Single(t => t.Id == AccessWorld.TenantA).AuthzMode = AuthzMode.Enforced;
+        });
+
+        Assert.Contains(waiting, Items(await r.Enforced(r.W.E2, "Manager").List(null, null, null, null, null, null)).Select(v => v.Id));
+        Assert.IsType<NotFoundObjectResult>(await r.Enforced(r.W.E2, "Manager").Photo(waiting));
+        // The branch's manager holds the photo right in the model as well.
+        Assert.IsType<OkObjectResult>(await r.Enforced(r.W.M1, "Manager").Photo(waiting));
+    }
+
+    [Fact]
     public async Task The_retention_period_is_a_setting_not_a_constant()
     {
         using var r = new Rig(retentionDays: 30);
@@ -706,6 +814,20 @@ public class SiteVisitTests
         Assert.Equal((now, true), SiteVisitRules.VisitTime(true, null, now));
     }
 
+    [Fact]
+    public void Which_visit_reached_the_server_too_late_to_trust_its_time()
+    {
+        var now = new DateTime(2026, 12, 8, 8, 0, 0, DateTimeKind.Utc);
+        Assert.False(SiteVisitRules.SyncedLate(false, now.AddDays(-3), now));                    // online: it is now
+        Assert.False(SiteVisitRules.SyncedLate(true, now.AddHours(-23), now));
+        Assert.False(SiteVisitRules.SyncedLate(true, now.AddHours(-24), now));                   // a day exactly: in time
+        Assert.True(SiteVisitRules.SyncedLate(true, now.AddHours(-24).AddMinutes(-1), now));
+        Assert.True(SiteVisitRules.SyncedLate(true, now.AddHours(-73), now));                    // past belief as well
+        Assert.True(SiteVisitRules.SyncedLate(true, null, now));                                 // no time at all
+        Assert.False(SiteVisitRules.SyncedLate(true, now.AddMinutes(30), now));                  // a clock ahead is not late
+        Assert.True(SiteVisitRules.SyncedLate(true, DateTime.SpecifyKind(now.AddDays(-2), DateTimeKind.Unspecified), now));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static string? Error(IActionResult result) =>
@@ -728,6 +850,17 @@ public class SiteVisitTests
 
     private static DateTime At(DateOnly day, int hour) =>
         TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(day.ToDateTime(new TimeOnly(hour, 0)), DateTimeKind.Unspecified), Baku);
+
+    /// <summary>What a company on the permission model decides through: the roles each person holds. Its mode is
+    /// read from the company (Tenant.AuthzMode) — set it before asking.</summary>
+    internal static AuthzObserver Observer(AccessWorld w) =>
+        new(new NoSink(), new MemoryCache(new MemoryCacheOptions()), NullLogger<AuthzObserver>.Instance,
+            new OperatorAllowlist(new HashSet<Guid> { w.Operator }));
+
+    private sealed class NoSink : IAuthzShadowSink
+    {
+        public Task RecordAsync(AppDbContext db, ShadowRecord record, CancellationToken ct) => Task.CompletedTask;
+    }
 
     private sealed class Rig : IDisposable
     {
@@ -769,9 +902,15 @@ public class SiteVisitTests
             new(W.Context(AccessWorld.TenantA), NullLogger<SiteVisitsController>.Instance, Face, Photos, Storage, _clock, attempts)
             { ControllerContext = Ctx(who, "Employee") };
 
-        /// <summary><paramref name="support"/>: a support (impersonation) session borrowing <paramref name="who"/>.</summary>
-        public AdminSiteVisitsController Admin(Guid who, string role = "Manager", bool support = false) =>
-            new(W.Context(AccessWorld.TenantA), Options, Photos, Storage, _clock) { ControllerContext = Ctx(who, role, support) };
+        /// <summary><paramref name="support"/>: a support (impersonation) session borrowing <paramref name="who"/>.
+        /// <paramref name="tenant"/>: the company the request is answered in (company A unless a test says otherwise).</summary>
+        public AdminSiteVisitsController Admin(Guid who, string role = "Manager", bool support = false, Guid? tenant = null) =>
+            new(W.Context(tenant ?? AccessWorld.TenantA), Options, Photos, Storage, _clock) { ControllerContext = Ctx(who, role, support) };
+
+        /// <summary>The management side as <paramref name="who"/> where the company decides by the permission model
+        /// (the roles held, through AuthzObserver) instead of today's two roles.</summary>
+        public AdminSiteVisitsController Enforced(Guid who, string role) =>
+            new(W.Context(AccessWorld.TenantA, Observer(W)), Options, Photos, Storage, _clock) { ControllerContext = Ctx(who, role) };
 
         public Task<IActionResult> RecordAsync(
             Guid who, double lat = 40.41, double lon = 49.87, double? accuracy = 15, bool offline = false,

@@ -52,7 +52,7 @@ function visit(over: Partial<SiteVisit> = {}): SiteVisit {
   return {
     id: 's1', employeeId: 'me', employeeName: 'Sınaq İşçi', position: null, locationName: 'Ofis', structureName: null,
     visitedAtUtc: '2026-12-07T06:00:00Z', receivedAtUtc: '2026-12-07T06:00:00Z', faceCheckedAtUtc: '2026-12-07T06:00:01Z',
-    wasOffline: false, clockAdjusted: false, latitude: 40.41, longitude: 49.87, accuracyMeters: 12, lowAccuracy: false,
+    wasOffline: false, clockAdjusted: false, syncedLate: false, latitude: 40.41, longitude: 49.87, accuracyMeters: 12, lowAccuracy: false,
     mockLocation: false, note: null, status: 'Verified', faceStatus: 'Verified', faceScore: 97, review: 'None',
     reviewedByName: null, reviewedAtUtc: null, reviewNote: null, photoAvailable: false, photoExpired: false, own: true,
     ...over,

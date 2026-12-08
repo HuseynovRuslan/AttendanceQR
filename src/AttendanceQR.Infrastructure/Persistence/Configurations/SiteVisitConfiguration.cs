@@ -33,9 +33,12 @@ public class SiteVisitConfiguration : IEntityTypeConfiguration<SiteVisit>
         // the company ever made: «not verified, not pending» cannot use the index above, and without this one the badge
         // read the whole table (45 ms at 100 000 visits, measured on PostgreSQL 18, and growing with every month kept).
         // The filter is SiteVisitRules.NeedsReview exactly as the server writes it in SQL — a test holds the two together,
-        // since a predicate the filter does not match is quietly answered without the index.
+        // since a predicate the filter does not match is quietly answered without the index. A visit that reached the
+        // server late (SyncedLate) waits for a manager even with a matching face, so it is in here too — as the flag
+        // decided on arrival, not a time difference: «the phone sent no time at all» counts as late, and the stored
+        // columns cannot say that afterwards (ClientReportedAtUtc falls back to the server's clock).
         builder.HasIndex(v => new { v.TenantId, v.VisitedAtUtc }, "IX_SiteVisits_NeedsReview")
-            .HasFilter($"\"Review\" = {(int)SiteVisitReview.None} AND \"FaceStatus\" <> {(int)SiteVisitFaceStatus.Verified} AND \"FaceStatus\" <> {(int)SiteVisitFaceStatus.Pending}");
+            .HasFilter($"\"Review\" = {(int)SiteVisitReview.None} AND \"FaceStatus\" <> {(int)SiteVisitFaceStatus.Pending} AND (\"FaceStatus\" <> {(int)SiteVisitFaceStatus.Verified} OR \"SyncedLate\")");
 
         // A visit sent twice — a retry over a bad connection, the offline queue after a lost answer — is one visit.
         // The controller looks it up first; this is the guarantee when two sends race.

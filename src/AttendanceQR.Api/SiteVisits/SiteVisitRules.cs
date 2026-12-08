@@ -20,6 +20,15 @@ public static class SiteVisitRules
     /// <summary>A phone clock this far ahead of the server is still believed (clocks drift).</summary>
     public static readonly TimeSpan ClockAheadAllowance = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// An offline visit that reaches the server later than this after the phone says it was made goes to a manager
+    /// even when the face matched (owner's decision, 08.12.2026). Inside <see cref="OfflineWindowBack"/> the phone's time
+    /// is still the one recorded — this only asks somebody to look, because a day is long enough to have set the clock
+    /// back. A clock set FORWARD before an offline visit, and the visit sent soon after the time it claims, is not caught
+    /// by this: no rule on the server can see it, and that limit of offline mode is accepted, not hidden.
+    /// </summary>
+    public static readonly TimeSpan LateSyncAfter = TimeSpan.FromHours(24);
+
     public const int NoteMax = 500;
     public const int ReviewNoteMin = 3;
     public const int PhotoMaxBytes = 2 * 1024 * 1024;
@@ -86,6 +95,16 @@ public static class SiteVisitRules
         return believable ? (reported > nowUtc ? nowUtc : reported, false) : (nowUtc, true);
     }
 
+    /// <summary>
+    /// Recorded offline and sent more than <see cref="LateSyncAfter"/> after the phone's stated moment — or with no
+    /// moment from the phone at all, when nobody can say it was in time. Measured from what the phone SAID, believed or
+    /// not: a clock set three days back is a late send as well, though <see cref="VisitTime"/> records the server's time
+    /// for it. An online visit is never late — it is happening now.
+    /// </summary>
+    public static bool SyncedLate(bool offline, DateTime? reportedUtc, DateTime nowUtc) =>
+        offline && (reportedUtc is not DateTime reported
+                    || nowUtc - DateTime.SpecifyKind(reported, DateTimeKind.Utc) > LateSyncAfter);
+
     /// <summary>Unknown accuracy is flagged as well: nobody can say the position is good.</summary>
     public static bool IsLowAccuracy(double? accuracy) =>
         accuracy is not double a || !double.IsFinite(a) || a < 0 || a > AccuracyLimitMeters;
@@ -133,27 +152,35 @@ public static class SiteVisitRules
         _ => TimeSpan.FromHours(4),
     };
 
-    /// <summary>The face check could not confirm the person by itself and nobody has decided yet.</summary>
+    /// <summary>
+    /// Waiting for a manager: nobody has decided, the face check has answered, and its answer does not settle the visit
+    /// — the face was not confirmed, or it was but the visit reached the server too late to trust its time
+    /// (<see cref="SiteVisit.SyncedLate"/>). A visit still being checked is nobody's job yet. The same rule as
+    /// <see cref="SiteVisit.NeedsReview"/>; the partial index IX_SiteVisits_NeedsReview is written with this exact
+    /// predicate, and SiteVisitNeedsReviewIndexTests holds the two together.
+    /// </summary>
     public static readonly Expression<Func<SiteVisit, bool>> NeedsReview = v =>
         v.Review == SiteVisitReview.None
-        && v.FaceStatus != SiteVisitFaceStatus.Verified
-        && v.FaceStatus != SiteVisitFaceStatus.Pending;
+        && v.FaceStatus != SiteVisitFaceStatus.Pending
+        && (v.FaceStatus != SiteVisitFaceStatus.Verified || v.SyncedLate);
 
-    /// <summary>One word for the list and the map: what a reader should make of the visit.</summary>
+    /// <summary>One word for the list and the map: what a reader should make of the visit. A matching face on a visit
+    /// that arrived late still waits for a manager — «Verified» is only ever a visit nobody needs to look at.</summary>
     public static string StatusOf(SiteVisit v) => v.Review switch
     {
         SiteVisitReview.Approved => "Approved",
         SiteVisitReview.Rejected => "Rejected",
         _ => v.FaceStatus switch
         {
-            SiteVisitFaceStatus.Verified => "Verified",
             SiteVisitFaceStatus.Pending => "Pending",
+            SiteVisitFaceStatus.Verified when !v.SyncedLate => "Verified",
             _ => "NeedsReview",
         },
     };
 
-    /// <summary>A selfie is shown only where there is a reason to look at one: a visit the face check did not confirm,
-    /// or one a manager has decided on. A verified visit's photo is never sent to anybody.</summary>
+    /// <summary>A selfie is shown only where there is a reason to look at one: a visit the face check has not confirmed
+    /// (still waiting for it, or not matched), one that waits for a manager because it arrived late, or one a manager has
+    /// decided on. A verified visit nobody has to decide is never sent to anybody.</summary>
     public static bool PhotoMayBeShown(SiteVisit v) =>
-        v.FaceStatus != SiteVisitFaceStatus.Verified || v.Review != SiteVisitReview.None;
+        v.FaceStatus != SiteVisitFaceStatus.Verified || v.SyncedLate || v.Review != SiteVisitReview.None;
 }

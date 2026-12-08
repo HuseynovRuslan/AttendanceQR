@@ -14,7 +14,7 @@ import { companyToday } from '../../lib/hourlyLeave'
 import { listFailureText } from '../../lib/listFailure'
 import { errorOf, NOTE_MAX } from '../../lib/siteVisits'
 import { SiteVisitsMap } from './SiteVisitsMap'
-import { faceReason, reviewErrorText, STATUS_BADGE, STATUS_TEXT } from './siteVisitText'
+import { faceReason, LATE_SYNC_TEXT, reviewErrorText, STATUS_BADGE, STATUS_TEXT } from './siteVisitText'
 
 const FILTERS: { key: SiteVisitFilter; label: string }[] = [
   { key: 'all', label: 'Hamısı' },
@@ -390,6 +390,8 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
           <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             <span className={`badge ${STATUS_BADGE[v.status]}`}>{STATUS_TEXT[v.status]}</span>
             {reason && v.status !== 'Verified' && <div style={{ fontSize: 12, marginTop: 4 }}>{reason}</div>}
+            {/* A late send waits for a decision even with a matching face — the reason has to be on the row. */}
+            {v.syncedLate && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--clay)' }}>{LATE_SYNC_TEXT}</div>}
             {v.reviewedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {v.reviewedByName}</div>}
             {v.reviewNote && <div style={{ fontSize: 12, marginTop: 2 }}>«{v.reviewNote}»</div>}
           </div>

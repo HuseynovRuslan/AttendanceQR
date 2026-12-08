@@ -48,6 +48,14 @@ public class SiteVisit : ITenantScoped
     /// <summary>The phone's clock was outside the believable window, so <see cref="VisitedAtUtc"/> is the server's.</summary>
     public bool ClockAdjusted { get; set; }
 
+    /// <summary>
+    /// Recorded offline and reached the server more than a day after the phone says it was made (or with no time from
+    /// the phone at all) — SiteVisitRules.LateSyncAfter. The selfie and the position still prove the person and the
+    /// place; the moment rests on the phone's clock alone, which a day is long enough to set back. So a manager looks at
+    /// it even when the face matched (owner's decision, 08.12.2026). Decided once, when the server receives the visit.
+    /// </summary>
+    public bool SyncedLate { get; set; }
+
     public double Latitude { get; set; }
 
     public double Longitude { get; set; }
@@ -93,6 +101,9 @@ public class SiteVisit : ITenantScoped
     /// is the same visit.</summary>
     public Guid ClientVisitId { get; set; }
 
-    /// <summary>The face check did not confirm the person by itself, and nobody has decided yet.</summary>
-    public bool NeedsReview => Review == SiteVisitReview.None && FaceStatus is not (SiteVisitFaceStatus.Verified or SiteVisitFaceStatus.Pending);
+    /// <summary>Nobody has decided yet, the face check has answered, and its answer does not settle the visit by itself:
+    /// the face was not confirmed — or it was, but the visit reached the server too late to trust its time.</summary>
+    public bool NeedsReview => Review == SiteVisitReview.None
+        && FaceStatus != SiteVisitFaceStatus.Pending
+        && (FaceStatus != SiteVisitFaceStatus.Verified || SyncedLate);
 }

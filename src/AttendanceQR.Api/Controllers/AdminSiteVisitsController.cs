@@ -19,8 +19,8 @@ namespace AttendanceQR.Api.Controllers;
 
 /// <summary>
 /// The management side of «Sahə ziyarəti»: the visits as a list and on a map, filtered by person, structure, branch and
-/// date; the ones the face check could not confirm, with a manager's decision on each; and — for those only — the
-/// selfie beside the reference photo.
+/// date; the ones the face check could not confirm — or that reached the server more than a day late — with a manager's
+/// decision on each; and — for those only — the selfie beside the reference photo.
 ///
 /// Who sees what is the visit's own branch (copied in when it was recorded) against the caller's scope for the right in
 /// question: «field_visits.view» to list, «attendance.photos.view» to see a face, «field_visits.manage» to decide.
@@ -88,7 +88,7 @@ public class AdminSiteVisitsController : ControllerBase
         switch ((status ?? "all").ToLowerInvariant())
         {
             case "all": break;
-            case "verified": query = query.Where(v => v.Review == SiteVisitReview.None && v.FaceStatus == SiteVisitFaceStatus.Verified); break;
+            case "verified": query = query.Where(v => v.Review == SiteVisitReview.None && v.FaceStatus == SiteVisitFaceStatus.Verified && !v.SyncedLate); break;
             case "pending": query = query.Where(v => v.Review == SiteVisitReview.None && v.FaceStatus == SiteVisitFaceStatus.Pending); break;
             case "review": query = query.Where(SiteVisitRules.NeedsReview); break;
             case "approved": query = query.Where(v => v.Review == SiteVisitReview.Approved); break;
@@ -179,7 +179,8 @@ public class AdminSiteVisitsController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
         if (visit.Review != SiteVisitReview.None)
             return Conflict(new { error = "AlreadyReviewed" });
-        if (visit.FaceStatus == SiteVisitFaceStatus.Verified)
+        // A matching face settles a visit by itself — unless it reached the server too late to trust its time.
+        if (visit.FaceStatus == SiteVisitFaceStatus.Verified && !visit.SyncedLate)
             return Conflict(new { error = "NothingToReview" });
 
         var now = Now;
@@ -195,7 +196,8 @@ public class AdminSiteVisitsController : ControllerBase
             EmployeeId = visit.EmployeeId,
             EventType = AuditEventType.SiteVisitReviewed,
             Reason = SafeText.Truncate(
-                $"Ziyarət {local:dd.MM.yyyy HH:mm} · üz: {visit.FaceStatus} · {(body.Approve ? "təsdiqləndi" : "rədd edildi")}"
+                $"Ziyarət {local:dd.MM.yyyy HH:mm} · üz: {visit.FaceStatus}{(visit.SyncedLate ? " · serverə 24 saatdan gec çatıb" : "")}"
+                + $" · {(body.Approve ? "təsdiqləndi" : "rədd edildi")}"
                 + $" · qərar verən {me}{(note is null ? "" : $" · {note}")}", 1000),
             CreatedAtUtc = now,
         });

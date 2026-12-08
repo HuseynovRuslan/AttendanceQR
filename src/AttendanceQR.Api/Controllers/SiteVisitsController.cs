@@ -134,6 +134,8 @@ public class SiteVisitsController : ControllerBase
             ReceivedAtUtc = now,
             WasOffline = body.Offline,
             ClockAdjusted = adjusted,
+            // Sent more than a day after the phone says it happened: a manager looks at it, whatever the face says.
+            SyncedLate = SiteVisitRules.SyncedLate(body.Offline, body.CapturedAtUtc, now),
             Latitude = body.Latitude,
             Longitude = body.Longitude,
             AccuracyMeters = accuracy,
