@@ -3,8 +3,8 @@ import { dayFaceFlagged, exitCheckView, exitPhotoMissingText } from './exitSelfi
 
 /**
  * «Çıxış selfisi» on a manager's screen: a missing selfie is never a match, a check that could not be made says so,
- * and every verdict with its photo in storage — a match too (owner, 08.12.2026) — offers the photo while the company
- * has the module on. Waiting for the check, or no selfie at all, offers nothing.
+ * and every selfie in storage — a match too, and one still waiting for its check (owner, 08.12.2026) — offers the photo
+ * while the company has the module on. A selfie still in the upload queue, or none at all, offers nothing.
  */
 describe('how the exit face check reads', () => {
   it('says nothing where the check did not apply', () => {
@@ -35,8 +35,12 @@ describe('how the exit face check reads', () => {
     expect(v.text).not.toContain('✓')
   })
 
-  it('waiting for the check reads as waiting, and offers no photo — it may not be stored yet', () => {
-    expect(exitCheckView('NotChecked', null, null, true, true)).toMatchObject({ tone: 'pending', text: 'Yoxlanılır', canOpen: false })
+  it('waiting for the check reads as waiting; its photo opens once it is in storage, not while it is queued', () => {
+    // Stored and not yet judged — or never to be: no face service configured. The photograph is there.
+    expect(exitCheckView('NotChecked', null, null, true, true)).toMatchObject({ tone: 'pending', text: 'Yoxlanılır', canOpen: true })
+    // Still in the upload queue: nothing to open yet.
+    expect(exitCheckView('NotChecked', null, null, false, true)).toMatchObject({ tone: 'pending', canOpen: false })
+    // The module switched off since: not offered, as no exit photo is.
     expect(exitCheckView('NotChecked', null, null, true, false)).toMatchObject({ tone: 'muted', text: 'Yoxlanmayıb', canOpen: false })
   })
 

@@ -54,11 +54,14 @@ public sealed record AttendanceRecordDto(
     /// <summary>
     /// «Çıxış selfisi» — the exit face check on this day's check-out: the verdict (null where the check did not apply),
     /// its score, and why there is no selfie when there is none (ExitPhotoMissing). A missing selfie comes as NotChecked
-    /// with its reason — never as a verdict.
+    /// with its reason — never as a verdict. HasCheckOutPhoto: the selfie is in storage — the board's flag, so a
+    /// profile offers the photograph of a stored selfie that waits for its check (or is never checked: no face service)
+    /// and not of one still in the upload queue.
     /// </summary>
     string? CheckOutFaceMatchStatus = null,
     int? CheckOutFaceMatchScore = null,
-    string? CheckOutPhotoMissing = null);
+    string? CheckOutPhotoMissing = null,
+    bool HasCheckOutPhoto = false);
 
 /// <summary>Outcome of a resource-level access check for another employee's records.</summary>
 public enum AttendanceAccess

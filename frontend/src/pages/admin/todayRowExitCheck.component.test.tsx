@@ -6,8 +6,8 @@ import { TodayRow, type TodayRowProps } from './TodayRow'
 
 /**
  * «Çıxış selfisi» on the today board: the exit's verdict sits beside the exit time — a missing selfie with its reason,
- * never a tick — and the exit photograph's button is drawn for any verdict with its selfie stored (a match too, since
- * 08.12.2026), for somebody who may see photos, while the company has the module on.
+ * never a tick — and the exit photograph's button is drawn for any selfie in storage (a match too, and one still waiting
+ * for its check, since 08.12.2026), for somebody who may see photos, while the company has the module on.
  */
 vi.mock('../../components/EmployeeLink', () => ({ EmployeeLink: ({ name }: { name: string }) => <span>{name}</span> }))
 
@@ -61,7 +61,15 @@ describe('the exit face check on the board', () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
-  it('a selfie still waiting for its check, or one that never reached storage, offers no photograph', () => {
+  it('a stored selfie still waiting for its check opens — with no face service it would wait for good', () => {
+    const open = row({ checkOutFaceMatchStatus: 'NotChecked', hasCheckOutPhoto: true })
+
+    expect(screen.getByText('Yoxlanılır')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış şəklini gör' }))
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('a selfie still in the upload queue, or one that never reached storage, offers no photograph', () => {
     row({ checkOutFaceMatchStatus: 'NotChecked', hasCheckOutPhoto: false })
     expect(screen.getByText('Yoxlanılır')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Çıxış şəklini gör' })).toBeNull()

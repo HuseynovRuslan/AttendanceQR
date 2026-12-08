@@ -535,10 +535,12 @@ public class ExitFaceCheckTests
     [InlineData(FaceMatchStatus.Mismatch)]
     [InlineData(FaceMatchStatus.NoReference)]
     [InlineData(FaceMatchStatus.Error)]
+    [InlineData(FaceMatchStatus.NotChecked)]
     public async Task Every_exit_photograph_opens_whatever_its_verdict_within_scope_and_nowhere_else(FaceMatchStatus verdict)
     {
         // Owner's decision, 08.12.2026: the exit selfie of every check-out, not only a flagged one, for whoever may open
-        // the arrival's — the same right, the same scope, the same company.
+        // the arrival's — the same right, the same scope, the same company. NotChecked here is a selfie in storage that
+        // waits for its check, or will never have one (no face service configured): it is there, so it opens.
         using var w = new AccessWorld();
         var photos = new SiteVisitTests.MemoryPhotos();
         var now = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
@@ -666,6 +668,32 @@ public class ExitFaceCheckTests
         Assert.Equal("NotChecked", e2.CheckOutFaceMatchStatus);
         Assert.False(e2.HasCheckOutPhoto);
         Assert.Equal(ExitPhotoMissing.Denied, e2.CheckOutPhotoMissing);
+    }
+
+    [Fact]
+    public async Task The_profile_history_says_whether_the_exit_selfie_is_in_storage_as_the_board_does()
+    {
+        // The profile offered the exit photograph on every verdict without knowing whether it was stored; now that a
+        // selfie still waiting for its check opens too, it has to know — one still in the upload queue has nothing to open.
+        using var w = new AccessWorld();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var at = new DateTime(2026, 12, 7, 14, 0, 0, DateTimeKind.Utc);
+        var stored = SeedExit(w, AccessWorld.TenantA, w.E1, photos, at, stored: true, verdict: FaceMatchStatus.NotChecked,
+            date: new DateOnly(2026, 12, 7));
+        var queued = SeedExit(w, AccessWorld.TenantA, w.E1, photos, at.AddDays(-1), stored: false,
+            verdict: FaceMatchStatus.NotChecked, date: new DateOnly(2026, 12, 6));
+        var missing = SeedExit(w, AccessWorld.TenantA, w.E1, photos, at.AddDays(-2), stored: false,
+            verdict: FaceMatchStatus.NotChecked, missingReason: ExitPhotoMissing.Denied, date: new DateOnly(2026, 12, 5));
+
+        using var db = w.Context(AccessWorld.TenantA);
+        var (access, history) = await new AttendanceQueryService(db).GetForEmployeeAsync(w.E1, w.Admin1, EmployeeRole.Admin);
+
+        Assert.Equal(AttendanceAccess.Allowed, access);
+        Assert.True(history.Single(r => r.RecordId == stored).HasCheckOutPhoto);
+        Assert.False(history.Single(r => r.RecordId == queued).HasCheckOutPhoto);
+        var none = history.Single(r => r.RecordId == missing);
+        Assert.False(none.HasCheckOutPhoto);
+        Assert.Equal(ExitPhotoMissing.Denied, none.CheckOutPhotoMissing);
     }
 
     // ---- rigs ------------------------------------------------------------------------------------------------------

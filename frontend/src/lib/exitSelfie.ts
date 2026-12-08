@@ -37,10 +37,10 @@ export interface ExitCheckView {
   text: string
   /** The whole sentence — the tooltip, and what a screen reader says. */
   title: string
-  /** The photograph may be opened: any verdict — a match included (owner's decision, 08.12.2026) — on a selfie in
-   *  storage, while the company has the module on. Not while it still waits for its check (it may not be stored yet)
-   *  and never where there is no selfie. The server enforces the same, with the photo right and the caller's scope —
-   *  this only decides whether the button is drawn. */
+  /** The photograph may be opened: any selfie in storage, whatever its verdict — a match included (owner's decision,
+   *  08.12.2026), and one still waiting for its check — while the company has the module on. Never where there is no
+   *  selfie, nor while it is still in the upload queue. The server enforces the same, with the photo right and the
+   *  caller's scope — this only decides whether the button is drawn. */
   canOpen: boolean
 }
 
@@ -94,11 +94,13 @@ export function exitCheckView(
       return { tone: 'muted', text: 'Yoxlanmadı', title: 'Çıxış şəkli: üz yoxlaması alınmadı — xidmət cavab vermədi', canOpen: open }
     default:
       // NotChecked: either the selfie is missing (its reason says why), or it waits for the check — or, the module
-      // switched off since, it will not be checked at all. None of the three is a match.
+      // switched off since, it will not be checked at all. None of the three is a match. A selfie that waits may be in
+      // storage already (the worker uploads first; with no face service it stays «not checked» there for a manager's
+      // eye): then it opens like any other.
       if (missing)
         return { tone: 'missing', text: 'Şəkil yoxdur', title: `Çıxış şəkli yoxdur: ${exitPhotoMissingText(missing)}`, canOpen: false }
       return moduleOn
-        ? { tone: 'pending', text: 'Yoxlanılır', title: 'Çıxış şəkli üz yoxlamasını gözləyir', canOpen: false }
+        ? { tone: 'pending', text: 'Yoxlanılır', title: 'Çıxış şəkli üz yoxlamasını gözləyir', canOpen: open }
         : { tone: 'muted', text: 'Yoxlanmayıb', title: 'Çıxış şəkli üz yoxlamasından keçməyib', canOpen: false }
   }
 }

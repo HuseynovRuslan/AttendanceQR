@@ -763,12 +763,11 @@ export function EmployeeProfilePage() {
                               <IconCamera /> {photoBusyId === r.recordId ? '…' : 'Şəklə bax'}
                             </button>
                           )}
-                          {/* Every exit with a verdict, while the company has the module on (owner, 08.12.2026) — the
-                              server checks the same, with the photo right and the scope. The history row does not
-                              say whether the selfie is still stored; a photo past its retention answers «müddəti
-                              bitib». */}
+                          {/* Every exit whose selfie is in storage, whatever its verdict, while the company has the
+                              module on (owner, 08.12.2026) — the server checks the same, with the photo right and the
+                              scope. A photo past its retention answers «müddəti bitib». */}
                           {!r.isFieldDay && mayViewPhotos
-                            && exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, true, exitModuleOn)?.canOpen && (
+                            && exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, !!r.hasCheckOutPhoto, exitModuleOn)?.canOpen && (
                             <button className="btn btn-sm" disabled={photoBusyId === `exit:${r.recordId}`} onClick={() => void viewExitPhoto(r)}>
                               <IconCamera /> {photoBusyId === `exit:${r.recordId}` ? '…' : 'Çıxış şəkli'}
                             </button>

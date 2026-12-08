@@ -46,6 +46,8 @@ export interface AttendanceRecord {
   checkOutFaceMatchStatus?: string | null
   checkOutFaceMatchScore?: number | null
   checkOutPhotoMissing?: string | null
+  /** The exit selfie is in storage (the board's flag of the same name). An older server never sends it. */
+  hasCheckOutPhoto?: boolean
 }
 
 /** GET /api/attendance/me — this employee's full check-in/out history, newest first. Self-scoped
