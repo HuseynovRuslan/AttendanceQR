@@ -952,6 +952,33 @@ public class OfflineBackdateDetectionTests
         Assert.True(sheet.Column(1).Width < 60, "the notices must not stretch column A");
     }
 
+    /// <summary>The sheet's «no effect» sentence names its reason only when it is the reason. Since the integration the
+    /// amount at stake is the line priced again with the doubtful days voided (DAT-002/003), so a doubtful ARRIVAL can
+    /// cost nothing too — a flexible schedule, a day off, a day outside the employment dates. Then the sheet must not
+    /// say the doubt is only about a departure.</summary>
+    [Theory]
+    [InlineData(0, "şübhə yalnız çıxış vaxtında", "ləğv edilsə də")]
+    [InlineData(1, "bu günlər ləğv edilsə də «Ödəniləcək» dəyişməz", "çıxış vaxtında")]
+    public void The_sheet_gives_the_no_effect_reason_only_when_it_is_the_reason(int presenceInDoubt, string says, string doesNotSay)
+    {
+        var day = new DateOnly(2026, 12, 5);
+        var row = new PayrollRow(
+            Guid.NewGuid(), "Test İşçi", "Mərkəz", 600m, ScheduledDays: 2, WorkDays: 2, AbsentDays: 0, LeaveDays: 0,
+            PermissionDays: 0, OvertimeHours: 0, PerDay: 19.35m, Deduction: 0m, Payable: 38.71m,
+            OfflineSuspectDays: 1, OfflineDoubtfulPresenceDays: presenceInDoubt, OfflineAtStake: 0m,
+            NormDays: 31, Accrued: 38.71m);
+        var report = new PayrollReport(
+            day.AddDays(-1), day, "Test", [row], TotalMonthlySalary: 600m, TotalDeduction: 0m, TotalPayable: 38.71m,
+            TotalOfflineSuspectDays: 1, TotalOfflineAtStake: 0m, TotalAccrued: 38.71m, ActualTo: day);
+
+        var notice = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report)))
+            .Worksheet("Maaş").Cell(4, 1).GetString();
+
+        Assert.Contains("Məbləğə təsir yoxdur", notice);
+        Assert.Contains(says, notice);
+        Assert.DoesNotContain(doesNotSay, notice);
+    }
+
     private static async Task<TabelRow> TabelRowAsync(Harness h)
     {
         var (access, report) = await h.Reports(Now).GetTabelAsync(2026, 12, null, h.AdminId, EmployeeRole.Admin);

@@ -461,11 +461,16 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         {
             var people = report.Rows.Count(x => x.OfflineSuspectDays > 0);
             var warning = ws.Range(4, 1, 4, PayrollHeaders.Length).Merge();
-            // Money only when some day's presence rests on a doubtful arrival alone; a doubtful departure moves hours, never pay.
+            // Money only when voiding the doubtful days would change the pay — the line is priced again with them voided
+            // (DAT-002/003's arithmetic). A doubtful departure moves hours, never pay; but a doubtful ARRIVAL can come to
+            // nothing too — a flexible schedule, a day off, a day outside the employment dates, a month already charged in
+            // full — so «only a departure» is said only when it is the reason.
             var stake = report.TotalOfflineAtStake > 0
                 ? "Qeydlər saxta çıxsa, tutulma ən çox "
                   + $"{report.TotalOfflineAtStake.ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture)} ₼ artardı. "
-                : "Məbləğə təsir yoxdur: şübhə yalnız çıxış vaxtında və ya günün ikinci sessiyasındadır. ";
+                : report.Rows.Any(x => x.OfflineDoubtfulPresenceDays > 0)
+                    ? "Məbləğə təsir yoxdur: bu günlər ləğv edilsə də «Ödəniləcək» dəyişməz. "
+                    : "Məbləğə təsir yoxdur: şübhə yalnız çıxış vaxtında və ya günün ikinci sessiyasındadır. ";
             warning.Value = $"⚠ Diqqət: {people} işçinin {report.TotalOfflineSuspectDays} günü yoxlanılmamış şübhəli oflayn "
                             + "qeydə əsaslanır (vaxt telefonun saatı ilədir). «Ödəniləcək» bu günləri iş günü sayır — maaş "
                             + "qaydası dəyişməyib. " + stake

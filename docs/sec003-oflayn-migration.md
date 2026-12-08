@@ -66,7 +66,7 @@ Bir tranzaksiyalı EF miqrasiyası saxlanılıb, çünki o atomikdir: ya hamıs�
 3. `ops/deploy-prod.sh` adi qaydada işlədilir. O, əvvəlcə təhlükəsizlik dump-ı götürür. Miqrasiya backend başlayanda tətbiq olunur.
 4. **Yoxlama:**
    - `/health` cavab verir.
-   - `SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY 1 DESC LIMIT 1;` sorğusu `20261207123615_OfflineScanTimes` qaytarır.
+   - `SELECT "MigrationId" FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261207123615_OfflineScanTimes';` sorğusu bir sətir qaytarır. Ən son miqrasiyaya baxmayın: təhlükəsizlik Faza 0 inteqrasiyasında (`integration/security-phase-0`) ondan sonra `20261207134714_AddEmploymentDates` (#95) gəlir, ən sonuncu odur.
    - Hər iki indeks `pg_indexes`-dədir.
 5. **`lock_timeout` işə düşərsə:** backend log-unda `canceling statement due to lock timeout` görünür. Startup dövrü 10 dəfə, 3 saniyə fasilə ilə yenidən cəhd edir. Mane olan sorğu bitəndə miqrasiya keçir. Bitməzsə, `deploy-prod.sh` köhnə koda qayıdır, baza isə dəyişməz qalır.
 
@@ -82,11 +82,14 @@ Diqqət: köhnə kod işlədiyi müddətdə gələn oflayn skanlar işarələnmi
 
 **Bazanı geri qaytarmaq** yalnız sütunlar özü problem yaradırsa lazımdır:
 
-- Down miqrasiyası da `lock_timeout = 5s` ilə bir tranzaksiyadır:
+- Down miqrasiyası da `lock_timeout = 5s` ilə bir tranzaksiyadır. Yalnız bu miqrasiyanın öz geri qaytarma skriptini çıxarıb tətbiq edin:
   ```
-  dotnet ef database update 20261204140126_ScanLedgerResult
+  dotnet ef migrations script 20261207123615_OfflineScanTimes 20261204140126_ScanLedgerResult
   ```
-  və ya `dotnet ef migrations script 20261207123615_OfflineScanTimes 20261204140126_ScanLedgerResult`.
+- **`dotnet ef database update 20261204140126_ScanLedgerResult` işlətməyin.** İnteqrasiyada bu miqrasiyadan sonra
+  `20261207134714_AddEmploymentDates` (#95) gəlir. `database update` onu da geri qaytarır və `Employees.HireDate` /
+  `Employees.TerminationDate` sütunlarını, yəni daxil edilmiş bütün işə qəbul və işdən çıxma tarixlərini silir. Yuxarıdakı
+  skript isə yalnız `OfflineScanTimes`-ı geri qaytarır. Yeni kod yenidən deploy olunanda EF onu təkrar tətbiq edir.
 - Bu, 2 indeksi və 6 sütunu silir, tarixçədən də sətri silir.
 - **Məlumat itir:** serverin qəbul vaxtları, şübhə bayraqları və «Yoxlanıldı» qeydləri. Audit jurnalındakı `OfflineScanSuspicious` (46) sətirləri qalır.
 - Ona görə əvvəlcə deploy dump-ını saxlayın.
