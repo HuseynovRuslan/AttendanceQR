@@ -323,8 +323,7 @@ public class PhotoStorageFailClosedTests
         var logger = new ListLogger<PhotoStorageStatusReporter>();
         var reporter = new PhotoStorageStatusReporter(PhotoStorageStatus.From(new MinioOptions()), logger);
 
-        await reporter.StartAsync(CancellationToken.None);
-        await reporter.StopAsync(CancellationToken.None);
+        await RunUntilItHasSpokenAsync(reporter, logger);
 
         var line = Assert.Single(logger.Lines);
         Assert.Equal(LogLevel.Error, line.Level);
@@ -339,10 +338,23 @@ public class PhotoStorageFailClosedTests
         var logger = new ListLogger<PhotoStorageStatusReporter>();
         var reporter = new PhotoStorageStatusReporter(PhotoStorageStatus.From(Configured("127.0.0.1:9000")), logger);
 
-        await reporter.StartAsync(CancellationToken.None);
-        await reporter.StopAsync(CancellationToken.None);
+        await RunUntilItHasSpokenAsync(reporter, logger);
 
+        Assert.Contains(logger.Lines, l => l.Level == LogLevel.Information && l.Message == "Photo storage: configured");
         Assert.DoesNotContain(logger.Lines, l => l.Level >= LogLevel.Warning || l.Message.Contains(PhotoStorageStatus.DisabledMarker));
+    }
+
+    /// <summary>
+    /// Since .NET 10 a BackgroundService's ExecuteAsync starts on the thread pool, not inside StartAsync — so stopping it
+    /// straight after starting can cancel it before it ran at all. Wait for its first line, then stop it.
+    /// </summary>
+    private static async Task RunUntilItHasSpokenAsync(PhotoStorageStatusReporter reporter, ListLogger<PhotoStorageStatusReporter> logger)
+    {
+        await reporter.StartAsync(CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (logger.Lines.IsEmpty && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        await reporter.StopAsync(CancellationToken.None);
     }
 
     // ─── helpers ────────────────────────────────────────────────────────────────────────────────────
