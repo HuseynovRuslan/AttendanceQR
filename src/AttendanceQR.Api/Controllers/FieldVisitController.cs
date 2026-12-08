@@ -832,8 +832,16 @@ public class FieldVisitController : ControllerBase
         // Same follow-through as the worker's own check-out: this visit is being closed precisely
         // because nobody is going to pass the poster, so the open day would otherwise stay open.
         var closedDay = false;
-        try { closedDay = await TryCloseOpenAttendanceAsync(visit, ct, byHandReason: reason); }
-        catch { /* the visit is closed; the day can still be closed by hand */ }
+        try
+        {
+            // DAT-001: the poster day is closed by this request alone — under the lock the person's scans and every other
+            // hand-written change take (ManualTimeGuard.LockPersonAsync) — and judged on the day as it stands under it.
+            // Taken after the visit's own close is committed, which nothing here can undo.
+            await using var work = await ManualTimeGuard.LockPersonAsync(_db, visit.EmployeeId, ct);
+            closedDay = await TryCloseOpenAttendanceAsync(visit, ct, byHandReason: reason);
+            await work.CommitAsync();
+        }
+        catch { closedDay = false; /* the visit is closed; the day can still be closed by hand */ }
 
         // Rebuild that day's stored summary. Without it the correction is invisible: a PAST day is
         // read from DailySummaries, not computed, so a visit fixed today would still report the

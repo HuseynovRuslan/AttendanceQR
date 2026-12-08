@@ -27,6 +27,35 @@ namespace AttendanceQR.Api;
 public static class ManualTimeGuard
 {
     /// <summary>
+    /// The answer (409) to a hand-written change that waited more than eight seconds for another write of the same person
+    /// — a scan or another correction — to commit (<see cref="LockPersonAsync"/>). Nothing was written; sent again a moment
+    /// later it is judged on the day as it then is.
+    /// </summary>
+    public const string PersonBusy = "PersonBusy";
+
+    /// <summary>
+    /// One write of a person's days at a time: the transaction-scoped lock every scan of theirs already takes
+    /// (<see cref="ScanUnitOfWork"/> — the same key, so a scan and a hand-written change of the same person wait for each
+    /// other too), taken BEFORE the person's days are read for <see cref="CheckAsync"/> and held until the change and its
+    /// audit line are committed by <see cref="ScanUnitOfWork.CommitAsync"/>.
+    ///
+    /// Why (DAT-001, the owner's question of 08.12.2026): the guard judges a write against the day as it reads it, and
+    /// without the lock two writes judged at the same moment each read the day without the other. Two admins — or one
+    /// double-click — writing the same night, a manager's new day beside an admin's edit of the one before, a correction
+    /// typed while the person's own scan was being saved: each passed alone, both were saved, and the day held two
+    /// stretches over one another, paid twice. Under the lock the second write waits for the first to commit (a write
+    /// takes tens of milliseconds) and is judged on the day with the first in it. Different people never wait for each
+    /// other. A scan waits at most for one hand-written change, never for its rebuild: the callers commit before the
+    /// day's summary is rebuilt.
+    ///
+    /// PostgreSQL only, like the scan's: on the in-memory test store it is a no-op, and the race it closes is tested
+    /// against a real PostgreSQL (Postgres/ManualTimePgTests). Throws <see cref="ScanBusyException"/> after eight seconds
+    /// of waiting; <see cref="PersonBusyRefusalAttribute"/> answers that with <see cref="PersonBusy"/>.
+    /// </summary>
+    public static Task<ScanUnitOfWork> LockPersonAsync(AppDbContext db, Guid employeeId, CancellationToken ct) =>
+        ScanUnitOfWork.BeginAsync(db, employeeId, ct);
+
+    /// <summary>
     /// The refusal for writing <paramref name="newIn"/>–<paramref name="newOut"/> onto <paramref name="employeeId"/>'s
     /// day <paramref name="date"/>, or null. <paramref name="recordId"/> is the row being changed (null for a new one),
     /// <paramref name="oldIn"/>/<paramref name="oldOut"/> what it held before.
@@ -40,14 +69,15 @@ public static class ManualTimeGuard
     /// <param name="openUntilUtc">The latest a stretch left open can still be closed by a scan, where the caller knows it
     /// (a reopened record, AdminAttendanceController.ReopenRefusalAsync): its claim is judged up to there when that comes
     /// before now. Null: until now.</param>
+    /// <param name="nowUtc">The caller's clock, where it has one of its own (a test pins it). Null: the system's.</param>
     public static async Task<string?> CheckAsync(
         AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
         DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, TimeZoneInfo timeZone,
-        CancellationToken ct = default, DateTime? openUntilUtc = null)
+        CancellationToken ct = default, DateTime? openUntilUtc = null, DateTime? nowUtc = null)
     {
         if (ManualTimeRules.AsUtc(newIn) is not DateTime @in)
             return null;
-        var realNow = DateTime.UtcNow;
+        var realNow = ManualTimeRules.AsUtc(nowUtc) ?? DateTime.UtcNow;
         var now = realNow;
         // A claim no scan can carry past a moment is not judged past it.
         if (ManualTimeRules.AsUtc(openUntilUtc) is DateTime cap && cap < now)
@@ -156,7 +186,28 @@ public static class ManualTimeGuard
     public static async Task<string?> RefusalAsync(
         AppDbContext db, Guid employeeId, DateOnly date, Guid? recordId,
         DateTime? oldIn, DateTime? oldOut, DateTime? newIn, DateTime? newOut, TimeZoneInfo timeZone,
-        bool judgeCheckInDay, bool zeroLengthAllowed = true, CancellationToken ct = default)
-        => ManualTimeRules.Check(date, newIn, newOut, DateTime.UtcNow, timeZone, judgeCheckInDay, zeroLengthAllowed)
-           ?? await CheckAsync(db, employeeId, date, recordId, oldIn, oldOut, newIn, newOut, timeZone, ct);
+        bool judgeCheckInDay, bool zeroLengthAllowed = true, CancellationToken ct = default, DateTime? nowUtc = null)
+    {
+        var now = ManualTimeRules.AsUtc(nowUtc) ?? DateTime.UtcNow;
+        return ManualTimeRules.Check(date, newIn, newOut, now, timeZone, judgeCheckInDay, zeroLengthAllowed)
+               ?? await CheckAsync(db, employeeId, date, recordId, oldIn, oldOut, newIn, newOut, timeZone, ct, nowUtc: now);
+    }
+}
+
+/// <summary>
+/// <see cref="ManualTimeGuard.PersonBusy"/> (409) for a hand-written change that gave up waiting for the person's lock
+/// (<see cref="ManualTimeGuard.LockPersonAsync"/>) — or, holding it, for a row another transaction held past the same eight
+/// seconds — instead of a bare 500. Nothing was committed: the change's transaction is rolled back as the exception leaves
+/// the action. Only these two waits: any other failure stays what it was.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+public sealed class PersonBusyRefusalAttribute : Microsoft.AspNetCore.Mvc.Filters.ExceptionFilterAttribute
+{
+    public override void OnException(Microsoft.AspNetCore.Mvc.Filters.ExceptionContext context)
+    {
+        if (context.Exception is not ScanBusyException && !DbWaits.IsLockTimeout(context.Exception))
+            return;
+        context.Result = new Microsoft.AspNetCore.Mvc.ConflictObjectResult(new { error = ManualTimeGuard.PersonBusy });
+        context.ExceptionHandled = true;
+    }
 }

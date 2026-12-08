@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Threading.Channels;
+using AttendanceQR.Api;
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Api.Controllers;
 using AttendanceQR.Application.Common;
@@ -12,6 +14,7 @@ using AttendanceQR.Infrastructure.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -24,6 +27,12 @@ namespace AttendanceQR.Application.Tests.Postgres;
 /// return what they should; that a refused edit leaves the stored day and the audit exactly as they were; and that a
 /// time sent with an offset is stored as the instant it names (Npgsql refuses a non-UTC DateTime for timestamptz, which
 /// made such an edit a 500 before the times were normalised).
+///
+/// And what no in-memory store can show at all (the owner's items of 08.12.2026): that two hand-written changes of the same
+/// person made at the same moment — a double-click, two admins, a change typed while the person's scan is being saved —
+/// are judged one after the other, under the lock a scan takes (ManualTimeGuard.LockPersonAsync), and so can no longer
+/// leave the day with two stretches over one another; that a day is written between 00:00 and 04:00 in Baku; and that a
+/// voided record is restored only where typing its times would be allowed.
 /// </summary>
 public class ManualTimePgTests
 {
@@ -53,6 +62,7 @@ public class ManualTimePgTests
                 Id = rig.LocationId, TenantId = TenantId, Name = "Mərkəz", Latitude = 40.4093, Longitude = 49.8671,
                 RadiusMeters = 150, ShiftStart = new TimeOnly(9, 0), ShiftEnd = new TimeOnly(18, 0),
                 LateThresholdMinutes = 15, QrVersion = 1, IsActive = true,
+                WorkDaysMask = 127, // every day a working day: nothing here may depend on which weekday the run falls on
             });
             foreach (var (id, name, role) in new[] { (rig.AdminId, "Admin", EmployeeRole.Admin), (rig.WorkerId, "İşçi", EmployeeRole.Employee) })
                 db.Employees.Add(new Employee
@@ -64,29 +74,83 @@ public class ManualTimePgTests
             return rig;
         }
 
-        public AppDbContext Db()
+        public AppDbContext Db(params IInterceptor[] interceptors)
         {
             var tenant = new TenantContext();
             tenant.Resolve(TenantId);
-            return Database.Context(tenant);
+            return Database.Context(tenant, interceptors);
         }
 
-        public AdminAttendanceController Desk(AppDbContext db) =>
+        /// <summary>The admin's attendance desk; its clock pinned at <paramref name="nowUtc"/> where given.</summary>
+        public AdminAttendanceController Desk(AppDbContext db, DateTime? nowUtc = null) =>
             new(db, new NoSummary(), new NoQueue(), new NoPhotos(), NullLogger<AdminAttendanceController>.Instance,
-                new AppOptions { TimeZone = "Asia/Baku" })
+                new AppOptions { TimeZone = "Asia/Baku" }, nowUtc is DateTime now ? new FixedClock(now) : null)
+            { ControllerContext = AsAdmin() };
+
+        /// <summary>The admin's desk for forgotten check-outs.</summary>
+        public AdminMissedCheckoutController MissedDesk(AppDbContext db) =>
+            new(db, new NoSummary(), new AppOptions { TimeZone = "Asia/Baku" }) { ControllerContext = AsAdmin() };
+
+        private ControllerContext AsAdmin() => new()
+        {
+            HttpContext = new DefaultHttpContext
             {
-                ControllerContext = new ControllerContext
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[]
                 {
-                    HttpContext = new DefaultHttpContext
-                    {
-                        User = new ClaimsPrincipal(new ClaimsIdentity(new[]
-                        {
-                            new Claim("sub", AdminId.ToString()),
-                            new Claim("role", nameof(EmployeeRole.Admin)),
-                        }, "test")),
-                    },
-                },
+                    new Claim("sub", AdminId.ToString()),
+                    new Claim("role", nameof(EmployeeRole.Admin)),
+                }, "test")),
+            },
+        };
+
+        /// <summary>A record voided as «Ləğv et» leaves it.</summary>
+        public async Task<Guid> VoidedAsync(DateOnly date, DateTime checkIn, DateTime? checkOut)
+        {
+            var id = await RecordAsync(date, checkIn, checkOut, voidedAt: DateTime.UtcNow);
+            await using var db = Db();
+            var r = await db.AttendanceRecords.SingleAsync(x => x.Id == id);
+            r.VoidedByEmployeeId = AdminId;
+            r.VoidReason = "Giriş şəkli saxtadır";
+            await db.SaveChangesAsync();
+            return id;
+        }
+
+        /// <summary>The worker's «çıxışı unutdum» for <paramref name="recordId"/>, waiting for a decision.</summary>
+        public async Task<Guid> ClaimAsync(Guid recordId, DateOnly date, DateTime checkOut)
+        {
+            await using var db = Db();
+            var claim = new MissedCheckoutRequest
+            {
+                TenantId = TenantId, EmployeeId = WorkerId, AttendanceRecordId = recordId, AttendanceDate = date,
+                RequestedCheckOutAtUtc = checkOut, Reason = "Telefonum söndü", Status = MissedCheckoutStatus.Pending,
+                RequestedAtUtc = DateTime.UtcNow,
             };
+            db.MissedCheckoutRequests.Add(claim);
+            await db.SaveChangesAsync();
+            return claim.Id;
+        }
+
+        /// <summary>
+        /// Waits until <paramref name="count"/> transactions of this test's database are queued for an advisory lock — a
+        /// person's (ScanUnitOfWork, ManualTimeGuard.LockPersonAsync) — and fails after ten seconds. Counted from
+        /// PostgreSQL itself (pg_locks), so a change that does not wait for the person is caught, not waited out.
+        /// </summary>
+        public async Task UntilWaitingForThePersonAsync(int count = 1)
+        {
+            await using var db = Db();
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (true)
+            {
+                var waiting = await db.Database.SqlQueryRaw<int>(
+                    "SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                    + "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())").SingleAsync();
+                if (waiting >= count)
+                    return;
+                if (DateTime.UtcNow > deadline)
+                    Assert.Fail($"{waiting} of {count} writes are waiting for the person's lock after ten seconds.");
+                await Task.Delay(50);
+            }
+        }
 
         public async Task<Guid> RecordAsync(DateOnly date, DateTime checkIn, DateTime? checkOut, DateTime? voidedAt = null)
         {
@@ -131,6 +195,18 @@ public class ManualTimePgTests
 
     private static string? Error(IActionResult r) =>
         r is ObjectResult { Value: { } v } ? v.GetType().GetProperty("error")?.GetValue(v) as string : null;
+
+    private static T Prop<T>(object value, string name) => (T)value.GetType().GetProperty(name)!.GetValue(value)!;
+
+    /// <summary>A time as the audit lines spell it (SelfCorrection.Times).</summary>
+    private static string Stamp(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The one question «Yarat» asks before it writes a day: is there a record of this person on this date already
+    /// (AdminAttendanceController.Create) — where two presses at once must not both hear «no».
+    /// </summary>
+    private static bool DayExistsQuery(string sql) =>
+        sql.Contains("EXISTS") && sql.Contains("FROM \"AttendanceRecords\"") && sql.Contains("\"AttendanceDate\" = ");
 
     [PgFact]
     public async Task The_guard_reads_the_day_from_postgres_and_a_refusal_writes_nothing()
@@ -255,6 +331,246 @@ public class ManualTimePgTests
         Assert.Equal((Local(D, 7), Local(D, 11)), await rig.TimesAsync(morning));
         Assert.Equal((Local(D, 22), Local(D, 23, 30)), await rig.TimesAsync(block));
         Assert.Equal(3, (await rig.AuditAsync()).Count);
+    }
+
+    // ─────────────────────────── the owner's items of 08.12.2026 ───────────────────────────
+
+    [PgFact]
+    public async Task A_day_written_between_midnight_and_four_in_baku_is_written_on_postgres()
+    {
+        // Item 1: at 01:30 in Baku the UTC calendar still reads the day before, and «Yarat» refused the day that had just
+        // begun as «in the future». The desk's clock pinned there: the day is written, onto its own date, under the lock.
+        await using var rig = await Rig.CreateAsync();
+        var halfPastOne = Local(D, 1, 30);
+        Assert.Equal(D.AddDays(-1), DateOnly.FromDateTime(halfPastOne));
+
+        // Tomorrow has not begun, and today takes no time still to come — refused, nothing written.
+        await using (var db = rig.Db())
+            Assert.Equal("DateInFuture", Error(await rig.Desk(db, halfPastOne).Create(
+                new AdminAttendanceCreateRequest(rig.WorkerId, D.AddDays(1), Local(D, 0, 30), null, Why))));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.CheckOutInFuture, Error(await rig.Desk(db, halfPastOne).Create(
+                new AdminAttendanceCreateRequest(rig.WorkerId, D, Local(D, 0, 30), Local(D, 3), Why))));
+        Assert.Empty(await rig.AuditAsync());
+
+        // A shift from 00:30, still running, written at 01:30 for somebody whose phone died.
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db, halfPastOne).Create(
+                new AdminAttendanceCreateRequest(rig.WorkerId, D, Local(D, 0, 30), null, Why)));
+        // A 24-hour duty and its handover, an earlier day, from the same desk: still lawful under the lock.
+        var dutyDay = D.AddDays(-3);
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db, halfPastOne).Create(
+                new AdminAttendanceCreateRequest(rig.WorkerId, dutyDay, Local(dutyDay, 7, 45), Local(dutyDay.AddDays(1), 8, 10), Why)));
+
+        await using (var db = rig.Db())
+        {
+            var rows = await db.AttendanceRecords.AsNoTracking().OrderBy(r => r.AttendanceDate).ToListAsync();
+            Assert.Equal(2, rows.Count);
+            Assert.Equal((dutyDay, Local(dutyDay, 7, 45), (DateTime?)Local(dutyDay.AddDays(1), 8, 10)),
+                (rows[0].AttendanceDate, rows[0].CheckInAtUtc!.Value, rows[0].CheckOutAtUtc));
+            Assert.Equal((D, Local(D, 0, 30), (DateTime?)null), (rows[1].AttendanceDate, rows[1].CheckInAtUtc!.Value, rows[1].CheckOutAtUtc));
+        }
+        var lines = await rig.AuditAsync();
+        Assert.Equal(2, lines.Count);
+        Assert.Contains(lines, a => a.Reason!.Contains("(24:25 saat)"));
+    }
+
+    [PgFact]
+    public async Task Two_presses_writing_the_same_day_at_once_write_it_once()
+    {
+        // Item 2: a double-click on «Yarat», or two admins writing the same forgotten day. Both requests are made to ask
+        // «is the day there yet?» at the same moment: without the person's lock each heard «no» and each wrote it — the same
+        // 09:00–18:00 twice, paid twice (a closed day is in no unique index). Under it, the second waits for the first and
+        // finds its day.
+        await using var rig = await Rig.CreateAsync();
+        var meet = new RendezvousInjector(DayExistsQuery);
+        var press = new AdminAttendanceCreateRequest(rig.WorkerId, D, Local(D, 9), Local(D, 18), Why);
+
+        await using var first = rig.Db(meet);
+        await using var second = rig.Db(meet);
+        var answers = await Task.WhenAll(
+            Task.Run(() => rig.Desk(first).Create(press)),
+            Task.Run(() => rig.Desk(second).Create(press)));
+
+        Assert.Single(answers, a => a is OkObjectResult);
+        Assert.Single(answers, a => a is ConflictObjectResult && Error(a) == "RecordAlreadyExists");
+        await using (var db = rig.Db())
+            Assert.Equal(1, await db.AttendanceRecords.CountAsync(r => r.EmployeeId == rig.WorkerId));
+        Assert.Single(await rig.AuditAsync());
+        // One after the other: the second asked only once the first had written (it met nobody there).
+        Assert.Equal(1, meet.Met);
+    }
+
+    [PgFact]
+    public async Task Two_admins_writing_overlapping_neighbouring_days_at_once_write_only_one_of_them()
+    {
+        // Item 2: one admin writes the night before, 20:00 → 10:00; another, at the same moment, the day itself from 08:00.
+        // Each alone is a lawful day. Without the lock each was judged on the person's days without the other — and both
+        // were written: 08:00–10:00 paid twice. Under it, whichever comes second is judged with the first in the day.
+        await using var rig = await Rig.CreateAsync();
+        var meet = new RendezvousInjector(DayExistsQuery);
+        var night = new AdminAttendanceCreateRequest(rig.WorkerId, D.AddDays(-1), Local(D.AddDays(-1), 20), Local(D, 10), Why);
+        var day = new AdminAttendanceCreateRequest(rig.WorkerId, D, Local(D, 8), Local(D, 17), Why);
+
+        await using var one = rig.Db(meet);
+        await using var other = rig.Db(meet);
+        var answers = await Task.WhenAll(
+            Task.Run(() => rig.Desk(one).Create(night)),
+            Task.Run(() => rig.Desk(other).Create(day)));
+
+        Assert.Single(answers, a => a is OkObjectResult);
+        Assert.Single(answers, a => Error(a) == ManualTimeRules.OverlapsAnotherRecord);
+        await using (var db = rig.Db())
+            Assert.Equal(1, await db.AttendanceRecords.CountAsync(r => r.EmployeeId == rig.WorkerId));
+        Assert.Single(await rig.AuditAsync());
+        Assert.Equal(1, meet.Met);
+    }
+
+    [PgFact]
+    public async Task A_change_typed_while_the_persons_scan_is_being_saved_waits_for_it_and_is_judged_with_it()
+    {
+        // Item 2, the scan's side: the person scans in at 08:00 — saved under their lock, not yet committed (as
+        // AttendanceController holds it, ScanUnitOfWork) — while an admin writes the night before, to 10:00. Judged on the
+        // day without the arrival, the night was written over it. Now the change waits for the scan, and is refused.
+        await using var rig = await Rig.CreateAsync();
+        await using var scanDb = rig.Db();
+        await using var scan = await ScanUnitOfWork.BeginAsync(scanDb, rig.WorkerId, CancellationToken.None);
+        scanDb.AttendanceRecords.Add(new AttendanceRecord
+        {
+            TenantId = TenantId, EmployeeId = rig.WorkerId, LocationId = rig.LocationId, AttendanceDate = D,
+            CheckInAtUtc = Local(D, 8), Status = AttendanceStatus.Incomplete,
+        });
+        await scanDb.SaveChangesAsync();
+
+        await using var deskDb = rig.Db();
+        var typing = Task.Run(() => rig.Desk(deskDb).Create(
+            new AdminAttendanceCreateRequest(rig.WorkerId, D.AddDays(-1), Local(D.AddDays(-1), 20), Local(D, 10), Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(typing.IsCompleted);
+
+        await scan.CommitAsync();
+        Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await typing));
+        await using (var db = rig.Db())
+        {
+            var only = await db.AttendanceRecords.AsNoTracking().SingleAsync(r => r.EmployeeId == rig.WorkerId);
+            Assert.Equal((D, Local(D, 8)), (only.AttendanceDate, only.CheckInAtUtc!.Value));
+        }
+        Assert.Empty(await rig.AuditAsync());
+    }
+
+    [PgFact]
+    public async Task A_batch_close_waits_for_the_scan_closing_the_same_day_and_keeps_the_scans_time()
+    {
+        // Item 2, «Hamısını bağla»: it read the day open, and the person's own check-out scan landed before it wrote — the
+        // batch then wrote the shift's 18:00 over the real 17:30. Now it waits for the scan, reads the day again, finds it
+        // closed and leaves it: skipped, no line of its own.
+        await using var rig = await Rig.CreateAsync();
+        var open = await rig.RecordAsync(D, Local(D, 9), null);
+
+        await using var scanDb = rig.Db();
+        await using var scan = await ScanUnitOfWork.BeginAsync(scanDb, rig.WorkerId, CancellationToken.None);
+        var row = await scanDb.AttendanceRecords.SingleAsync(r => r.Id == open);
+        row.CheckOutAtUtc = Local(D, 17, 30);
+        row.Status = AttendanceStatus.OnTime;
+        await scanDb.SaveChangesAsync();
+
+        await using var deskDb = rig.Db();
+        var closing = Task.Run(() => rig.Desk(deskDb).CloseOpenDays(new CloseOpenDaysRequest([open], Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(closing.IsCompleted);
+
+        await scan.CommitAsync();
+        var answer = Assert.IsType<OkObjectResult>(await closing).Value!;
+        Assert.Equal((0, 1), (Prop<int>(answer, "closed"), Prop<int>(answer, "skipped")));
+        Assert.Equal((Local(D, 9), (DateTime?)Local(D, 17, 30)), await rig.TimesAsync(open));
+        Assert.Empty(await rig.AuditAsync());
+
+        // And with nothing in its way it still closes the day at the shift's end, with its line.
+        var another = await rig.RecordAsync(D.AddDays(-1), Local(D.AddDays(-1), 9), null);
+        await using (var db = rig.Db())
+            Assert.Equal(1, Prop<int>(Assert.IsType<OkObjectResult>(
+                await rig.Desk(db).CloseOpenDays(new CloseOpenDaysRequest([another], Why))).Value!, "closed"));
+        Assert.Equal((Local(D.AddDays(-1), 9), (DateTime?)Local(D.AddDays(-1), 18)), await rig.TimesAsync(another));
+        Assert.Single(await rig.AuditAsync());
+    }
+
+    [PgFact]
+    public async Task A_forgotten_check_out_approved_and_rejected_at_once_is_decided_once()
+    {
+        // The same race on the decision screen: one admin approves the claimed 18:00 while another rejects it. Both read
+        // «gözləyir», both decided — the day closed at 18:00 under a request reading «Rədd edildi», or approved twice. Held
+        // behind a write of the person's and let go together, the second finds the first's decision.
+        await using var rig = await Rig.CreateAsync();
+        var open = await rig.RecordAsync(D, Local(D, 9), null);
+        var claim = await rig.ClaimAsync(open, D, Local(D, 18));
+
+        await using var holdDb = rig.Db();
+        await using var hold = await ScanUnitOfWork.BeginAsync(holdDb, rig.WorkerId, CancellationToken.None);
+        await using var approverDb = rig.Db();
+        await using var rejecterDb = rig.Db();
+        var approve = Task.Run(() => rig.MissedDesk(approverDb).Approve(claim, new AttendanceCorrectionRequest(Why)));
+        var reject = Task.Run(() => rig.MissedDesk(rejecterDb).Reject(claim, new AttendanceCorrectionRequest(Why)));
+        await rig.UntilWaitingForThePersonAsync(2);
+        await hold.CommitAsync();
+        var answers = await Task.WhenAll(approve, reject);
+
+        Assert.Single(answers, a => a is OkObjectResult);
+        Assert.Single(answers, a => a is ConflictObjectResult && Error(a) == "AlreadyReviewed");
+        await using var db = rig.Db();
+        var decided = await db.MissedCheckoutRequests.AsNoTracking().SingleAsync(c => c.Id == claim);
+        var (_, checkOut) = await rig.TimesAsync(open);
+        // The request and the day say the same thing, whichever came first.
+        if (decided.Status == MissedCheckoutStatus.Approved)
+            Assert.Equal(Local(D, 18), checkOut);
+        else
+            Assert.Equal((MissedCheckoutStatus.Rejected, (DateTime?)null), (decided.Status, checkOut));
+        Assert.Single(await rig.AuditAsync());
+    }
+
+    [PgFact]
+    public async Task A_voided_day_is_restored_on_postgres_only_where_typing_its_times_would_be_allowed()
+    {
+        // Item 3: «Ləğvi geri al» puts the hours back into the day as surely as typing them — so it is held to the same rules.
+        await using var rig = await Rig.CreateAsync();
+        // A 72-hour row voided because it was wrong.
+        var long72 = await rig.VoidedAsync(D.AddDays(-4), Local(D.AddDays(-4), 9), Local(D.AddDays(-4), 9).AddHours(72));
+        // A night voided, and the next morning written since.
+        var night = await rig.VoidedAsync(D, Local(D, 20), Local(D.AddDays(1), 8));
+        await rig.RecordAsync(D.AddDays(1), Local(D.AddDays(1), 7), Local(D.AddDays(1), 16));
+        // An open day voided, and the next day written since: restored open, the next scan could close it over that day.
+        var open = await rig.VoidedAsync(D.AddDays(-2), Local(D.AddDays(-2), 8), null);
+        await rig.RecordAsync(D.AddDays(-1), Local(D.AddDays(-1), 7), Local(D.AddDays(-1), 16));
+        // An ordinary day voided by mistake.
+        var lawful = await rig.VoidedAsync(D.AddDays(-6), Local(D.AddDays(-6), 9), Local(D.AddDays(-6), 18));
+
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.SpanTooLong, Error(await rig.Desk(db).Unvoid(long72, new AttendanceCorrectionRequest(Why))));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).Unvoid(night, new AttendanceCorrectionRequest(Why))));
+        await using (var db = rig.Db())
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await rig.Desk(db).Unvoid(open, new AttendanceCorrectionRequest(Why))));
+        await using (var db = rig.Db())
+            Assert.Equal(3, await db.AttendanceRecords.CountAsync(r => r.VoidedAtUtc != null
+                                                                       && (r.Id == long72 || r.Id == night || r.Id == open)));
+        Assert.Empty(await rig.AuditAsync());
+
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await rig.Desk(db).Unvoid(lawful, new AttendanceCorrectionRequest(Why)));
+        await using (var db = rig.Db())
+        {
+            var restored = await db.AttendanceRecords.AsNoTracking().SingleAsync(r => r.Id == lawful);
+            Assert.Null(restored.VoidedAtUtc);
+            Assert.Null(restored.VoidReason);
+        }
+        var line = Assert.Single(await rig.AuditAsync());
+        Assert.Contains($"{D.AddDays(-6):yyyy-MM-dd}, {Stamp(Local(D.AddDays(-6), 9))}–{Stamp(Local(D.AddDays(-6), 18))} UTC (9:00 saat)", line.Reason);
+        Assert.Contains("ləğvin səbəbi: Giriş şəkli saxtadır", line.Reason);
+    }
+
+    private sealed class FixedClock(DateTime utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
     }
 
     private sealed class NoSummary : IDailySummaryService

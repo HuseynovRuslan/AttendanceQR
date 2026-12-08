@@ -21,6 +21,8 @@ namespace AttendanceQR.Api.Controllers;
 [ApiController]
 [Authorize(Roles = "Admin,Manager")]
 [Route("api/admin/missed-checkout")]
+// DAT-001: a decision that waited too long for the person's lock is answered «PersonBusy», not a 500.
+[PersonBusyRefusal]
 public class AdminMissedCheckoutController : ControllerBase
 {
     private readonly AppDbContext _db;
@@ -133,6 +135,14 @@ public class AdminMissedCheckoutController : ControllerBase
         else if (!await LocationScopeRules.CanCorrectAttendanceAsync(_db, callerId, role, mc.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync) — an
+        // approval pressed twice, or beside an edit or a scan of the same person, is judged on the day as the other left
+        // it. The request is read again under the lock: decided meanwhile, it is not decided twice.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, mc.EmployeeId, ct);
+        await _db.Entry(mc).ReloadAsync(ct);
+        if (mc.Status != MissedCheckoutStatus.Pending)
+            return Conflict(new { error = "AlreadyReviewed" });
+
         var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == mc.AttendanceRecordId, ct);
         if (record is null)
             return NotFound(new { error = "RecordNotFound" });
@@ -170,6 +180,7 @@ public class AdminMissedCheckoutController : ControllerBase
         // Noted with the approval and rebuilt to the end even if the reviewer has gone (PlanRebuilds): a retry
         // cannot repair the day, it answers AlreadyReviewed.
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+        await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], null);
 
         return Ok(new { status = "Approved" });
@@ -204,12 +215,21 @@ public class AdminMissedCheckoutController : ControllerBase
         else if (!await LocationScopeRules.CanCorrectAttendanceAsync(_db, callerId, role, mc.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
+        // Under the same lock as the approval (DAT-001): a rejection racing an approval used to leave the claimed time
+        // written into the day under a request that reads «Rədd edildi». Read again, a request decided meanwhile is not
+        // decided twice.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, mc.EmployeeId, ct);
+        await _db.Entry(mc).ReloadAsync(ct);
+        if (mc.Status != MissedCheckoutStatus.Pending)
+            return Conflict(new { error = "AlreadyReviewed" });
+
         mc.Status = MissedCheckoutStatus.Rejected;
         mc.ReviewedByEmployeeId = callerId;
         mc.ReviewedAtUtc = DateTime.UtcNow;
         _db.AuditLogs.Add(CorrectionReason.Audit(mc.EmployeeId, callerId, HttpContext.Connection.RemoteIpAddress?.ToString(),
             $"Unudulmuş çıxış rədd edildi, record {mc.AttendanceRecordId} (işçinin səbəbi: {mc.Reason})", reason));
         await _db.SaveChangesAsync(ct);
+        await work.CommitAsync();
 
         return Ok(new { status = "Rejected" });
     }

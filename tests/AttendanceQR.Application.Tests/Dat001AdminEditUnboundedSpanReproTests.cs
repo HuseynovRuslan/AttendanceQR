@@ -12,8 +12,12 @@ using AttendanceQR.Infrastructure.Persistence;
 using AttendanceQR.Infrastructure.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Xunit;
 
 namespace AttendanceQR.Application.Tests;
@@ -178,6 +182,23 @@ public class Dat001AdminEditUnboundedSpanReproTests
         public AdminAttendanceController Desk() =>
             new(Db, new NoSummary(), new NoQueue(), new NoPhotos(), NullLogger<AdminAttendanceController>.Instance, Options)
             { ControllerContext = As(AdminId, EmployeeRole.Admin) };
+
+        /// <summary>The desk with its clock pinned at <paramref name="utcNow"/>.</summary>
+        public AdminAttendanceController DeskAt(DateTime utcNow) =>
+            new(Db, new NoSummary(), new NoQueue(), new NoPhotos(), NullLogger<AdminAttendanceController>.Instance, Options,
+                new FixedClock(utcNow))
+            { ControllerContext = As(AdminId, EmployeeRole.Admin) };
+
+        /// <summary>A voided record, as void-fraud leaves it.</summary>
+        public AttendanceRecord Voided(Guid employeeId, DateOnly date, DateTime? checkIn, DateTime? checkOut)
+        {
+            var record = Record(employeeId, date, checkIn, checkOut);
+            record.VoidedAtUtc = DateTime.UtcNow;
+            record.VoidedByEmployeeId = AdminId;
+            record.VoidReason = "Giriş şəkli saxtadır";
+            Db.SaveChanges();
+            return record;
+        }
 
         public AdminMissedCheckoutController MissedDesk() =>
             new(Db, new NoSummary(), Options) { ControllerContext = As(AdminId, EmployeeRole.Admin) };
@@ -993,7 +1014,159 @@ public class Dat001AdminEditUnboundedSpanReproTests
         Assert.DoesNotContain(w.Audit(), a => a.Reason!.Contains($"record {poster.Id}"));
     }
 
+    // ─────────────────────────── the day written between 00:00 and 04:00 in Baku (08.12.2026) ───────────────────────────
+
+    /// <summary>Wednesday 9 December 2026, 01:30 in Baku — still Tuesday the 8th on the UTC calendar (21:30).</summary>
+    private static readonly DateOnly Wednesday = new(2026, 12, 9);
+
+    private static readonly DateTime HalfPastOneInBaku = Local(Wednesday, 1, 30);
+
+    [Fact]
+    public async Task A_day_written_between_midnight_and_four_in_baku_is_today_not_the_future()
+    {
+        using var w = new World();
+        Assert.Equal(new DateOnly(2026, 12, 8), DateOnly.FromDateTime(HalfPastOneInBaku)); // the UTC date is yesterday
+
+        // A shift from 00:30, still running: written at 01:30 for somebody whose phone died — the day that has just begun.
+        var open = await w.DeskAt(HalfPastOneInBaku).Create(
+            new AdminAttendanceCreateRequest(w.WorkerId, Wednesday, Local(Wednesday, 0, 30), null, Why));
+        // And a short one already over, for a night worker.
+        var closed = await w.DeskAt(HalfPastOneInBaku).Create(
+            new AdminAttendanceCreateRequest(w.NightWorkerId, Wednesday, Local(Wednesday, 0, 10), Local(Wednesday, 1, 20), Why));
+
+        Assert.IsType<OkObjectResult>(open);
+        Assert.IsType<OkObjectResult>(closed);
+        var rows = w.Db.AttendanceRecords.AsNoTracking().Where(r => r.AttendanceDate == Wednesday).ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r.EmployeeId == w.WorkerId && r.CheckInAtUtc == Local(Wednesday, 0, 30) && r.CheckOutAtUtc == null);
+        Assert.Equal(2, w.Audit().Count(a => a.Reason!.Contains($"created {Date(Wednesday)}")));
+    }
+
+    [Fact]
+    public async Task Tomorrow_is_still_the_future_and_today_does_not_begin_before_midnight_in_baku()
+    {
+        using var w = new World();
+
+        // At 01:30 on Wednesday in Baku, Thursday has not begun.
+        var thursday = Wednesday.AddDays(1);
+        Assert.Equal("DateInFuture", Error(await w.DeskAt(HalfPastOneInBaku).Create(
+            new AdminAttendanceCreateRequest(w.WorkerId, thursday, Local(Wednesday, 0, 30), null, Why))));
+        // At 23:59 on Tuesday in Baku, Wednesday has not begun either.
+        Assert.Equal("DateInFuture", Error(await w.DeskAt(Local(Wednesday.AddDays(-1), 23, 59)).Create(
+            new AdminAttendanceCreateRequest(w.WorkerId, Wednesday, Local(Wednesday.AddDays(-1), 23, 0), null, Why))));
+        // And the day that has begun takes no time that has not come yet.
+        Refused(await w.DeskAt(HalfPastOneInBaku).Create(
+                new AdminAttendanceCreateRequest(w.WorkerId, Wednesday, Local(Wednesday, 0, 30), Local(Wednesday, 3, 0), Why)),
+            ManualTimeRules.CheckOutInFuture);
+
+        Assert.Empty(w.Db.AttendanceRecords.AsNoTracking().ToList());
+        Assert.Empty(w.Audit());
+    }
+
+    // ─────────────────────────── a voided day restored (08.12.2026) ───────────────────────────
+
+    [Fact]
+    public async Task A_voided_day_is_not_restored_into_a_day_nobody_could_have_worked()
+    {
+        using var w = new World();
+        // A legacy 72-hour row, voided because it was wrong.
+        var long72 = w.Voided(w.WorkerId, D.AddDays(-4), Local(D.AddDays(-4), 9), Local(D.AddDays(-4), 9).AddHours(72));
+        // A check-in typed onto the day before, voided.
+        var offDay = w.Voided(w.WorkerId, D.AddDays(-6), Local(D.AddDays(-8), 9), Local(D.AddDays(-8), 18));
+        // A night voided, and the next morning since written by hand: restored, both would be paid for 07:00–08:00.
+        var night = w.Voided(w.WorkerId, D, Local(D, 20), Local(D.AddDays(1), 8));
+        w.Record(w.WorkerId, D.AddDays(1), Local(D.AddDays(1), 7), Local(D.AddDays(1), 16));
+        // A day that already holds 14 hours: restoring 15 more of the same day is a 29-hour day.
+        w.Record(w.WorkerId, D.AddDays(-2), Local(D.AddDays(-3), 13), Local(D.AddDays(-2), 3));
+        var tooMuch = w.Voided(w.WorkerId, D.AddDays(-2), Local(D.AddDays(-2), 3), Local(D.AddDays(-2), 18));
+
+        Refused(await w.Desk().Unvoid(long72.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.SpanTooLong);
+        Refused(await w.Desk().Unvoid(offDay.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.CheckInOutsideDay);
+        Refused(await w.Desk().Unvoid(night.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Refused(await w.Desk().Unvoid(tooMuch.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.DayTooLong);
+
+        // Refused, nothing changed: each stays voided, and no line says otherwise.
+        foreach (var id in new[] { long72.Id, offDay.Id, night.Id, tooMuch.Id })
+            Assert.NotNull(w.Row(id).VoidedAtUtc);
+        Assert.Empty(w.Audit());
+    }
+
+    [Fact]
+    public async Task A_voided_open_day_is_restored_only_where_the_next_scan_could_not_close_it_over_another()
+    {
+        using var w = new World();
+        // Open, voided; the next day since written by hand. Restored open, a scan could close it at noon the next day —
+        // over 07:00–12:00 of that day's work. Weighed as an undone check-out is, but it counted for nothing before.
+        var open = w.Voided(w.WorkerId, D, Local(D, 8), null);
+        w.Record(w.WorkerId, D.AddDays(1), Local(D.AddDays(1), 7), Local(D.AddDays(1), 16));
+        // Open, voided, its check-in before its own date: restored open, the next scan would pay from the day before.
+        var early = w.Voided(w.NightWorkerId, D.AddDays(-3), Local(D.AddDays(-4), 22), null);
+
+        Refused(await w.Desk().Unvoid(open.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.OverlapsAnotherRecord);
+        Refused(await w.Desk().Unvoid(early.Id, new AttendanceCorrectionRequest(Why)), ManualTimeRules.CheckInOutsideDay);
+        Assert.NotNull(w.Row(open.Id).VoidedAtUtc);
+        Assert.NotNull(w.Row(early.Id).VoidedAtUtc);
+        Assert.Empty(w.Audit());
+    }
+
+    [Fact]
+    public async Task A_lawful_day_is_restored_as_it_was_and_the_line_says_which_hours_came_back()
+    {
+        using var w = new World();
+        var night = w.Voided(w.NightWorkerId, D, Local(D, 20), Local(D.AddDays(1), 8));
+        var duty = w.Voided(w.DutyWorkerId, D, Local(D, 7, 45), Local(D.AddDays(1), 8, 10));
+        var open = w.Voided(w.WorkerId, D.AddDays(-2), Local(D.AddDays(-2), 9), null);
+
+        Assert.IsType<OkObjectResult>(await w.Desk().Unvoid(night.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.IsType<OkObjectResult>(await w.Desk().Unvoid(duty.Id, new AttendanceCorrectionRequest(Why)));
+        Assert.IsType<OkObjectResult>(await w.Desk().Unvoid(open.Id, new AttendanceCorrectionRequest(Why)));
+
+        Assert.Equal((null, Local(D, 20), Local(D.AddDays(1), 8)),
+            (w.Row(night.Id).VoidedAtUtc, w.Row(night.Id).CheckInAtUtc, w.Row(night.Id).CheckOutAtUtc));
+        Assert.Null(w.Row(duty.Id).VoidedAtUtc);
+        Assert.Null(w.Row(open.Id).VoidedAtUtc);
+        var line = Assert.Single(w.Audit(), a => a.Reason!.Contains($"Void reversed by {w.AdminId}") && a.EmployeeId == w.NightWorkerId);
+        Assert.Contains($"{Date(D)}, {Stamp(Local(D, 20))}–{Stamp(Local(D.AddDays(1), 8))} UTC (12:00 saat)", line.Reason);
+        Assert.Contains("ləğvin səbəbi: Giriş şəkli saxtadır", line.Reason);
+        Assert.Contains($"Səbəb: {Why}", line.Reason);
+        Assert.Contains(w.Audit(), a => a.EmployeeId == w.DutyWorkerId && a.Reason!.Contains("(24:25 saat)"));
+    }
+
+    // ─────────────────────────── a change that waited too long for the person's lock ───────────────────────────
+
+    [Fact]
+    public void A_change_that_gave_up_waiting_for_the_persons_lock_is_answered_person_busy_and_nothing_else_is()
+    {
+        static ExceptionContext ContextFor(Exception e) =>
+            new(new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor()), new List<IFilterMetadata>())
+            { Exception = e };
+        var filter = new AttendanceQR.Api.PersonBusyRefusalAttribute();
+
+        foreach (var busy in new Exception[]
+                 {
+                     new AttendanceQR.Api.ScanBusyException(),
+                     new DbUpdateException("row lock", new PostgresException("lock timeout", "ERROR", "ERROR", PostgresErrorCodes.LockNotAvailable)),
+                 })
+        {
+            var context = ContextFor(busy);
+            filter.OnException(context);
+            Assert.True(context.ExceptionHandled);
+            var conflict = Assert.IsType<ConflictObjectResult>(context.Result);
+            Assert.Equal(AttendanceQR.Api.ManualTimeGuard.PersonBusy, Error(conflict));
+        }
+
+        var other = ContextFor(new DbUpdateException("unique", new PostgresException("dup", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation)));
+        filter.OnException(other);
+        Assert.False(other.ExceptionHandled);
+        Assert.Null(other.Result);
+    }
+
     // ─────────────────────────── stubs ───────────────────────────
+
+    private sealed class FixedClock(DateTime utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
+    }
 
     private sealed class NoSummary : IDailySummaryService
     {

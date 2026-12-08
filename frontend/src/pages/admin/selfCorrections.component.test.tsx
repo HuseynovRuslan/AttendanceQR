@@ -119,4 +119,12 @@ describe('DAT-001: an impossible day is named, and on a decision screen the way 
     expect(DECISION_ERROR.OverlapsAnotherRecord).toContain('çıxışı yazılmamış (açıq) qeyd')
     expect(DECISION_ERROR.OverlapsAnotherRecord).toMatch(/rədd edin/)
   })
+
+  it('says a change that waited too long for the person’s other write changed nothing and may be sent again', () => {
+    // The server's 409 «PersonBusy» (ManualTimeGuard.LockPersonAsync): nothing was written, on every correcting screen.
+    for (const map of [CORRECTION_ERROR, DECISION_ERROR]) {
+      expect(correctionError({ error: 'PersonBusy' }, 'fallback', map)).toContain('heç nə dəyişmədi')
+      expect(correctionError({ error: 'PersonBusy' }, 'fallback', map)).toContain('yenidən cəhd edin')
+    }
+  })
 })

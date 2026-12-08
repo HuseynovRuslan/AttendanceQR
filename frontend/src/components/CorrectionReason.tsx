@@ -47,6 +47,9 @@ export const CORRECTION_ERROR: Record<string, string> = {
     `Bu günün qeydləri və sahə ziyarətləri birlikdə ${MAX_SPAN_HOURS} saatdan çox olur — saatları yoxlayın. `
     + 'Gecə növbəsi səhv tarixdə yazılıbsa, o qeydi silin və növbəni başladığı günə əlavə edin.',
   NoApprover: 'İkinci təsdiq üçün təsdiq hüququ olan başqa şəxs lazımdır — «Səlahiyyətlər»də birinə «Öz düzəlişini təsdiqləmək» verin.',
+  // DAT-001: another write of the same person (a scan, another admin's correction) held their days too long — nothing was
+  // written, and the same press a moment later is judged on the day as it then is.
+  PersonBusy: 'Bu işçinin qeydləri bu an başqa əməliyyatla yazılır — heç nə dəyişmədi. Bir neçə saniyədən sonra yenidən cəhd edin.',
 }
 
 /**
