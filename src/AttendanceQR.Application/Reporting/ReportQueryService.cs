@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
@@ -251,13 +252,16 @@ public sealed class ReportQueryService : IReportQueryService
         }
 
         var employees = await query
-            .Select(e => new ScopedEmployee(
-                e.Id, e.FullName, e.LocationId, e.ScheduleId, e.WorkStart, e.WorkEnd,
-                e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor, e.CanShareDevice, e.Position,
-                e.PaperEmployer, e.PaperSite))
+            .Select(ToScopedEmployee)
             .ToListAsync(ct);
         return (ReportAccess.Allowed, employees);
     }
+
+    /// <summary>An employee as the day computation needs them — one projection for every reader of a live day.</summary>
+    private static readonly Expression<Func<Employee, ScopedEmployee>> ToScopedEmployee = e => new ScopedEmployee(
+        e.Id, e.FullName, e.LocationId, e.ScheduleId, e.WorkStart, e.WorkEnd,
+        e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor, e.CanShareDevice, e.Position,
+        e.PaperEmployer, e.PaperSite);
 
     /// <summary>
     /// Computes one date for the given employees straight from raw AttendanceRecords — the same
@@ -480,7 +484,8 @@ public sealed class ReportQueryService : IReportQueryService
     /// like when an admin last touched it, or zeros where no admin had.
     /// </summary>
     private async Task<(ReportAccess Access, List<DayRow> Rows, string Label)> LoadDayRowsAsync(
-        DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct)
+        DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct,
+        DayRowsCoverage? coverage = null)
     {
         // One reading of the clock for the whole call, so «today», «yesterday» and every «Gözlənilir»
         // below are judged at the same instant.
@@ -496,6 +501,13 @@ public sealed class ReportQueryService : IReportQueryService
             requesterId, role, locationId, ct);
         if (scoped.Access == ReportAccess.Forbidden)
             return (ReportAccess.Forbidden, rows, scoped.Label);
+        if (coverage is not null)
+        {
+            coverage.NowLocal = nowLocal;
+            coverage.PersistedTo = persistedTo;
+            coverage.CompanyWide = scoped.CompanyWide;
+            coverage.Branches = scoped.Branches;
+        }
 
         if (persistedTo >= from)
         {
@@ -534,16 +546,47 @@ public sealed class ReportQueryService : IReportQueryService
             // (the dashboard polls this between midnight and the nightly job, when there are two).
             var ids = employees.Select(e => e.Id).ToList();
             var isOnboarding = await OnboardingCheckerAsync(ids, ct);
-            var activatedOn = (await _db.Employees.AsNoTracking()
-                    .Where(e => ids.Contains(e.Id) && e.ActivatedAtUtc != null)
-                    .Select(e => new { e.Id, e.ActivatedAtUtc })
-                    .ToListAsync(ct))
-                .ToDictionary(e => e.Id, e => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(e.ActivatedAtUtc!.Value, _timeZone)));
+            var activatedOn = await ActivatedOnAsync(ids, ct);
             foreach (var day in liveDays)
                 rows.AddRange(await LiveReportRowsAsync(day, employees, isOnboarding, activatedOn, nowLocal, ct));
+            if (coverage is not null)
+            {
+                coverage.LiveDays.AddRange(liveDays);
+                coverage.LivePeople.UnionWith(ids);
+            }
         }
 
         return (ReportAccess.Allowed, rows, scoped.Label);
+    }
+
+    /// <summary>The company-local day each account was activated on — a live day before it is no day at all.</summary>
+    private async Task<Dictionary<Guid, DateOnly>> ActivatedOnAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+        (await _db.Employees.AsNoTracking()
+            .Where(e => ids.Contains(e.Id) && e.ActivatedAtUtc != null)
+            .Select(e => new { e.Id, e.ActivatedAtUtc })
+            .ToListAsync(ct))
+        .ToDictionary(e => e.Id, e => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(e.ActivatedAtUtc!.Value, _timeZone)));
+
+    /// <summary>
+    /// What one load of day rows covered — filled in by <see cref="LoadDayRowsAsync"/> for a caller that asks. The payroll
+    /// reads it to tell which of a person's days were left out of the report because their row is at a branch outside
+    /// its scope (decision list Q-12), against the very load its money was priced from: the same clock, the same days
+    /// computed live, the same people.
+    /// </summary>
+    private sealed class DayRowsCoverage
+    {
+        /// <summary>The instant the load judged «today», «yesterday» and «Gözlənilir» by.</summary>
+        public DateTime NowLocal { get; set; }
+        /// <summary>The last day read from the table; a day after it, or one in <see cref="LiveDays"/>, was computed live.</summary>
+        public DateOnly PersistedTo { get; set; }
+        /// <summary>The scope kept every branch's stored days.</summary>
+        public bool CompanyWide { get; set; }
+        /// <summary>Otherwise the branches it kept; null for own records only (<see cref="ScopedSummaryQuery.Branches"/>).</summary>
+        public IReadOnlyCollection<Guid>? Branches { get; set; }
+        /// <summary>The days computed live (today; yesterday until it is settled) instead of read from the table.</summary>
+        public List<DateOnly> LiveDays { get; } = [];
+        /// <summary>The people the live days were computed for — those at a branch in scope NOW.</summary>
+        public HashSet<Guid> LivePeople { get; } = [];
     }
 
     /// <summary>
@@ -1273,14 +1316,14 @@ public sealed class ReportQueryService : IReportQueryService
     /// </summary>
     private async Task<(ReportAccess Access, AttendanceReport? Report, List<DayRow> Days)> SummaryWithDaysAsync(
         DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct,
-        DateOnly? daysFrom = null)
+        DateOnly? daysFrom = null, DayRowsCoverage? coverage = null)
     {
         // Enforced (Phase 5): the role the model gives for this report; today's role otherwise.
         role = await LocationScopeRules.EffectiveRoleAsync(_db, requesterId, role, AccessPermissions.AttendanceView, ct);
         // Same scope authority for JSON and Excel — export cannot bypass it. Today is computed live
         // rather than read from DailySummary; see LoadDayRowsAsync.
         var loadFrom = daysFrom is DateOnly early && early < from ? early : from;
-        var (access, loadedRows, label) = await LoadDayRowsAsync(loadFrom, to, locationId, requesterId, role, ct);
+        var (access, loadedRows, label) = await LoadDayRowsAsync(loadFrom, to, locationId, requesterId, role, ct, coverage);
         if (access == ReportAccess.Forbidden)
             return (ReportAccess.Forbidden, null, []);
         var dayRows = loadFrom < from ? loadedRows.Where(r => r.Date >= from).ToList() : loadedRows;
@@ -1524,8 +1567,10 @@ public sealed class ReportQueryService : IReportQueryService
         // the days before the period are that count — read in the same load, so no «Gözlənilir» can turn «Qayıb» in
         // between.
         var monthStart = new DateOnly(from.Year, from.Month, 1);
+        // What that load covered — its scope, its live days — for the branch check below (decision list Q-12).
+        var coverage = new DayRowsCoverage();
         var (access, summary, dayRows) = await SummaryWithDaysAsync(
-            from, to, locationId, requesterId, role, ct, daysFrom: monthStart);
+            from, to, locationId, requesterId, role, ct, daysFrom: monthStart, coverage: coverage);
         if (access == ReportAccess.Forbidden || summary is null)
             return (ReportAccess.Forbidden, null);
 
@@ -1590,6 +1635,11 @@ public sealed class ReportQueryService : IReportQueryService
         // SEC-003: per person, the dates whose presence rests on a doubtful, unchecked offline arrival alone — the
         // warning's money side, priced below by voiding them.
         var doubtfulPresence = await DoubtfulPresenceDatesAsync(from, to, ids, ct);
+        // Decision list Q-12 — a warning beside the pay, never in it. Per person, the days whose row sits at a branch
+        // outside this report's scope: PayrollCalendar pays a working day that has no row HERE, so the line carries the
+        // salary for those days, and that branch's table carries it again. Counts only; the money below is untouched.
+        var otherBranch = await OtherBranchDaysAsync(from, to, today, ids, dayRows, coverage, ct);
+        var partialScope = await PartialScopeAsync(coverage, ct);
 
         var rows = summary.Rows.Select(r =>
         {
@@ -1661,6 +1711,7 @@ public sealed class ReportQueryService : IReportQueryService
                 var repriced = PayrollMath.ComputePeriod(salary.Value, CalendarOf(doubtfulDates).Months);
                 atStake = Math.Max(0m, priced.Payable - repriced.Payable);
             }
+            var otherBranchDays = otherBranch.GetValueOrDefault(r.EmployeeId);
             return new PayrollRow(
                 r.EmployeeId, r.EmployeeName, r.LocationName, salary,
                 ScheduledDays: months.Sum(m => m.PaidDays),
@@ -1682,7 +1733,7 @@ public sealed class ReportQueryService : IReportQueryService
                 DeductedAbsentDays: months.Sum(m => m.AbsentDays),
                 HireDate: person?.HireDate,
                 TerminationDate: person?.TerminationDate,
-                Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId)),
+                Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId), otherBranchDays),
                 Months: months,
                 MissingDayRows: calendar.MissingDayRows,
                 UnpaidLeaveWithoutDayRows: calendar.UnpaidWithoutDays,
@@ -1690,7 +1741,8 @@ public sealed class ReportQueryService : IReportQueryService
                 ForecastUnpaidDays: calendar.HasForecast ? calendar.Months.Sum(m => m.ForecastUnpaidDays) : null,
                 ForecastAccrued: forecast?.Accrued,
                 ForecastDeduction: forecast?.Deduction,
-                ForecastPayable: forecast?.Payable);
+                ForecastPayable: forecast?.Payable,
+                OtherBranchDays: otherBranchDays);
         })
         .OrderBy(r => r.EmployeeName)
         .ToList();
@@ -1710,9 +1762,98 @@ public sealed class ReportQueryService : IReportQueryService
             ForecastFrom: runsPastToday ? (from > today ? from : today.AddDays(1)) : null,
             TotalForecastAccrued: runsPastToday ? rows.Sum(r => r.ForecastAccrued ?? 0m) : null,
             TotalForecastDeduction: runsPastToday ? rows.Sum(r => r.ForecastDeduction ?? 0m) : null,
-            TotalForecastPayable: runsPastToday ? rows.Sum(r => r.ForecastPayable ?? 0m) : null);
+            TotalForecastPayable: runsPastToday ? rows.Sum(r => r.ForecastPayable ?? 0m) : null,
+            PartialScope: partialScope);
 
         return (ReportAccess.Allowed, report);
+    }
+
+    /// <summary>
+    /// Decision list Q-12. Per person on the payroll, the days of the period — up to today — on which they have a day row
+    /// OUTSIDE this report's scope: a stored row at another branch, or, on a day still computed live, a live day at the
+    /// branch they are at now. The line pays such a day all the same (PayrollCalendar pays a working day with no row
+    /// here), and that branch's table pays it as well: the same salary twice. A warning beside the pay — nothing here
+    /// moves money — and a count only: no branch is named or returned, so a manager learns how many days, never where.
+    ///
+    /// Measured against the (person, day) pairs the money itself was priced from — <paramref name="dayRows"/>, the load's
+    /// own rows — and not against branch ids. A day can change branch while the payroll reads it: a rebuild of a past day
+    /// (DailySummaryService) stamps it with the person's branch of THAT moment. Keyed on what the money read, the warning
+    /// describes the same snapshot as the money in either order. Every read goes through the tenant's query filters and
+    /// is limited to the people already on the report's lines.
+    /// </summary>
+    private async Task<Dictionary<Guid, int>> OtherBranchDaysAsync(
+        DateOnly from, DateOnly to, DateOnly today, List<Guid> ids, List<DayRow> dayRows, DayRowsCoverage coverage,
+        CancellationToken ct)
+    {
+        var counts = new Dictionary<Guid, int>();
+        var upTo = to < today ? to : today;
+        if (ids.Count == 0 || upTo < from)
+            return counts;
+
+        // The days this report has a row for, person by person.
+        var here = dayRows
+            .Where(d => d.Date >= from && d.Date <= upTo)
+            .Select(d => (d.EmployeeId, d.Date))
+            .ToHashSet();
+        var elsewhere = new HashSet<(Guid EmployeeId, DateOnly Date)>();
+
+        // Finished days, as the table holds them: every row these people have in the period, whichever branch it is at.
+        // A company-wide scope already kept every one of them.
+        var storedTo = coverage.PersistedTo < upTo ? coverage.PersistedTo : upTo;
+        if (!coverage.CompanyWide && storedTo >= from)
+        {
+            var stored = await _db.DailySummaries.AsNoTracking()
+                .Where(s => ids.Contains(s.EmployeeId) && s.SummaryDate >= from && s.SummaryDate <= storedTo)
+                .Select(s => new { s.EmployeeId, s.SummaryDate })
+                .ToListAsync(ct);
+            foreach (var s in stored)
+                // A day the load computed live is judged by the live rule below, never by a stored row.
+                if (!coverage.LiveDays.Contains(s.SummaryDate) && !here.Contains((s.EmployeeId, s.SummaryDate)))
+                    elsewhere.Add((s.EmployeeId, s.SummaryDate));
+        }
+
+        // Days still open (today; yesterday until it is settled) are computed at the branch each person is at NOW. The
+        // load computed them for the people whose branch is in scope; anybody on a line who was not among them is at
+        // another branch now, and their day is in that branch's table — if they have one at all, by the same rules.
+        var openDays = coverage.LiveDays.Where(d => d >= from && d <= upTo).Distinct().ToList();
+        var away = ids.Where(id => !coverage.LivePeople.Contains(id)).ToList();
+        if (openDays.Count > 0 && away.Count > 0)
+        {
+            var employees = await _db.Employees.AsNoTracking()
+                .Where(ReportPopulation.Members(_hiddenEmails))
+                .Where(e => away.Contains(e.Id))
+                .Select(ToScopedEmployee)
+                .ToListAsync(ct);
+            if (employees.Count > 0)
+            {
+                var awayIds = employees.Select(e => e.Id).ToList();
+                var isOnboarding = await OnboardingCheckerAsync(awayIds, ct);
+                var activatedOn = await ActivatedOnAsync(awayIds, ct);
+                foreach (var day in openDays)
+                    foreach (var row in await LiveReportRowsAsync(day, employees, isOnboarding, activatedOn, coverage.NowLocal, ct))
+                        if (!here.Contains((row.EmployeeId, row.Date)))
+                            elsewhere.Add((row.EmployeeId, row.Date));
+            }
+        }
+
+        foreach (var (employeeId, _) in elsewhere)
+            counts[employeeId] = counts.GetValueOrDefault(employeeId) + 1;
+        return counts;
+    }
+
+    /// <summary>
+    /// Whether the report covers less than the whole company (decision list Q-12): a branch picked, a «Hamısı» that
+    /// reaches only some branches, or own records only. A scope that holds every branch there is — a manager over all of
+    /// them, the one branch of a one-branch company — covers it all.
+    /// </summary>
+    private async Task<bool> PartialScopeAsync(DayRowsCoverage coverage, CancellationToken ct)
+    {
+        if (coverage.CompanyWide)
+            return false;
+        if (coverage.Branches is not { Count: > 0 } branches)
+            return true;
+        var all = await _db.Locations.AsNoTracking().Select(l => l.Id).ToListAsync(ct);
+        return all.Any(id => !branches.Contains(id));
     }
 
     /// <summary>What the payroll needs to know about a person, read in one projection.</summary>
@@ -1812,7 +1953,7 @@ public sealed class ReportQueryService : IReportQueryService
 
     /// <summary>The codes on <see cref="PayrollRow.Notes"/>: what the accountant should look at before paying.</summary>
     private List<string>? PayrollNotes(
-        DateOnly from, PayrollPerson? person, PayrollCalendar.Result calendar, DateOnly? firstPresence)
+        DateOnly from, PayrollPerson? person, PayrollCalendar.Result calendar, DateOnly? firstPresence, int otherBranchDays)
     {
         if (person is null)
             return null;
@@ -1848,6 +1989,8 @@ public sealed class ReportQueryService : IReportQueryService
         // Working days that passed with no day row at all and nothing on record to explain it — paid, never charged,
         // and printed «Q» by the tabel (docs/maas-tabel-uygunsuzlugu.md).
         if (calendar.MissingDayRows > 0) notes.Add("MissingDayRows");
+        // Days whose row is at a branch outside this report: paid here and in that branch's table (decision list Q-12).
+        if (otherBranchDays > 0) notes.Add("OtherBranchDays");
         return notes.Count == 0 ? null : notes;
     }
 

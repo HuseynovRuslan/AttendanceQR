@@ -952,6 +952,42 @@ public class OfflineBackdateDetectionTests
         Assert.True(sheet.Column(1).Width < 60, "the notices must not stretch column A");
     }
 
+    /// <summary>Decision list Q-12 writes row 4 too: the warning that another branch's table counts this salary again goes
+    /// under both notices above — the offline one first, the employment period second, this third — and moves no column.
+    /// The branch's own table: 03.12 was written under the other branch (where the person was when that day was built).</summary>
+    [Fact]
+    public async Task The_payroll_sheet_puts_the_other_branch_notice_under_the_offline_and_employment_notices()
+    {
+        using var h = new Harness();
+        await SeedPayrollAsync(h, withHireDate: false);
+        await h.Scanner(Now).Scan(Backdated(h));
+        h.Db.DailySummaries.Add(new DailySummary
+        {
+            TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.OtherBranchId,
+            SummaryDate = new DateOnly(2026, 12, 3), Status = DailySummaryStatus.OnTime,
+        });
+        await h.Db.SaveChangesAsync();
+
+        var (_, report) = await h.Reports(Now).GetPayrollAsync(
+            new DateOnly(2026, 12, 3), new DateOnly(2026, 12, 5), h.LocationId, h.AdminId, EmployeeRole.Admin);
+        var line = Assert.Single(report!.Rows);
+        Assert.Equal(1, line.OtherBranchDays);
+        Assert.True(report.PartialScope);
+        var sheet = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report))).Worksheet("Maaş");
+
+        var lines = sheet.Cell(4, 1).GetString().Split('\n');
+        Assert.Equal(3, lines.Length);
+        Assert.StartsWith("⚠ Diqqət: 1 işçinin 1 günü yoxlanılmamış şübhəli oflayn", lines[0]);
+        Assert.StartsWith("Diqqət: 1 işçinin əmək müddəti məlum deyil", lines[1]);
+        Assert.StartsWith("Diqqət: 1 işçinin maaşı başqa filialın cədvəlində də hesablanır.", lines[2]);
+        // Every column where it was, the money the line's own.
+        Assert.Equal(line.Payable, sheet.Cell(6, 16).GetValue<decimal>());
+        Assert.Equal(1, sheet.Cell(6, 26).GetValue<int>());
+        Assert.Equal(line.OfflineAtStake, sheet.Cell(6, 27).GetValue<decimal>());
+        Assert.Contains("1 gün başqa filialda qeydə alınıb", sheet.Cell(6, 25).GetString());
+        Assert.True(sheet.Column(1).Width < 60, "the notices must not stretch column A");
+    }
+
     /// <summary>The sheet's «no effect» sentence names its reason only when it is the reason. Since the integration the
     /// amount at stake is the line priced again with the doubtful days voided (DAT-002/003), so a doubtful ARRIVAL can
     /// cost nothing too — a flexible schedule, a day off, a day outside the employment dates. Then the sheet must not

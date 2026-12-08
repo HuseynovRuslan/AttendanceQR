@@ -448,6 +448,61 @@ public class AuthzEnforcedMatrixTests
         Assert.Contains(w.B2, homes);
     }
 
+    /// <summary>
+    /// Decision list Q-12 in Enforced. A payroll right at one branch makes «Hamısı» that branch only, so somebody whose
+    /// days are partly written under another branch is paid for those days here AND in that branch's table. The line is
+    /// flagged, with a count and never the branch, and the report says it covers part of the company. The company
+    /// administrator's «Hamısı» is the whole company: one salary, no flag. The money is the same in both.
+    /// </summary>
+    [Fact]
+    public async Task A_branch_scoped_payroll_flags_a_person_whose_days_are_partly_at_another_branch()
+    {
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            var pay = new AccessRole
+            {
+                TenantId = AccessWorld.TenantA, Name = "Maaş (B1)", Description = "",
+                Permissions = [AccessPermissions.PayrollView, AccessPermissions.EmployeesView, AccessPermissions.AttendanceView],
+            };
+            db.AccessRoles.Add(pay);
+            db.RoleAssignments.Add(new RoleAssignment
+            {
+                TenantId = AccessWorld.TenantA, EmployeeId = w.E3, AccessRoleId = pay.Id, Scope = AccessScopeType.Branch,
+                LocationId = w.B1, CreatedByEmployeeId = w.Admin1,
+            });
+            await db.SaveChangesAsync();
+        }
+        await SetModeAsync(w, AuthzMode.Enforced);
+        var month = new DateOnly(2026, 9, 1);
+        await SeedDaysAsync(w, month, month.AddDays(4));
+        // E1 works at B1; their first two days were written under B2, where they were before.
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            foreach (var s in db.DailySummaries.Where(s => s.EmployeeId == w.E1 && s.SummaryDate < month.AddDays(2)).ToList())
+                s.LocationId = w.B2;
+            await db.SaveChangesAsync();
+        }
+
+        using var branchDb = Decided(w, AccessPermissions.PayrollView);
+        var (access, branch) = await new ReportQueryService(branchDb, new AppOptions { TimeZone = "UTC" })
+            .GetPayrollAsync(month, month.AddDays(4), null, w.E3, EmployeeRole.Manager);
+        using var companyDb = Decided(w, AccessPermissions.PayrollView);
+        var (_, company) = await new ReportQueryService(companyDb, new AppOptions { TimeZone = "UTC" })
+            .GetPayrollAsync(month, month.AddDays(4), null, w.Admin1, EmployeeRole.Admin);
+
+        Assert.Equal(ReportAccess.Allowed, access);
+        Assert.True(branch!.PartialScope);
+        var flagged = branch.Rows.Single(r => r.EmployeeId == w.E1);
+        Assert.Equal(2, flagged.OtherBranchDays);
+        Assert.Contains("OtherBranchDays", flagged.Notes!);
+        Assert.False(company!.PartialScope);
+        var whole = company.Rows.Single(r => r.EmployeeId == w.E1);
+        Assert.Equal(0, whole.OtherBranchDays);
+        Assert.Equal(whole.Payable, flagged.Payable);
+    }
+
     [Fact]
     public async Task An_excel_file_is_the_export_rights_to_take()
     {

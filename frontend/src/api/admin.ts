@@ -615,6 +615,11 @@ export interface PayrollRow {
   forecastAccrued?: number | null
   forecastDeduction?: number | null
   forecastPayable?: number | null
+  /** Decision list Q-12 — a warning beside the pay, never part of it: days of the period up to today on which the person
+   *  has a day row at a branch OUTSIDE this report's scope. The line still pays them, so the same salary is counted in
+   *  that branch's table too — pay it from the company-wide report only. A count only: the branch is never named. 0 on
+   *  the company-wide report. Older backends omit. */
+  otherBranchDays?: number
 }
 
 /** The backend's PayrollRow.Notes codes. */
@@ -630,6 +635,7 @@ export type PayrollNoteCode =
   | 'UnpaidLeaveWithoutDays'
   | 'EmploymentUnknown'
   | 'MissingDayRows'
+  | 'OtherBranchDays'
 
 /** One calendar month of a payroll line, on its own norm and daily rate. */
 export interface PayrollMonthLine {
@@ -671,6 +677,9 @@ export interface PayrollReport {
   totalForecastAccrued?: number | null
   totalForecastDeduction?: number | null
   totalForecastPayable?: number | null
+  /** Decision list Q-12: the report does not cover every branch of the company — a branch picked, or a «Hamısı» that
+   *  reaches only some branches (a manager's). Its totals are not the company's payroll. Older backends omit. */
+  partialScope?: boolean
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */

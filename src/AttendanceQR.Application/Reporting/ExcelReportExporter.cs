@@ -331,6 +331,8 @@ public sealed class ExcelReportExporter : IExcelReportExporter
                                "kimi hesablanıb (tarix təxmin edilmir)",
         "MissingDayRows" => "Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə " +
                             "bilər), yoxlayın",
+        "OtherBranchDays" => "Dövrdə başqa filialda qeydə alınmış günlər var — maaş o filialın cədvəlində də hesablanır; " +
+                             "yalnız şirkət üzrə ümumi hesabatdan ödəyin",
         _ => code,
     };
 
@@ -343,6 +345,9 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         "UnpaidLeaveWithoutDays" when row.UnpaidLeaveWithoutDayRows > 0 =>
             $"{row.UnpaidLeaveWithoutDayRows} keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi " +
             "yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın",
+        "OtherBranchDays" when row.OtherBranchDays > 0 =>
+            $"{row.OtherBranchDays} gün başqa filialda qeydə alınıb — maaş o filialın cədvəlində də hesablanır; yalnız " +
+            "şirkət üzrə ümumi hesabatdan ödəyin",
         _ => PayrollNoteText(code),
     };
 
@@ -427,6 +432,11 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             }
             foreach (var col in new[] { 3, 14, 15, 16, 20 })
                 ws.Cell(r, col).Style.NumberFormat.Format = Money;
+            // Decision list Q-12: a salary this sheet shares with another branch's — the name and the amount are where
+            // the eye goes when paying, so that is where the line is marked. The «Qeyd» column says why.
+            if (row.OtherBranchDays > 0)
+                foreach (var col in new[] { 1, 16 })
+                    ws.Cell(r, col).Style.Fill.BackgroundColor = OtherBranchFill;
             for (var c = 1; c <= PayrollHeaders.Length; c++)
                 ws.Cell(r, c).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
             r++;
@@ -562,6 +572,9 @@ public sealed class ExcelReportExporter : IExcelReportExporter
                 ws.Row(4).Height = Math.Max(ws.Row(4).Height, 75);
             }
         }
+        // Decision list Q-12: lines whose salary another branch's table counts too. Row 4 again, under whatever notice
+        // already stands there — never over it.
+        AddOtherBranchNotice(ws, report);
 
         // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
         // AFTER the columns are sized, or the first column would be stretched to the length of this sentence.
@@ -584,6 +597,41 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
         return stream.ToArray();
+    }
+
+    /// <summary>The fill of a line whose salary another branch's table counts too (decision list Q-12).</summary>
+    private static readonly XLColor OtherBranchFill = XLColor.FromHtml("#FECACA");
+
+    /// <summary>
+    /// Decision list Q-12, at the top of the «Maaş» sheet: how many lines this sheet shares with another branch's, and
+    /// what to do about it. Row 4 is the sheet's one line for notices — SEC-003's offline warning and #95's employment
+    /// notice may stand there already — so this one goes UNDER them, never over. Alone it is one line that runs on to
+    /// the right, like the employment notice; under another, row 4 is wrapped across the table's width (merged, as the
+    /// offline warning merges it) and made tall enough for every notice. Written after the columns are sized, so column
+    /// A keeps its width. Nothing in the table moves.
+    /// </summary>
+    private static void AddOtherBranchNotice(IXLWorksheet ws, PayrollReport report)
+    {
+        var lines = report.Rows.Count(x => x.OtherBranchDays > 0);
+        if (lines == 0)
+            return;
+        var text = $"Diqqət: {lines} işçinin maaşı başqa filialın cədvəlində də hesablanır. " +
+                   (report.PartialScope ? "Bu cədvəl şirkətin bütün filiallarını əhatə etmir. " : "") +
+                   "Həmin işçilərin dövrdə başqa filialda qeydə alınmış günləri var və bu cədvəl o günləri də ödəyir. " +
+                   "Onların maaşını yalnız şirkət üzrə ümumi hesabatdan (bütün filiallar) ödəyin — filial cədvəllərini " +
+                   "toplasanız, maaş iki dəfə ödənilər. Belə sətirlərdə ad və «Ödəniləcək» qırmızı fonla işarələnib, " +
+                   "«Qeyd» sütununda neçə günün başqa filialda olduğu yazılıb.";
+        var notice = ws.Cell(4, 1);
+        var already = notice.GetString();
+        notice.Value = already.Length == 0 ? text : already + "\n" + text;
+        notice.Style.Font.Bold = true;
+        notice.Style.Font.FontColor = XLColor.DarkRed;
+        if (already.Length > 0)
+        {
+            var row4 = notice.IsMerged() ? notice.MergedRange() : ws.Range(4, 1, 4, PayrollHeaders.Length).Merge();
+            row4.Style.Alignment.WrapText = true;
+            ws.Row(4).Height = Math.Max(ws.Row(4).Height, 45 + 30 * already.Split('\n').Length);
+        }
     }
 
     /// <summary>

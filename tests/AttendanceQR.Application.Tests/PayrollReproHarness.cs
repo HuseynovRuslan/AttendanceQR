@@ -83,20 +83,47 @@ internal sealed class PayrollReproHarness : IDisposable
     public static bool BranchWorkday(DateOnly d) =>
         d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && d != Holiday;
 
+    /// <param name="branch">The person's branch NOW (Employee.LocationId) — the harness's own when not given.</param>
     public Guid Person(
         string name, decimal? salary = Salary, DateOnly? hire = null, DateOnly? leave = null, bool active = true,
         DateTime? activatedUtc = null, Guid? scheduleId = null,
-        int? cycleDays = null, int cycleOnDays = 0, DateOnly? cycleAnchor = null)
+        int? cycleDays = null, int cycleOnDays = 0, DateOnly? cycleAnchor = null,
+        Guid? branch = null, EmployeeRole role = EmployeeRole.Employee)
     {
         var id = Guid.NewGuid();
         Db.Employees.Add(new Employee
         {
             Id = id, TenantId = TenantId, FullName = name, Email = $"{id:N}@repro.local",
-            Role = EmployeeRole.Employee, IsActive = active, PasswordHash = "h", LocationId = BranchId,
+            Role = role, IsActive = active, PasswordHash = "h", LocationId = branch ?? BranchId,
             MonthlySalary = salary, HireDate = hire, TerminationDate = leave,
             ScheduleId = scheduleId, WorkCycleDays = cycleDays, WorkCycleOnDays = cycleOnDays, WorkCycleAnchor = cycleAnchor,
             ActivatedAtUtc = activatedUtc ?? Utc(2026, 1, 1), CreatedAtUtc = Utc(2026, 1, 1),
         });
+        Db.SaveChanges();
+        return id;
+    }
+
+    /// <summary>Another branch of the same company, on the same Monday-to-Friday week and hours (decision list Q-12).</summary>
+    public Guid Branch(string name)
+    {
+        var id = Guid.NewGuid();
+        Db.Locations.Add(new Location
+        {
+            Id = id, TenantId = TenantId, Name = name,
+            Latitude = 40.4, Longitude = 49.8, RadiusMeters = 150,
+            ShiftStart = new TimeOnly(9, 0), ShiftEnd = new TimeOnly(18, 0),
+            LateThresholdMinutes = 15, QrVersion = 1, IsActive = true, WorkDaysMask = MonToFri,
+        });
+        Db.SaveChanges();
+        return id;
+    }
+
+    /// <summary>A branch manager over <paramref name="branches"/> (ManagedLocations), who does not clock in.</summary>
+    public Guid Manager(string name, params Guid[] branches)
+    {
+        var id = Person(name, salary: null, branch: branches[0], role: EmployeeRole.Manager);
+        foreach (var branch in branches)
+            Db.ManagedLocations.Add(new ManagedLocation { TenantId = TenantId, EmployeeId = id, LocationId = branch });
         Db.SaveChanges();
         return id;
     }
@@ -118,9 +145,13 @@ internal sealed class PayrollReproHarness : IDisposable
     /// Writes [from, to] as the nightly job would have: <paramref name="status"/> for each date, nothing where it
     /// answers null. <see cref="Routine"/> is the default — worked on the branch's working days, a day off on the rest.
     /// </summary>
-    public void Days(Guid employee, DateOnly from, DateOnly to, Func<DateOnly, DailySummaryStatus?>? status = null)
+    /// <param name="branch">The branch the rows are written under — the job stamps a day with the person's branch at
+    /// the time it (re)builds it. The harness's own when not given.</param>
+    public void Days(
+        Guid employee, DateOnly from, DateOnly to, Func<DateOnly, DailySummaryStatus?>? status = null, Guid? branch = null)
     {
         status ??= Routine;
+        var at = branch ?? BranchId;
         for (var d = from; d <= to; d = d.AddDays(1))
         {
             if (status(d) is not { } s)
@@ -132,7 +163,7 @@ internal sealed class PayrollReproHarness : IDisposable
             if (worked && scan is null)
                 Db.AttendanceRecords.Add(new AttendanceRecord
                 {
-                    Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = employee, LocationId = BranchId,
+                    Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = employee, LocationId = at,
                     AttendanceDate = d,
                     CheckInAtUtc = new DateTime(d.Year, d.Month, d.Day, 5, 0, 0, DateTimeKind.Utc),    // 09:00 Bakı
                     CheckOutAtUtc = new DateTime(d.Year, d.Month, d.Day, 14, 0, 0, DateTimeKind.Utc),  // 18:00 Bakı
@@ -146,11 +177,13 @@ internal sealed class PayrollReproHarness : IDisposable
             {
                 existing.Status = s;
                 existing.WorkedMinutes = worked ? 480 : 0;
+                if (branch is not null)
+                    existing.LocationId = at;
                 continue;
             }
             Db.DailySummaries.Add(new DailySummary
             {
-                TenantId = TenantId, EmployeeId = employee, LocationId = BranchId, SummaryDate = d, Status = s,
+                TenantId = TenantId, EmployeeId = employee, LocationId = at, SummaryDate = d, Status = s,
                 WorkedMinutes = worked ? 480 : 0,
             });
         }
@@ -184,13 +217,18 @@ internal sealed class PayrollReproHarness : IDisposable
     public static ReportQueryService ReportsOn(AppDbContext db, DateTimeOffset? now = null) =>
         new(db, new AppOptions(), new FixedClock(now ?? January15));
 
-    public Task<PayrollReport> PayrollAsync(DateOnly from, DateOnly to, DateTimeOffset? now = null)
-        => ReadPayrollAsync(Db, AdminId, from, to, now);
+    /// <param name="locationId">A branch picked in «Filial»; null for «Hamısı».</param>
+    /// <param name="asWho">Who asks — the harness's admin unless given, with <paramref name="role"/>.</param>
+    public Task<PayrollReport> PayrollAsync(
+        DateOnly from, DateOnly to, DateTimeOffset? now = null, Guid? locationId = null, Guid? asWho = null,
+        EmployeeRole role = EmployeeRole.Admin)
+        => ReadPayrollAsync(Db, asWho ?? AdminId, from, to, now, locationId, role);
 
     public static async Task<PayrollReport> ReadPayrollAsync(
-        AppDbContext db, Guid adminId, DateOnly from, DateOnly to, DateTimeOffset? now = null)
+        AppDbContext db, Guid adminId, DateOnly from, DateOnly to, DateTimeOffset? now = null, Guid? locationId = null,
+        EmployeeRole role = EmployeeRole.Admin)
     {
-        var (access, report) = await ReportsOn(db, now).GetPayrollAsync(from, to, null, adminId, EmployeeRole.Admin);
+        var (access, report) = await ReportsOn(db, now).GetPayrollAsync(from, to, locationId, adminId, role);
         Assert.Equal(ReportAccess.Allowed, access);
         return report!;
     }
