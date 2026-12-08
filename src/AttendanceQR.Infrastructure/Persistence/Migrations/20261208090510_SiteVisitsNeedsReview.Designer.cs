@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AttendanceQR.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261207143513_SiteVisitsNeedsReviewIndex")]
-    partial class SiteVisitsNeedsReviewIndex
+    [Migration("20261208090510_SiteVisitsNeedsReview")]
+    partial class SiteVisitsNeedsReview
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -2951,6 +2951,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("StructureId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("SyncedLate")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
 
@@ -2976,7 +2979,7 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "FaceStatus", "Review");
 
                     b.HasIndex(new[] { "TenantId", "VisitedAtUtc" }, "IX_SiteVisits_NeedsReview")
-                        .HasFilter("\"Review\" = 0 AND \"FaceStatus\" <> 1 AND \"FaceStatus\" <> 0");
+                        .HasFilter("\"Review\" = 0 AND \"FaceStatus\" <> 0 AND (\"FaceStatus\" <> 1 OR \"SyncedLate\")");
 
                     b.ToTable("SiteVisits", (string)null);
                 });
