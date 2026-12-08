@@ -23,6 +23,8 @@ export const PAYROLL_NOTE_TEXT: Record<PayrollNoteCode, string> = {
     'İşə qəbul tarixi yazılmayıb — əmək müddəti məlum deyil; maaş dövrün əvvəlindən işləmiş kimi hesablanıb (tarix təxmin edilmir)',
   MissingDayRows:
     'Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın',
+  OtherBranchDays:
+    'Dövrdə başqa filialda qeydə alınmış günlər var — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin',
 }
 
 /** A note somebody should act on before paying. «Prorated» is information — the dates were entered and used. */
@@ -36,13 +38,23 @@ export function isPayrollWarning(code: PayrollNoteCode): boolean {
  */
 export function payrollNoteText(
   code: string,
-  row?: Pick<PayrollRow, 'missingDayRows' | 'unpaidLeaveWithoutDayRows'>,
+  row?: Pick<PayrollRow, 'missingDayRows' | 'unpaidLeaveWithoutDayRows' | 'otherBranchDays'>,
 ): string {
   if (code === 'MissingDayRows' && (row?.missingDayRows ?? 0) > 0)
     return `${row!.missingDayRows} iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın`
   if (code === 'UnpaidLeaveWithoutDays' && (row?.unpaidLeaveWithoutDayRows ?? 0) > 0)
     return `${row!.unpaidLeaveWithoutDayRows} keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın`
+  if (code === 'OtherBranchDays' && (row?.otherBranchDays ?? 0) > 0)
+    return `${row!.otherBranchDays} gün başqa filialda qeydə alınıb — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin`
   return (PAYROLL_NOTE_TEXT as Record<string, string>)[code] ?? code
+}
+
+/**
+ * Decision list Q-12: the lines whose salary another branch's table counts too — the person has days with a row at a
+ * branch outside this report's scope, and the line pays them anyway. Pay such a line from the company-wide report only.
+ */
+export function isOtherBranch(row: Pick<PayrollRow, 'otherBranchDays'>): boolean {
+  return (row.otherBranchDays ?? 0) > 0
 }
 
 /**

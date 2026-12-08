@@ -4,6 +4,7 @@ import {
   actualPeriodText,
   hasForecast,
   isEmploymentUnknown,
+  isOtherBranch,
   isPayrollWarning,
   monthBounds,
   payrollNoteText,
@@ -40,6 +41,28 @@ describe('payroll notes', () => {
       '14 keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın',
     )
     expect(payrollNoteText('UnpaidLeaveWithoutDays')).toBe(PAYROLL_NOTE_TEXT.UnpaidLeaveWithoutDays)
+  })
+})
+
+describe('a salary another branch counts too (decision list Q-12)', () => {
+  it('says how many days have a row at another branch, and to pay from the company-wide report — as the sheet does', () => {
+    // The same sentences as ExcelReportExporter.PayrollNoteText (PayrollBranchScopeTests pins the sheet's).
+    expect(payrollNoteText('OtherBranchDays', { otherBranchDays: 16 })).toBe(
+      '16 gün başqa filialda qeydə alınıb — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin',
+    )
+    expect(PAYROLL_NOTE_TEXT.OtherBranchDays).toBe(
+      'Dövrdə başqa filialda qeydə alınmış günlər var — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin',
+    )
+    // Without the count (an older backend), the general sentence.
+    expect(payrollNoteText('OtherBranchDays')).toBe(PAYROLL_NOTE_TEXT.OtherBranchDays)
+    expect(payrollNoteText('OtherBranchDays', { otherBranchDays: 0 })).toBe(PAYROLL_NOTE_TEXT.OtherBranchDays)
+    expect(isPayrollWarning('OtherBranchDays')).toBe(true)
+  })
+
+  it('marks a line only when it has days at another branch', () => {
+    expect(isOtherBranch({ otherBranchDays: 16 })).toBe(true)
+    expect(isOtherBranch({ otherBranchDays: 0 })).toBe(false)
+    expect(isOtherBranch({})).toBe(false)
   })
 })
 

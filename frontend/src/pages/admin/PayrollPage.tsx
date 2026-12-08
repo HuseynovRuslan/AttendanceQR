@@ -18,6 +18,7 @@ import {
   actualPeriodText,
   hasForecast,
   isEmploymentUnknown,
+  isOtherBranch,
   isPayrollWarning,
   monthBounds,
   payrollNoteText,
@@ -128,10 +129,14 @@ export function PayrollPage() {
       : report.rows
     : []
   const periodText = report ? actualPeriodText(report) : null
-  // One branch asked for, and lines with working days that have no row in it: somebody who moved branch mid-month is
-  // paid for their days at the other branch here too (the days count as unrecorded, and those are paid) — so both
-  // branches' tables carry the whole salary. Decision list Q-12; until then the payroll is checked across all branches.
-  const branchGaps = !!report && loadedLocationId !== '' && report.rows.some((r) => (r.missingDayRows ?? 0) > 0)
+  // Decision list Q-12, counted by the server in ANY scope — a picked branch, or a manager's «Hamısı», which reaches
+  // only their own branches: lines with days whose row is at a branch outside this report. The line pays those days all
+  // the same (a working day with no row here is paid), so the same salary stands in that branch's table too.
+  const otherBranchRows = report?.rows.filter(isOtherBranch) ?? []
+  // The earlier, coarser hint: one branch asked for, and lines with working days that have no row in it. It yields to
+  // the counted warning above, and still speaks for a backend that cannot count (no `otherBranchDays`).
+  const branchGaps =
+    !!report && otherBranchRows.length === 0 && loadedLocationId !== '' && report.rows.some((r) => (r.missingDayRows ?? 0) > 0)
 
   return (
     <div>
@@ -192,6 +197,25 @@ export function PayrollPage() {
         <div className="fb fb-err" style={{ marginBottom: 12 }}>
           <IconX />
           <span>{error}</span>
+        </div>
+      )}
+
+      {/* Decision list Q-12: the same salary in two branches' tables. First among the warnings — it is the one that
+          pays a person twice. */}
+      {otherBranchRows.length > 0 && report && (
+        <div className="fb fb-err" role="alert" data-testid="other-branch-warning" style={{ marginBottom: 12 }}>
+          <span>
+            <b>Diqqət: {otherBranchRows.length} işçinin maaşı başqa filialın cədvəlində də hesablanır.</b>{' '}
+            {loadedLocationId !== ''
+              ? 'Hesabat bir filial üzrə açılıb — şirkət üzrə ümumi hesabat deyil. '
+              : report.partialScope
+                ? 'Bu hesabat yalnız sizə açıq olan filialları əhatə edir — şirkət üzrə ümumi hesabat deyil. '
+                : ''}
+            Bu işçilərin dövrdə başqa filialda qeydə alınmış günləri var, bu cədvəl isə o günləri də ödəyir. Ona görə eyni
+            maaş hər iki filialın cədvəlində tam görünür. Bu işçilərin maaşını yalnız şirkət üzrə ümumi hesabatdan (bütün
+            filiallar) ödəyin; filial cədvəllərini toplasanız, maaş iki dəfə ödənilər. Belə sətirlər aşağıda «Başqa
+            filialda da» nişanı ilə qeyd olunub.
+          </span>
         </div>
       )}
 
@@ -291,9 +315,31 @@ export function PayrollPage() {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.employeeId} style={{ opacity: r.monthlySalary == null ? 0.6 : 1 }}>
-                  <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
+                // Decision list Q-12: a salary another branch's table counts too is marked where the eye goes when
+                // paying — the name and the amount.
+                <tr
+                  key={r.employeeId}
+                  data-other-branch={isOtherBranch(r) ? 'true' : undefined}
+                  style={{ opacity: r.monthlySalary == null ? 0.6 : 1 }}
+                >
+                  <td
+                    data-label="İşçi"
+                    style={{
+                      fontWeight: 700,
+                      color: 'var(--c900)',
+                      boxShadow: isOtherBranch(r) ? 'inset 3px 0 0 var(--clay)' : undefined,
+                    }}
+                  >
                     <EmployeeLink id={r.employeeId} name={r.employeeName} />
+                    {isOtherBranch(r) && (
+                      <span
+                        className="badge b-absent"
+                        style={{ marginLeft: 6 }}
+                        title="Bu işçinin maaşı başqa filialın cədvəlində də hesablanır — yalnız şirkət üzrə ümumi hesabatdan ödəyin"
+                      >
+                        Başqa filialda da
+                      </span>
+                    )}
                     {(r.hireDate || r.terminationDate) && (
                       <div className="muted" style={{ fontSize: 11.5, fontWeight: 400, marginTop: 2 }}>
                         {r.hireDate && <>İşə qəbul: {fmtDate(r.hireDate)}</>}
@@ -345,7 +391,12 @@ export function PayrollPage() {
                   >
                     {r.monthlySalary == null ? '—' : azn(r.deduction)}
                   </td>
-                  <td data-label="Ödəniləcək" className="num mono" style={{ fontWeight: 700, color: 'var(--c900)' }}>
+                  <td
+                    data-label="Ödəniləcək"
+                    className="num mono"
+                    style={{ fontWeight: 700, color: isOtherBranch(r) ? 'var(--clay)' : 'var(--c900)' }}
+                    title={isOtherBranch(r) ? 'Bu məbləğ başqa filialın cədvəlində də var — yalnız şirkət üzrə ümumi hesabatdan ödəyin' : undefined}
+                  >
                     {r.monthlySalary == null ? '—' : azn(r.payable)}
                   </td>
                   {hasSelf && (
