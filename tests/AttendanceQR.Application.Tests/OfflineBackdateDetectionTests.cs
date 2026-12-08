@@ -803,11 +803,17 @@ public class OfflineBackdateDetectionTests
 
     // ─── payroll: a warning beside the pay, never a change to it ─────────────────────────────────────────────────────
 
-    /// <summary>04.12 and 05.12 as the nightly summary leaves them, and a salary — the payroll reads both.</summary>
-    private static async Task SeedPayrollAsync(Harness h)
+    /// <summary>04.12 and 05.12 as the nightly summary leaves them, and a salary — the payroll reads both.
+    /// The money is DAT-002/003's arithmetic (#95): salary × paid working days ÷ the month's norm. The branch works all
+    /// seven days, so December's norm is 31 and the two days come to 600 × 2 ÷ 31 = 38.71; one day is 19.35.
+    /// A hire date long before the period: without one, row 4 of the sheet carries #95's «əmək müddəti məlum deyil»
+    /// notice on every line (<see cref="The_payroll_sheet_puts_the_employment_notice_under_the_offline_warning"/>).</summary>
+    private static async Task SeedPayrollAsync(Harness h, bool withHireDate = true)
     {
         var person = await h.Db.Employees.SingleAsync(e => e.Id == h.EmployeeId);
         person.MonthlySalary = 600m;
+        if (withHireDate)
+            person.HireDate = new DateOnly(2025, 3, 1);
         foreach (var day in new[] { 4, 5 })
             h.Db.DailySummaries.Add(new DailySummary
             {
@@ -837,12 +843,12 @@ public class OfflineBackdateDetectionTests
         // The pay: two worked days of two, nothing deducted — the same as for an ordinary day. Owner's rule, unchanged.
         Assert.Equal(2, row.WorkDays);
         Assert.Equal(0m, row.Deduction);
-        Assert.Equal(600m, row.Payable);
+        Assert.Equal(38.71m, row.Payable);                                // 600 × 2 ÷ 31
         // The warning beside it: one unchecked doubtful day, it is the day's only arrival, and voiding it would cost a day.
         Assert.Equal(1, row.OfflineSuspectDays);
         Assert.Equal(1, row.OfflineDoubtfulPresenceDays);
         Assert.Equal(row.PerDay, row.OfflineAtStake);
-        Assert.Equal(300m, row.OfflineAtStake);
+        Assert.Equal(19.35m, row.OfflineAtStake);                         // 38.71 − 19.36, the line priced with 05.12 voided
 
         // Checked: the warning goes, the pay does not move.
         var record = await h.Db.AttendanceRecords.AsNoTracking().SingleAsync();
@@ -884,7 +890,7 @@ public class OfflineBackdateDetectionTests
 
         var row = await PayrollRowAsync(h);
 
-        Assert.Equal(600m, row.Payable);
+        Assert.Equal(38.71m, row.Payable);                                // both days paid: 600 × 2 ÷ 31
         Assert.Equal(2, row.OfflineSuspectDays);
         Assert.Equal(0, row.OfflineDoubtfulPresenceDays);
         Assert.Equal(0m, row.OfflineAtStake);
@@ -906,18 +912,44 @@ public class OfflineBackdateDetectionTests
 
         var plain = await Sheet();
         Assert.True(plain.Cell(4, 1).IsEmpty());
-        Assert.True(plain.Cell(5, 19).IsEmpty());              // eighteen columns, as before
+        Assert.True(plain.Cell(5, 26).IsEmpty());              // twenty-five columns (#95 added seven), nothing after them
 
         await h.Scanner(Now).Scan(Backdated(h));
         var warned = await Sheet();
         Assert.StartsWith("⚠ Diqqət: 1 işçinin 1 günü yoxlanılmamış şübhəli oflayn", warned.Cell(4, 1).GetString());
-        Assert.Contains("ən çox 300.00 ₼", warned.Cell(4, 1).GetString());
-        Assert.Equal("Şübhəli oflayn gün (yoxlanılmayıb)", warned.Cell(5, 19).GetString());
-        Assert.Equal("Təsir, ən çox (₼)", warned.Cell(5, 20).GetString());
-        Assert.Equal(1, warned.Cell(6, 19).GetValue<int>());
-        Assert.Equal(300m, warned.Cell(6, 20).GetValue<decimal>());
-        Assert.Equal(600m, warned.Cell(6, 16).GetValue<decimal>());   // «Ödəniləcək» — unchanged
+        Assert.Contains("ən çox 19.35 ₼", warned.Cell(4, 1).GetString());
+        Assert.Equal("Şübhəli oflayn gün (yoxlanılmayıb)", warned.Cell(5, 26).GetString());
+        Assert.Equal("Təsir, ən çox (₼)", warned.Cell(5, 27).GetString());
+        Assert.Equal(1, warned.Cell(6, 26).GetValue<int>());
+        Assert.Equal(19.35m, warned.Cell(6, 27).GetValue<decimal>());
+        Assert.Equal(38.71m, warned.Cell(6, 16).GetValue<decimal>()); // «Ödəniləcək» — unchanged by the warning
         Assert.True(warned.Column(1).Width < 60, "the merged warning must not stretch column A");
+    }
+
+    /// <summary>Both branches write their notice in row 4 — SEC-003 (#93) the offline warning, DAT-002/003 (#95) the
+    /// unknown employment period. Found at integration: the second is added under the first, never over it.</summary>
+    [Fact]
+    public async Task The_payroll_sheet_puts_the_employment_notice_under_the_offline_warning()
+    {
+        using var h = new Harness();
+        await SeedPayrollAsync(h, withHireDate: false);
+        await h.Scanner(Now).Scan(Backdated(h));
+
+        var (_, report) = await h.Reports(Now).GetPayrollAsync(
+            new DateOnly(2026, 12, 4), new DateOnly(2026, 12, 5), null, h.AdminId, EmployeeRole.Admin);
+        var sheet = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report!))).Worksheet("Maaş");
+        var notice = sheet.Cell(4, 1).GetString();
+
+        var lines = notice.Split('\n');
+        Assert.Equal(2, lines.Length);
+        Assert.StartsWith("⚠ Diqqət: 1 işçinin 1 günü yoxlanılmamış şübhəli oflayn", lines[0]);
+        Assert.Contains("ən çox 19.35 ₼", lines[0]);
+        Assert.StartsWith("Diqqət: 1 işçinin əmək müddəti məlum deyil", lines[1]);
+        // The money and the offline columns are where they are with one notice.
+        Assert.Equal(38.71m, sheet.Cell(6, 16).GetValue<decimal>());
+        Assert.Equal(1, sheet.Cell(6, 26).GetValue<int>());
+        Assert.Equal(19.35m, sheet.Cell(6, 27).GetValue<decimal>());
+        Assert.True(sheet.Column(1).Width < 60, "the notices must not stretch column A");
     }
 
     private static async Task<TabelRow> TabelRowAsync(Harness h)
