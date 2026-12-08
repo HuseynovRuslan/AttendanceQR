@@ -19,6 +19,7 @@ import { getEmployeeAttendance, getPhotoUrl, adminUpdateRecord, adminCreateRecor
 import type { AttendanceRecord, PhotoUrlResponse } from '../../api/attendance'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
+import { EmploymentDatesCard } from './EmploymentDatesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
 import { companyDate, companyMonthStart, initials } from '../../lib/att'
@@ -82,6 +83,10 @@ export function EmployeeProfilePage() {
   const mayRoster = useHolds('schedules.assign', true)
   // Presence checks ride on the anti-fraud right, like voiding a faked day; the server narrows it to the caller's area.
   const mayCheckPresence = useHolds('attendance.fraud', true)
+  // The hire and leaving dates are written by the admin endpoint, which asks for «employees.update» company-wide —
+  // they move the payroll, so they are not a branch-level edit.
+  const mayEditEmployment = !isManager
+    && (access?.mode !== 'Enforced' || access.permissions.some((p) => p.key === 'employees.update' && p.company))
   /**
    * Whether this caller may ACT on the person whose card is open.
    *
@@ -583,6 +588,19 @@ export function EmployeeProfilePage() {
           <Field label="Qeydiyyat" value={emp.createdAtUtc ? fmtDate(emp.createdAtUtc.slice(0, 10)) : null} />
         </div>
       </div>
+
+      {/* «Əmək müddəti» — the dates the payroll prorates a part month by (audit DAT-003). The admin's card only: the
+          manager's single-person endpoint carries neither these nor the salary they prorate. */}
+      {!isManager && (
+        <EmploymentDatesCard
+          employeeId={emp.id}
+          hireDate={emp.hireDate}
+          terminationDate={emp.terminationDate}
+          isActive={emp.isActive}
+          canEdit={mayEditEmployment}
+          onSaved={(hireDate, terminationDate) => setEmp((e) => (e ? { ...e, hireDate, terminationDate } : e))}
+        />
+      )}
 
       {/* No standing photo card here on purpose: a selfie is opened only where there is a REASON to
           look — a face-flagged check-in (the "Şəklə bax" button below) or the Foto audit screen.

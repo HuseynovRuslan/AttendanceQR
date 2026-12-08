@@ -39,8 +39,9 @@ public sealed record EmployeeReportRow(
     // 31 of sick and 23 unpaid — all reported as one number that read as annual leave.
     //
     // LeaveDays deliberately KEEPS its old meaning (every non-trip leave day) and stays where it is:
-    // PayrollMath's divisor is built from it, and redefining a figure the payroll divides by is how
-    // a reporting fix becomes a pay bug.
+    // the payroll's divisor used to be built from it, and a figure a report has printed for months
+    // keeps its meaning. (Since audit DAT-002/003 the payroll counts the person's norm from their
+    // schedule directly — PayrollCalendar — and reads neither this nor OffDayLeaveDays.)
     //
     // Three of these four sum to LeaveDays; İSTİRAHƏT DOES NOT. A rest day resolves to DayOff rather
     // than OnLeave (AttendanceCalculator.ResolveNoRecordStatus), so it was never inside LeaveDays and
@@ -53,8 +54,9 @@ public sealed record EmployeeReportRow(
     int UnpaidDays = 0,
     int RestDays = 0,
     // Leave/permission/trip days that landed on a day this person was not scheduled to work. Not a
-    // figure anyone reads — it exists to be taken back OUT of the payroll divisor, which otherwise
-    // counts a Sunday inside a holiday as a working day. See PayrollMath.Compute.
+    // figure anyone reads — it existed to be taken back OUT of the old payroll divisor, which
+    // counted a Sunday inside a holiday as a working day. The payroll no longer reads it (audit
+    // DAT-002/003: PayrollCalendar asks the schedule itself); kept so the summary's shape holds.
     int OffDayLeaveDays = 0,
     // Who the DOCUMENTS say employs this person, when it is not the company running this report.
     // Null on almost everybody. Nothing above is computed from it — every figure in this row is about
@@ -97,15 +99,16 @@ public sealed record ReportTotals(
     // 31 of sick and 23 unpaid — all reported as one number that read as annual leave.
     //
     // LeaveDays deliberately KEEPS its old meaning (every non-trip leave day) and stays where it is:
-    // PayrollMath's divisor is built from it, and redefining a figure the payroll divides by is how
-    // a reporting fix becomes a pay bug. These four are additive detail, and they sum to LeaveDays.
+    // the payroll's divisor used to be built from it, and a figure a report has printed for months
+    // keeps its meaning. These four are additive detail, and they sum to LeaveDays.
     int VacationDays = 0,
     int SickDays = 0,
     int UnpaidDays = 0,
     int RestDays = 0,
     // Leave/permission/trip days that landed on a day this person was not scheduled to work. Not a
-    // figure anyone reads — it exists to be taken back OUT of the payroll divisor, which otherwise
-    // counts a Sunday inside a holiday as a working day. See PayrollMath.Compute.
+    // figure anyone reads — it existed to be taken back OUT of the old payroll divisor, which
+    // counted a Sunday inside a holiday as a working day. The payroll no longer reads it (audit
+    // DAT-002/003: PayrollCalendar asks the schedule itself); kept so the summary's shape holds.
     int OffDayLeaveDays = 0);
 
 /// <summary>The full report payload, shared by the JSON and Excel endpoints.</summary>
@@ -132,10 +135,15 @@ public sealed record EmployeeDayRow(
     // day-breakdown can name it instead of collapsing every leave to "Məzuniyyət". Null when not leave.
     string? LeaveType = null);
 
-/// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model. Start from
-/// the monthly salary, deduct a per-day share for each unexcused absence. Leave/permission days are
-/// excused (not deducted) but still count as working days for the divisor. Overtime is carried as
-/// hours only — never auto-converted to money.</summary>
+/// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model (see
+/// <see cref="PayrollMath"/>): the salary is earned over the person's working days of each calendar month, and a
+/// day's share is deducted for each unexcused absence and each working day of unpaid leave. Paid leave, sick leave,
+/// permission and business trips are working days that are paid. Overtime is carried as hours only — never
+/// auto-converted to money.
+///
+/// <see cref="ScheduledDays"/> is the person's working days INSIDE the period and the employment — the days the line
+/// pays for; <see cref="NormDays"/> is the whole months' working days, the divisor. They are equal for a whole month of
+/// somebody employed throughout.</summary>
 public sealed record PayrollRow(
     Guid EmployeeId,
     string EmployeeName,
@@ -154,7 +162,7 @@ public sealed record PayrollRow(
     double EarlyLeaveHours = 0,
     double EarlyArriveHours = 0,
     // The same breakdown as EmployeeReportRow, carried through to the sheet the accountant actually
-    // receives. LeaveDays above stays the total and stays the payroll divisor's input.
+    // receives. LeaveDays above stays the total.
     int VacationDays = 0,
     int SickDays = 0,
     int UnpaidDays = 0,
@@ -165,7 +173,81 @@ public sealed record PayrollRow(
     // explicitly rather than computed, or the sheet would print that residue under «Ezamiyyət».
     int TripDays = 0,
     /// <summary>Days in the period the person corrected themselves — the accountant sees them before paying.</summary>
-    int SelfCorrectedDays = 0);
+    int SelfCorrectedDays = 0,
+    // ── DAT-002 / DAT-003 (2026-12): what the money below is now computed from. At the record's tail so positional
+    // callers still compile. ──
+    /// <summary>The person's working days in the WHOLE month(s) the period touches — the divisor («Ayda 22 iş günü»).</summary>
+    int NormDays = 0,
+    /// <summary>The salary earned for <see cref="ScheduledDays"/>: the monthly salary itself for a whole month, its
+    /// share for a part — «660 × 7 ÷ 22 = 210». <see cref="Payable"/> is this less <see cref="Deduction"/>. Only days
+    /// up to today: a day still to come is never in it (see the Forecast fields).</summary>
+    decimal Accrued = 0m,
+    /// <summary>The unpaid-leave days that were charged: only those that were working days. <see cref="UnpaidDays"/>
+    /// keeps counting calendar days, the way the tabel prints «ÖM» — a Sunday inside the leave is still part of it,
+    /// it just costs nothing.</summary>
+    int UnpaidWorkingDays = 0,
+    /// <summary>The absences that were charged — those inside the employment. Equal to <see cref="AbsentDays"/>
+    /// unless an absence falls before the hire date or after the leaving date.</summary>
+    int DeductedAbsentDays = 0,
+    /// <summary>«İşə qəbul tarixi» / «İşdən çıxma tarixi», as entered; null when not.</summary>
+    DateOnly? HireDate = null,
+    DateOnly? TerminationDate = null,
+    /// <summary>
+    /// What the accountant should look at before paying this line, as stable codes (the screen and the sheet word them):
+    /// <list type="bullet">
+    /// <item><c>Prorated</c> — the employment covers only part of the period's months: the salary is paid for part.</item>
+    /// <item><c>NoHireDate</c> — the account came alive, or the person first turned up, inside the period and no hire
+    /// date is entered: the salary is counted from the period's start. Neither is taken for a hire date.</item>
+    /// <item><c>EmploymentUnknown</c> — no hire date is entered (and nothing in the period suggests a start inside it,
+    /// which would be <c>NoHireDate</c>): the line assumes the person was employed before the period. Never guessed.</item>
+    /// <item><c>NoTerminationDate</c> — the account is switched off and no leaving date is entered: the salary is
+    /// counted to the period's end. Switching an account off is NOT taken for leaving.</item>
+    /// <item><c>WorkedOutsideEmployment</c> / <c>AbsentOutsideEmployment</c> — attendance on days outside the entered
+    /// dates; neither paid nor deducted.</item>
+    /// <item><c>CalendarNorm</c> — a month with no working day by the person's schedule; calendar days were the norm.</item>
+    /// <item><c>AbsentOnNonWorkingDay</c> — a charged «Qayıb» on a day the schedule does not hold (a mark on a day off,
+    /// or a schedule changed since). Charged as before.</item>
+    /// <item><c>DayOffOnWorkingDay</c> — a day recorded as a day off that today's schedule calls a working day: the
+    /// branch's week, the rotation or the assigned shift changed after it was recorded, and the norm is today's.</item>
+    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over <see cref="UnpaidLeaveWithoutDayRows"/>
+    /// working days that have passed with no day row (an account switched off, say): paid, not charged — the money is
+    /// read from the rows, as before PR #95. Unpaid leave still to come is the forecast's, which DOES count it as not
+    /// paid: the two part company only on these lines, so they say how many days. The owner's decision Q-19.</item>
+    /// <item><c>MissingDayRows</c> — <see cref="MissingDayRows"/> working days up to today with no day row at all:
+    /// paid, not charged, and printed «Q» by the tabel's calendar fallback. See docs/maas-tabel-uygunsuzlugu.md.</item>
+    /// </list>
+    /// </summary>
+    IReadOnlyList<string>? Notes = null,
+    /// <summary>Each calendar month of the period, priced on its own — the figures above are their sums.</summary>
+    IReadOnlyList<PayrollMonthLine>? Months = null,
+    // ── Round 2 of the DAT-002 / DAT-003 fix (2026-12). ──
+    /// <summary>Working days up to today, inside the period and the employment, with no day row and nothing on
+    /// record to explain it (an unpaid leave, an account still being set up). Paid, never charged — see the
+    /// <c>MissingDayRows</c> note.</summary>
+    int MissingDayRows = 0,
+    /// <summary>Working days up to today, inside the period and the employment, that an unpaid leave on record covers
+    /// but that have no day row — see the <c>UnpaidLeaveWithoutDays</c> note. Paid, not charged; the count is there so
+    /// the accountant can deduct them by hand until the owner rules (decision list Q-19).</summary>
+    int UnpaidLeaveWithoutDayRows = 0,
+    // The forecast — set only when the period runs past today, and never part of the figures above. The money fields
+    // are what the WHOLE period comes to if every remaining working day is paid (today's figures plus the remaining
+    // days), less unpaid leave already on record for them; null with no forecast or no salary.
+    /// <summary>Working days after today inside the period and the employment: what the forecast assumes is paid.</summary>
+    int? ForecastDays = null,
+    /// <summary>Of <see cref="ForecastDays"/>, the days an unpaid leave on record covers — forecast as not paid.</summary>
+    int? ForecastUnpaidDays = null,
+    decimal? ForecastAccrued = null,
+    decimal? ForecastDeduction = null,
+    decimal? ForecastPayable = null);
+
+/// <summary>One calendar month of a payroll line. A period across two months is two of these, each on its own norm
+/// and daily rate. The forecast fields mean what they mean on <see cref="PayrollRow"/>, for this month's part of the
+/// period: set only when the month runs past today.</summary>
+public sealed record PayrollMonthLine(
+    int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidWorkingDays,
+    decimal PerDay, decimal Accrued, decimal Deduction,
+    int? ForecastDays = null, int? ForecastUnpaidDays = null,
+    decimal? ForecastAccrued = null, decimal? ForecastDeduction = null, decimal? ForecastPayable = null);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
@@ -175,7 +257,20 @@ public sealed record PayrollReport(
     IReadOnlyList<PayrollRow> Rows,
     decimal TotalMonthlySalary,
     decimal TotalDeduction,
-    decimal TotalPayable);
+    decimal TotalPayable,
+    /// <summary>Σ <see cref="PayrollRow.Accrued"/> — what TotalPayable is counted down from. It equals
+    /// TotalMonthlySalary only when every line is a whole month of somebody employed throughout.</summary>
+    decimal TotalAccrued = 0m,
+    /// <summary>The last day the figures cover: <see cref="To"/>, or the company's today when the period runs past
+    /// it. Null when the whole period is still to come.</summary>
+    DateOnly? ActualTo = null,
+    /// <summary>The first day of the forecast when the period runs past today — the day after today, or the period's
+    /// first day when all of it is still to come; else null, and every Forecast field of the report is null too.</summary>
+    DateOnly? ForecastFrom = null,
+    /// <summary>Σ of the lines' forecasts (lines with no salary count nothing). Null with no forecast.</summary>
+    decimal? TotalForecastAccrued = null,
+    decimal? TotalForecastDeduction = null,
+    decimal? TotalForecastPayable = null);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(
