@@ -702,6 +702,78 @@ public class LastNightArrivalTests
         Assert.Equal((Utc(D1, 18, 10), Utc(D2, 8, 0)), (records[1].CheckInAtUtc!.Value, records[1].CheckOutAtUtc!.Value));
     }
 
+    private static AttendanceRecordDto? Today(IActionResult r) => (r as OkObjectResult)?.Value as AttendanceRecordDto;
+
+    [Fact]
+    public async Task The_screen_offers_tonights_scan_after_a_morning_closed_after_noon()
+    {
+        // Independent review, 08.12.2026 round 2: the scan path took this arrival, but /me/today answered «finished» —
+        // the phone hid the button, closed the camera, and the person could not scan at all. The screen asks the same rule.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 13, 0)).Scan(h.Poster())));
+
+        // Before tonight's early tolerance (16:00) the day reads finished; from it on, the next scan is tonight's arrival.
+        Assert.False(Today(await h.At(Utc(D1, 15, 0)).MyToday())!.MayScanAgain);
+        Assert.True(Today(await h.At(Utc(D1, 16, 30)).MyToday())!.MayScanAgain);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 16, 30)).Scan(h.Poster())));
+    }
+
+    [Fact]
+    public async Task Two_morning_stretches_one_written_by_a_person_still_let_tonights_arrival_in()
+    {
+        // The second half of last night filed today (02:30 → 08:00) and a morning's work a person wrote in after it
+        // (09:00 → 12:00): neither can be tonight's, so tonight still opens — on the screen and at the poster.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 2, 30)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 8, 0)).Scan(h.Poster())));
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = D1, CheckInAtUtc = Utc(D1, 9, 0), CheckOutAtUtc = Utc(D1, 12, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.SaveChanges();
+
+        Assert.True(Today(await h.At(Utc(D1, 17, 50)).MyToday())!.MayScanAgain);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 17, 55)).Scan(h.Poster())));
+        Assert.Equal(3, (await h.RecordsAsync()).Count(r => r.AttendanceDate == D1));
+    }
+
+    [Fact]
+    public async Task An_afternoon_stretch_on_the_day_keeps_tonights_scan_for_a_person_instead()
+    {
+        // A stretch that BEGAN in the afternoon may be tonight's own early arrival closed by a mis-tap: nothing opens on a
+        // guess — the evening scan is kept for a person, and the screen does not promise an arrival.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = D1, CheckInAtUtc = Utc(D1, 13, 0), CheckOutAtUtc = Utc(D1, 15, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.SaveChanges();
+
+        Assert.False(Today(await h.At(Utc(D1, 18, 0)).MyToday())!.MayScanAgain);
+        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 18, 5)).Scan(h.Poster()));
+        Assert.Equal(KeptScanReason.AfterDayClosed, Assert.Single(h.Db.KeptScans.AsNoTracking()).Reason);
+    }
+
+    [Theory]
+    //          now      start   blocks (in–out; «open» for none)                expected
+    [InlineData("17:55", "18:00", "02:30-08:00", true)]
+    [InlineData("17:55", "18:00", "02:30-08:00,09:00-12:00", true)]    // two morning stretches
+    [InlineData("17:55", "18:00", "07:46-17:51", true)]                // closed after noon (round 2)
+    [InlineData("17:55", "18:00", "02:30-08:00,13:00-15:00", false)]   // one began in the afternoon
+    [InlineData("17:55", "18:00", "02:30-08:00,09:00-open", false)]    // one still open: that is a check-out
+    [InlineData("15:59", "18:00", "02:30-08:00,09:00-12:00", false)]   // before the early tolerance
+    public void The_evening_arrival_after_the_mornings_stretches(string now, string start, string blocks, bool expected)
+    {
+        var list = blocks.Split(',').Select(b => b.Split('-'))
+            .Select(p => ((TimeOnly?)TimeOnly.Parse(p[0]), p[1] == "open" ? (TimeOnly?)null : TimeOnly.Parse(p[1])))
+            .ToList();
+        Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlocks(
+            TimeOnly.Parse(now), TimeOnly.Parse(start), isOvernight: true, hasSecondWindow: false, list));
+    }
+
     [Fact]
     public async Task The_same_evening_arrival_from_the_phones_queue_opens_the_night_too()
     {
@@ -760,24 +832,23 @@ public class LastNightArrivalTests
     }
 
     [Theory]
-    //          now      start   night  split  blocks open   in       out      expected
-    [InlineData("17:55", "18:00", true, false, 1, false, "02:30", "08:00", true)]
-    [InlineData("16:00", "18:00", true, false, 1, false, "02:30", "08:00", true)]   // two hours early: still the arrival
-    [InlineData("15:59", "18:00", true, false, 1, false, "02:30", "08:00", false)]  // earlier: an afternoon mis-tap
-    [InlineData("10:00", "18:00", true, false, 1, false, "02:30", "08:00", false)]  // a morning scan: never
-    [InlineData("17:55", "18:00", true, false, 1, false, "07:46", "17:51", true)]   // closed after noon (round 2): still the night
-    [InlineData("19:00", "18:00", true, false, 1, false, "09:00", "13:00", true)]   // a morning block closed at 13:00
-    [InlineData("19:00", "18:00", true, false, 1, false, "13:00", "17:00", false)]  // an AFTERNOON block: not this rule
-    [InlineData("17:55", "18:00", true, false, 2, false, "02:30", "08:00", false)]  // the day already has two
-    [InlineData("17:55", "18:00", true, false, 1, true, "02:30", "08:00", false)]   // open: that is a check-out
-    [InlineData("17:55", "18:00", false, false, 1, false, "02:30", "08:00", false)] // not a night
-    [InlineData("17:55", "18:00", true, true, 1, false, "02:30", "08:00", false)]   // a split day has its own rule
-    [InlineData("10:30", "11:00", true, false, 1, false, "02:30", "08:00", false)]  // a «night» starting before noon
+    //          now      start   night  split  in       out      expected
+    [InlineData("17:55", "18:00", true, false, "02:30", "08:00", true)]
+    [InlineData("16:00", "18:00", true, false, "02:30", "08:00", true)]   // two hours early: still the arrival
+    [InlineData("15:59", "18:00", true, false, "02:30", "08:00", false)]  // earlier: an afternoon mis-tap
+    [InlineData("10:00", "18:00", true, false, "02:30", "08:00", false)]  // a morning scan: never
+    [InlineData("17:55", "18:00", true, false, "07:46", "17:51", true)]   // closed after noon (round 2): still the night
+    [InlineData("19:00", "18:00", true, false, "09:00", "13:00", true)]   // a morning block closed at 13:00
+    [InlineData("19:00", "18:00", true, false, "13:00", "17:00", false)]  // an AFTERNOON block: not this rule
+    [InlineData("17:55", "18:00", true, false, "02:30", null, false)]     // open: that is a check-out
+    [InlineData("17:55", "18:00", false, false, "02:30", "08:00", false)] // not a night
+    [InlineData("17:55", "18:00", true, true, "02:30", "08:00", false)]   // a split day has its own rule
+    [InlineData("10:30", "11:00", true, false, "02:30", "08:00", false)]  // a «night» starting before noon
     public void The_evening_arrival_after_a_morning_stretch(string now, string start, bool overnight, bool split,
-        int blocks, bool open, string blockIn, string blockOut, bool expected)
-        => Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlock(
-            TimeOnly.Parse(now), TimeOnly.Parse(start), overnight, split, blocks, open,
-            TimeOnly.Parse(blockIn), TimeOnly.Parse(blockOut)));
+        string blockIn, string? blockOut, bool expected)
+        => Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlocks(
+            TimeOnly.Parse(now), TimeOnly.Parse(start), overnight, split,
+            [(TimeOnly.Parse(blockIn), blockOut is null ? null : TimeOnly.Parse(blockOut))]));
 
     [Theory]
     [InlineData(0, 30, true)]   // taken in the first half

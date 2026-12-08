@@ -324,19 +324,24 @@ public class KeptScanTests
     }
 
     [Fact]
-    public async Task The_persons_own_later_exit_settles_the_unconfirmed_early_exit_by_itself()
+    public async Task A_later_scan_does_not_settle_an_unconfirmed_early_exit_a_person_decides_with_both_times()
     {
+        // 08:00 in; at 09:30 a real exit from the queue, unconfirmed — kept; back at 13:00, the live tap closes the open
+        // stretch there. Was 09:30 the end and 13:00 a return, or 09:30 a retry and 13:00 the end? Only a person can tell
+        // (independent review, round 2): the kept scan waits, beside the stretch as it now stands, its selfie with it.
         using var h = new Harness(new TimeOnly(8, 0), new TimeOnly(17, 0));
         await h.At(Utc(D, 8)).Scan(h.Poster());
         Assert.True(IsKept(await h.At(Utc(D, 12)).Scan(h.Poster(takenUtc: Utc(D, 9, 30), photo: true))));
 
-        Assert.Equal("CheckOut", Action(await h.At(Utc(D, 17)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D, 13)).Scan(h.Poster())));
 
         var kept = Assert.Single(h.Kept());
-        Assert.Equal((KeptScanResolution.Superseded, (Guid?)null), (kept.Resolution, kept.ResolvedByEmployeeId));
-        Assert.Equal(Assert.Single(h.Records()).Id, kept.ResultRecordId);
-        Assert.Null(kept.Photo);
-        Assert.NotNull(kept.ResolvedAtUtc);
+        Assert.Null(kept.ResolvedAtUtc);
+        Assert.Equal(Selfie, kept.Photo);
+        var row = Assert.Single(Rows(await h.Desk(Utc(D, 14)).KeptScans()));
+        Assert.Equal(Utc(D, 13), Prop(Prop(row, "related")!, "checkOutAtUtc"));
+        // Its time may become the exit; never the arrival (that would shorten the stretch from the other end).
+        Assert.Equal((false, true), (Prop(row, "canCheckIn"), Prop(row, "canCheckOut")));
     }
 
     [Fact]
@@ -406,6 +411,56 @@ public class KeptScanTests
         Assert.True(IsKept(answer));
         Assert.Equal(KeptScanReason.InsideDay, Assert.Single(h.Kept()).Reason);
         Assert.Single(h.Records());
+    }
+
+    [Theory]
+    [InlineData(12, 30, "OutOfOrder")]   // the gap between two sessions: the next one begins after it
+    [InlineData(8, 30, "OutOfOrder")]    // before the first session
+    [InlineData(10, 30, "InsideDay")]    // inside the first
+    public async Task A_flexible_queued_scan_beside_recorded_sessions_never_opens_one_over_them(int hour, int minute, string reason)
+    {
+        // Independent review, round 2: a session opened at the queued scan's time was closed by the person's next scan —
+        // 12:30 → 19:00 over 13:00–18:00, paying five hours twice. Now it is kept for a person.
+        using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
+        foreach (var at in new[] { Utc(D, 9), Utc(D, 12), Utc(D, 13), Utc(D, 18) })
+            Assert.Null(Error(await h.At(at).Scan(h.Poster())));
+        Assert.Equal(2, h.Records().Count);
+
+        var answer = await h.At(Utc(D, 18, 30)).Scan(h.Poster(takenUtc: Utc(D, hour, minute)));
+
+        Assert.True(IsKept(answer));
+        Assert.Equal(reason, Assert.Single(h.Kept()).Reason);
+        Assert.Equal(2, h.Records().Count);
+        // The person's next live scan opens a session of its own; nothing lies over the recorded ones.
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D, 19)).Scan(h.Poster())));
+        Assert.Equal(Utc(D, 19), h.Records()[2].CheckInAtUtc);
+    }
+
+    [Fact]
+    public async Task A_flexible_queued_tap_inside_the_cool_off_of_a_recorded_exit_is_its_double_tap()
+    {
+        using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
+        foreach (var at in new[] { Utc(D, 9), Utc(D, 12), Utc(D, 13), Utc(D, 18) })
+            await h.At(at).Scan(h.Poster());
+
+        var tap = await h.At(Utc(D, 18, 30)).Scan(h.Poster(takenUtc: Utc(D, 11, 57)));
+
+        Assert.Equal("TooSoonAfterCheckOut", Error(tap));
+        Assert.False(IsKept(tap));
+        Assert.Empty(h.Kept());
+        Assert.Equal(2, h.Records().Count);
+    }
+
+    [Fact]
+    public async Task A_flexible_queued_scan_after_every_recorded_session_still_opens_its_own()
+    {
+        using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
+        foreach (var at in new[] { Utc(D, 9), Utc(D, 12) })
+            await h.At(at).Scan(h.Poster());
+
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D, 14)).Scan(h.Poster(takenUtc: Utc(D, 13)))));
+        Assert.Equal((2, Utc(D, 13)), (h.Records().Count, h.Records()[1].CheckInAtUtc!.Value));
+        Assert.Empty(h.Kept());
     }
 
     [Fact]
@@ -520,6 +575,58 @@ public class KeptScanTests
         Assert.Equal(evening.Id, photo.RecordId);
         Assert.Equal(Selfie, photo.Bytes);
         Assert.Equal((KeptScanResolution.NewStretch, (Guid?)evening.Id), (Assert.Single(h.Kept()).Resolution, Assert.Single(h.Kept()).ResultRecordId));
+    }
+
+    [Fact]
+    public async Task A_new_stretch_of_a_past_day_needs_its_exit()
+    {
+        // Left open, a past day's stretch is a forgotten check-out the moment it is written — no scan will close it.
+        using var h = new Harness(new TimeOnly(8, 0), new TimeOnly(17, 0));
+        await h.FinishedDayAsync();
+        await h.At(Utc(D, 19)).Scan(h.Poster());
+        var id = Assert.Single(h.Kept()).Id;
+
+        Assert.Equal("CheckOutRequired", Error(await h.Desk(Utc(D1, 9)).KeptScanDecision(id,
+            new KeptScanDecisionRequest(KeptScanDecisionRequest.NewStretch, null, "Axşam qayıdıb"))));
+        Assert.Single(h.Records());
+        Assert.Null(Assert.Single(h.Kept()).ResolvedAtUtc);
+    }
+
+    [Fact]
+    public async Task A_new_stretch_left_open_today_is_closed_by_the_persons_next_scan()
+    {
+        using var h = new Harness(new TimeOnly(8, 0), new TimeOnly(17, 0));
+        await h.FinishedDayAsync();
+        await h.At(Utc(D, 19)).Scan(h.Poster());
+        var id = Assert.Single(h.Kept()).Id;
+
+        Assert.IsType<OkObjectResult>(await h.Desk(Utc(D, 19, 30)).KeptScanDecision(id,
+            new KeptScanDecisionRequest(KeptScanDecisionRequest.NewStretch, null, "İşə qayıdıb, hələ işdədir")));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D, 22)).Scan(h.Poster())));
+
+        var evening = h.Records()[1];
+        Assert.Equal((Utc(D, 19), (DateTime?)Utc(D, 22)), (evening.CheckInAtUtc!.Value, evening.CheckOutAtUtc));
+    }
+
+    [Fact]
+    public async Task A_night_workers_morning_new_stretch_needs_its_exit_tonights_arrival_would_set_it_aside()
+    {
+        // Independent review, round 2: left open, a 09:30 stretch on a night worker's day is not closed by their next scan
+        // — tonight's arrival sets an open morning aside (the evening rule). Its exit is typed with the decision.
+        using var h = new Harness(new TimeOnly(20, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D, 20)).Scan(h.Poster());
+        await h.At(Utc(D1, 8)).Scan(h.Poster());
+        Assert.True(IsKept(await h.At(Utc(D1, 9, 30)).Scan(h.Poster())));
+        var id = Assert.Single(h.Kept()).Id;
+        var desk = h.Desk(Utc(D1, 10));
+
+        Assert.Equal("CheckOutRequired", Error(await desk.KeptScanDecision(id,
+            new KeptScanDecisionRequest(KeptScanDecisionRequest.NewStretch, null, "Səhər əlavə iş"))));
+        Assert.IsType<OkObjectResult>(await h.Desk(Utc(D1, 13)).KeptScanDecision(id,
+            new KeptScanDecisionRequest(KeptScanDecisionRequest.NewStretch, Utc(D1, 12), "Səhər əlavə iş, 12:00-dək")));
+        // And tonight still opens beside it (the morning's stretches all began before noon).
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 19, 55)).Scan(h.Poster())));
+        Assert.Equal(2, h.Records().Count(r => r.AttendanceDate == D1));
     }
 
     [Fact]

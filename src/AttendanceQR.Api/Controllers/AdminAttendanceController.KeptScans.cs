@@ -1,5 +1,6 @@
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Application.Common;
+using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
@@ -32,10 +33,13 @@ public partial class AdminAttendanceController
             ? await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct)
             : null;
 
+        // A manager sees the scans taken at their branches and those of their branches' people, wherever they were taken —
+        // the people the bell counts for them (AdminNotificationsController).
         var rows = await (
             from k in _db.KeptScans.AsNoTracking()
-            where k.ResolvedAtUtc == null && (managed == null || managed.Contains(k.LocationId))
+            where k.ResolvedAtUtc == null
             join e in _db.Employees on k.EmployeeId equals e.Id
+            where managed == null || managed.Contains(k.LocationId) || managed.Contains(e.LocationId)
             orderby k.ScanAtUtc
             select new
             {
@@ -87,7 +91,8 @@ public partial class AdminAttendanceController
                     voided = rec.VoidedAtUtc != null,
                 },
                 // What the scan's time could become — hints for the screen; the decision is judged again when it is made.
-                canCheckIn = live && (rec!.CheckOutAtUtc is null || x.ScanAtUtc < rec.CheckOutAtUtc) && x.ScanAtUtc != rec.CheckInAtUtc,
+                // The arrival only to an EARLIER time: a later one would shorten the stretch with one click.
+                canCheckIn = live && x.ScanAtUtc < rec!.CheckInAtUtc,
                 canCheckOut = live && x.ScanAtUtc > rec!.CheckInAtUtc && x.ScanAtUtc != rec.CheckOutAtUtc,
                 // The same rule the write applies (KeptScanDecision → CorrectorAsync), so the screen can say who must decide.
                 decidable = x.EmployeeId != me
@@ -107,14 +112,17 @@ public partial class AdminAttendanceController
     public async Task<IActionResult> KeptScanPhoto(Guid keptScanId)
     {
         var ct = HttpContext.RequestAborted;
-        var row = await _db.KeptScans.AsNoTracking()
-            .Where(k => k.Id == keptScanId)
-            .Select(k => new { k.LocationId, k.Photo })
+        var row = await (
+                from k in _db.KeptScans.AsNoTracking()
+                where k.Id == keptScanId
+                join e in _db.Employees on k.EmployeeId equals e.Id
+                select new { k.LocationId, HomeLocationId = e.LocationId, k.Photo })
             .FirstOrDefaultAsync(ct);
         if (row?.Photo is not { Length: > 0 } bytes)
             return NotFound(new { error = "PhotoNotFound" });
         if (User.Role() == EmployeeRole.Manager
-            && !(await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct)).Contains(row.LocationId))
+            && await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct) is var managed
+            && !managed.Contains(row.LocationId) && !managed.Contains(row.HomeLocationId))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
         Response.Headers.CacheControl = "no-store";
         return File(bytes, ImageType(bytes));
@@ -199,14 +207,6 @@ public partial class AdminAttendanceController
         {
             var checkOut = ManualTimeRules.AsUtc(request.CheckOutAtUtc);
             var date = kept.AttendanceDate;
-            // A day holds one open stretch (IX_AttendanceRecords_OneOpenPerDay): one left open beside another open one is
-            // refused by name — the open one's exit is typed first.
-            if (checkOut is null && await _db.AttendanceRecords.AnyAsync(r =>
-                    r.EmployeeId == kept.EmployeeId && r.AttendanceDate == date && r.CheckOutAtUtc == null, ct))
-                return Conflict(new { error = "AnotherStretchOpen" });
-            if (await ManualTimeGuard.RefusalAsync(_db, kept.EmployeeId, date, null, null, null, scan, checkOut, _timeZone,
-                    judgeCheckInDay: true, zeroLengthAllowed: false, ct: ct) is { } error)
-                return BadRequest(new { error });
             var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == kept.EmployeeId, ct);
             if (employee is null)
                 return NotFound(new { error = "EmployeeNotFound" });
@@ -215,6 +215,29 @@ public partial class AdminAttendanceController
                            ?? await _db.Locations.FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
             if (location is null)
                 return BadRequest(new { error = "LocationNotFound" });
+            if (checkOut is null)
+            {
+                // Left open, a stretch is closed by the person's next scan — so only where that scan will be its exit. A
+                // past day's open stretch is a forgotten check-out the moment it is written, and a night worker's morning
+                // one would be set aside by tonight's arrival (the evening rule parks an open morning) instead of closed:
+                // the exit is typed with the decision (independent review, 08.12.2026 round 2).
+                var todayLocal = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
+                if (date < todayLocal)
+                    return BadRequest(new { error = "CheckOutRequired" });
+                var shiftThatDay = EffectiveShift.Resolve(employee, await ScheduleForAsync(employee, date), location);
+                var scanLocal = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(scan, _timeZone));
+                if (shiftThatDay.IsOvernightOn(date) && shiftThatDay.HoursOn(date).Start.Hour >= NightScanRules.MorningBefore
+                    && scanLocal.Hour < NightScanRules.MorningBefore)
+                    return BadRequest(new { error = "CheckOutRequired" });
+                // A day holds one open stretch (IX_AttendanceRecords_OneOpenPerDay): one left open beside another open one
+                // is refused by name — the open one's exit is typed first.
+                if (await _db.AttendanceRecords.AnyAsync(r =>
+                        r.EmployeeId == kept.EmployeeId && r.AttendanceDate == date && r.CheckOutAtUtc == null, ct))
+                    return Conflict(new { error = "AnotherStretchOpen" });
+            }
+            if (await ManualTimeGuard.RefusalAsync(_db, kept.EmployeeId, date, null, null, null, scan, checkOut, _timeZone,
+                    judgeCheckInDay: true, zeroLengthAllowed: false, ct: ct) is { } error)
+                return BadRequest(new { error });
 
             var record = await NewRecordAsync(employee, location, date, scan, checkOut, requesterId);
             record.LocationId = location.Id;

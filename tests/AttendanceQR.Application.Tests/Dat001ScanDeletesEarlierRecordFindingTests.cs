@@ -273,7 +273,7 @@ public class Dat001ScanDeletesEarlierRecordFindingTests
     public async Task A_morning_that_was_closed_is_never_touched_the_loss_needs_an_open_one()
     {
         // The boundary of the finding: only an OPEN morning is deleted. A morning block scanned out before noon stays, and
-        // the evening scan opens the night beside it (NightScanRules.MayOpenNightAfterMorningBlock) — nothing is lost.
+        // the evening scan opens the night beside it (NightScanRules.MayOpenNightAfterMorningBlocks) — nothing is lost.
         using var post = new NightPost();
         Assert.Equal("CheckIn", Action(await post.ScanAt(Utc(Day, 7, 30))));
         Assert.Equal("CheckOut", Action(await post.ScanAt(Utc(Day, 11, 30))));

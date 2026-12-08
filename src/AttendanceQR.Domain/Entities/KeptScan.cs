@@ -72,15 +72,17 @@ public class KeptScan : ITenantScoped
     public Guid? RelatedRecordId { get; set; }
 
     /// <summary>
-    /// The selfie the scan carried, as sent (at most 2 MB, like a check-in's), until a person decides: an arrival made
-    /// from it takes it to the photo queue as that stretch's check-in photo, and any decision clears it here.
+    /// The selfie the scan carried, as sent (at most 2 MB, like a check-in's), until a person decides: a new stretch made
+    /// from it (NewStretch) takes it to the photo queue as that stretch's check-in photo; any decision clears it here. A
+    /// stretch whose arrival is moved to this scan's time keeps its own photo. Never kept longer than a check-in's selfie
+    /// (90 days — DataRetentionJob clears it on a scan still waiting).
     /// </summary>
     public byte[]? Photo { get; set; }
 
-    /// <summary>When a person — or, for <see cref="KeptScanResolution.Superseded"/>, the scan path — decided it.</summary>
+    /// <summary>When a person decided it. Only a person does: the scan path never settles a kept scan by itself.</summary>
     public DateTime? ResolvedAtUtc { get; set; }
 
-    /// <summary>Who decided it; null when the scan path did (<see cref="KeptScanResolution.Superseded"/>).</summary>
+    /// <summary>Who decided it.</summary>
     public Guid? ResolvedByEmployeeId { get; set; }
 
     /// <summary>What was decided — one of <see cref="KeptScanResolution"/>.</summary>
@@ -113,7 +115,8 @@ public static class KeptScanReason
     public const string OutOfOrder = "OutOfOrder";
 
     /// <summary>An offline scan soon after an arrival, which nobody confirmed as leaving (EarlyCheckOutRules) — a «did it
-    /// work?» retry, or a real early exit. Settled by itself when the person's own scan later closes that stretch.</summary>
+    /// work?» retry, or a real early exit. It waits for a person even after a later scan closes that stretch: that scan
+    /// may be the real end, or the person coming back.</summary>
     public const string EarlyExitUnconfirmed = "EarlyExitUnconfirmed";
 
     /// <summary>«Elastik qrafik»: an offline scan over a long session, with no «close or new?» answer to say which.</summary>
@@ -144,8 +147,4 @@ public static class KeptScanResolution
 
     /// <summary>A new stretch was written from it: arrival at its time, the exit typed by the person (or none yet).</summary>
     public const string NewStretch = "NewStretch";
-
-    /// <summary>The scan path settled it: the person's own later scan closed the stretch this early, unconfirmed exit was
-    /// read against — so it was not that stretch's end.</summary>
-    public const string Superseded = "Superseded";
 }

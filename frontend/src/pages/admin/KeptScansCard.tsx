@@ -115,6 +115,8 @@ export function KeptScansCard() {
         <div className="muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
           Sistem bu skanları özü yaza bilmədi və itirmədi: hər biri olduğu kimi saxlanılıb (vaxt, filial, GPS, şəkil).
           Davamiyyət dəyişməyib. Hər birinə qərar verin — vaxtlar əl ilə yazılan vaxtla eyni qaydalarla yoxlanılır.
+          «Yeni blok» üçün çıxış vaxtını yazın; yalnız bu gün, işçi hələ işdədirsə boş saxlamaq olar (gecə işçisinin
+          səhəri istisnadır).
         </div>
         {message && <div className="fb fb-err" style={{ marginBottom: 10 }}><span>{message}</span></div>}
         <div className="tbl-wrap tbl-cards tbl-dense">

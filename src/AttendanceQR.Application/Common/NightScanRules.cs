@@ -86,7 +86,7 @@ public static class NightScanRules
     /// after an unrecorded night were mostly the start of a DAY's work — in around seven, out shortly
     /// before the evening shift. So the second half keeps the ordinary filing (today), exactly as before
     /// this rule existed, and the evening arrival that follows is protected by
-    /// <see cref="IsEveningArrivalOverStrayDay"/> and <see cref="MayOpenNightAfterMorningBlock"/>.
+    /// <see cref="IsEveningArrivalOverStrayDay"/> and <see cref="MayOpenNightAfterMorningBlocks"/>.
     ///
     /// All of these, or nothing changes:
     ///   • before noon — the pivot every night rule here already uses;
@@ -131,8 +131,8 @@ public static class NightScanRules
     }
 
     /// <summary>
-    /// The evening ARRIVAL of a night worker whose day so far holds one stretch, OPENED in the morning
-    /// and closed — may it open the night as a second stretch instead of being refused as
+    /// The evening ARRIVAL of a night worker whose day so far holds stretches OPENED in the morning
+    /// and closed — may it open the night as one more stretch instead of being refused as
     /// «artıq tamamlamısınız»?
     ///
     /// A morning stretch on a night worker's own day comes from a scan in the second half of the night
@@ -151,24 +151,30 @@ public static class NightScanRules
     /// Narrow on purpose, all of these or nothing changes:
     ///   • today's shift crosses midnight and starts at noon or later — a night, not a long day;
     ///   • it declares no second window — a split day has its own rule (<see cref="SplitShiftRules"/>);
-    ///   • the day holds exactly one stretch, closed, and it BEGAN in the morning;
+    ///   • every stretch the day holds is closed and BEGAN in the morning (see the remarks);
     ///   • the clock is in the afternoon and no more than <see cref="SplitShiftRules.EarlyToleranceHours"/>
     ///     before the shift starts — an afternoon mis-tap must not open a night that the next morning's
     ///     exit then closes as a phantom twenty-hour shift.
     /// The caller adds the two conditions that need the instants rather than the clock: the scan comes
-    /// AFTER that stretch's exit — never a stretch laid over one already on the books — and outside its
+    /// AFTER the day's last exit — never a stretch laid over one already on the books — and outside its
     /// cool-off, so a «did it work?» tap after the exit is not an arrival.
     /// </summary>
-    public static bool MayOpenNightAfterMorningBlock(
+    /// <remarks>
+    /// A day may hold MORE than one such stretch — the second half of last night filed today (02:30–08:00) and a morning's
+    /// work a person wrote in after it (09:00–12:00), say. Every stretch of the day began in the morning and is closed:
+    /// none of them can be tonight's, so the evening arrival opens the night beside them, as beside one (independent
+    /// review, 08.12.2026 round 2 — it used to need exactly one). A stretch that began in the afternoon may be tonight's own
+    /// early arrival closed by a mis-tap — then nothing here opens, and the scan is kept for a person. The scan path and the
+    /// screen's «may this day take another scan?» (AttendanceController.MayScanAgainAsync) both ask this one rule.
+    /// </remarks>
+    public static bool MayOpenNightAfterMorningBlocks(
         TimeOnly nowLocal, TimeOnly shiftStart, bool isOvernight, bool hasSecondWindow,
-        int blocksToday, bool anyOpen, TimeOnly? onlyBlockInLocal, TimeOnly? onlyBlockOutLocal)
+        IReadOnlyCollection<(TimeOnly? In, TimeOnly? Out)> blocksToday)
         => isOvernight
            && !hasSecondWindow
            && shiftStart.Hour >= MorningBefore
-           && blocksToday == 1
-           && !anyOpen
-           && onlyBlockInLocal is TimeOnly opened && opened.Hour < MorningBefore
-           && onlyBlockOutLocal is not null
+           && blocksToday.Count >= 1
+           && blocksToday.All(b => b.In is TimeOnly began && began.Hour < MorningBefore && b.Out is not null)
            && nowLocal.Hour >= MorningBefore
            && nowLocal >= shiftStart.AddHours(-SplitShiftRules.EarlyToleranceHours);
 

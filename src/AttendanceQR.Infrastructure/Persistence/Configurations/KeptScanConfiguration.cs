@@ -29,7 +29,7 @@ public class KeptScanConfiguration : IEntityTypeConfiguration<KeptScan>
         // partial-index shape as the records' review list (IX_AttendanceRecords_ReviewOpen).
         builder.HasIndex(k => new { k.TenantId, k.AttendanceDate }, "IX_KeptScans_Waiting")
             .HasFilter("\"ResolvedAtUtc\" IS NULL");
-        // A stretch's own: what the scan path settles when the person's later scan closes it (Superseded).
+        // A stretch's own waiting scans — read beside the stretch (DeferCheckOutAsync, the decision screens).
         builder.HasIndex(k => k.RelatedRecordId, "IX_KeptScans_RelatedRecord")
             .HasFilter("\"RelatedRecordId\" IS NOT NULL AND \"ResolvedAtUtc\" IS NULL");
         // One kept row per tap: the ledger (ProcessedScans) answers a replay first; this is the belt to it.

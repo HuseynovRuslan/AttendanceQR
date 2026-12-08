@@ -2,6 +2,9 @@ using System.Security.Claims;
 using System.Threading.Channels;
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Api.Controllers;
+using AttendanceQR.Api.Jobs;
+using AttendanceQR.Infrastructure.Multitenancy;
+using Microsoft.Extensions.DependencyInjection;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Entities;
@@ -262,10 +265,10 @@ public class KeptScanPgTests
             var day = await check.AttendanceRecords.AsNoTracking().SingleAsync(r => r.EmployeeId == rig.EmployeeId);
             Assert.Equal((Utc(Day, 8), (DateTime?)Utc(Day, 17)), (day.CheckInAtUtc!.Value, day.CheckOutAtUtc));
             var keptRow = await check.KeptScans.AsNoTracking().SingleAsync();
-            // Kept before the exit: settled by it. Kept after: it lies inside the finished day and waits for a person.
-            Assert.True(keptRow.Resolution == KeptScanResolution.Superseded
-                        || (keptRow.ResolvedAtUtc == null && keptRow.Reason == KeptScanReason.InsideDay),
-                $"{keptRow.Reason} / {keptRow.Resolution}");
+            // Kept before the exit: an unconfirmed early exit. Kept after: inside the finished day. Either way it waits for
+            // a person — the exit settles nothing by itself (independent review, round 2).
+            Assert.Null(keptRow.ResolvedAtUtc);
+            Assert.Contains(keptRow.Reason, new[] { KeptScanReason.EarlyExitUnconfirmed, KeptScanReason.InsideDay });
         }
     }
 
@@ -310,6 +313,44 @@ public class KeptScanPgTests
         Assert.Equal(2, records.Count);
         Assert.Null(records[1].CheckOutAtUtc);
         Assert.Equal(0, await check.KeptScans.CountAsync());
+    }
+
+    // ─── retention: a kept scan's selfie lives no longer than a check-in's ─────────────────────────────
+
+    [PgFact]
+    public async Task A_kept_scans_selfie_goes_after_the_photo_retention_and_the_kept_scan_stays()
+    {
+        await using var rig = await PgScanRig.CreateAsync();
+        KeptScan Kept(int daysAgo) => new()
+        {
+            TenantId = PgScanRig.TenantId, EmployeeId = rig.EmployeeId, LocationId = rig.LocationId, AttendanceDate = Day,
+            ScanAtUtc = DateTime.UtcNow.AddDays(-daysAgo), ReceivedAtUtc = DateTime.UtcNow.AddDays(-daysAgo),
+            Reason = KeptScanReason.AfterDayClosed, Photo = [0xFF, 0xD8, 1, 2],
+        };
+        var old = Kept(100);
+        var recent = Kept(10);
+        await using (var db = rig.Db())
+        {
+            db.KeptScans.AddRange(old, recent);
+            await db.SaveChangesAsync();
+        }
+
+        // The job as production runs it: a scope per company, the tenant resolved in it, the context on that tenant.
+        var services = new ServiceCollection();
+        services.AddScoped<TenantContext>();
+        services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<TenantContext>());
+        services.AddScoped(sp => rig.Database.Context(sp.GetRequiredService<TenantContext>()));
+        await using var provider = services.BuildServiceProvider();
+        var job = new DataRetentionJob(provider.GetRequiredService<IServiceScopeFactory>(),
+            new AppOptions { TimeZone = "Asia/Baku" }, NullLogger<DataRetentionJob>.Instance);
+
+        await job.RunOnceAsync(CancellationToken.None);
+
+        await using var check = rig.Db();
+        var rows = await check.KeptScans.AsNoTracking().ToDictionaryAsync(k => k.Id);
+        Assert.Equal(2, rows.Count);                       // the kept scans themselves stay
+        Assert.Null(rows[old.Id].Photo);                   // past the 90 days: the selfie is gone
+        Assert.Equal(new byte[] { 0xFF, 0xD8, 1, 2 }, rows[recent.Id].Photo);
     }
 
     private sealed class FixedClock(DateTime utcNow) : TimeProvider
