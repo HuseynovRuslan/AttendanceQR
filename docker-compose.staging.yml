@@ -46,6 +46,9 @@ services:
       QrToken__ExpiryExemptLocationId: ${QrToken__ExpiryExemptLocationId:-}
       Cors__AllowedOrigins: ${Cors__AllowedOrigins}
       App__SuperAdminEmployeeIds: ${App__SuperAdminEmployeeIds:-}
+      # Full operators and the console's session length (SEC-032, SEC-005) — see the prod file.
+      App__FullOperatorEmployeeIds: ${App__FullOperatorEmployeeIds:-}
+      Jwt__OperatorExpiryMinutes: ${Jwt__OperatorExpiryMinutes:-720}
       # Operator/system accounts kept out of the staff lists and reports — see the prod file.
       App__HiddenEmails: ${App__HiddenEmails:-}
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"

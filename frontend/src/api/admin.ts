@@ -1634,6 +1634,9 @@ export interface TeamMember {
   phone: string | null
   tenantName: string | null
   role: string
+  /** Named Full in the server's configuration (App__FullOperatorEmployeeIds) — not changeable from the console.
+   *  Absent from a server older than SEC-032. */
+  roleFromConfig?: boolean
   isYou: boolean
   resolved: boolean
 }

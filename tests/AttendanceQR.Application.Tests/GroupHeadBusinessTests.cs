@@ -63,15 +63,21 @@ public class GroupHeadBusinessTests
             });
             Db.SaveChanges();
 
+            // No role row: the owner named Full in configuration (SEC-032: nobody is Full by default).
             Controller = new SuperAdminController(Db, tenant, new Hasher(), new Jwt(),
-                new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString(), TimeZone = "Asia/Baku" })
+                new AppOptions
+                {
+                    SuperAdminEmployeeIds = OperatorId.ToString(), TimeZone = "Asia/Baku",
+                    FullOperatorEmployeeIds = role is null ? OperatorId.ToString() : "",
+                })
             {
                 ControllerContext = new ControllerContext
                 {
                     HttpContext = new DefaultHttpContext
                     {
                         User = new ClaimsPrincipal(new ClaimsIdentity(
-                            [new Claim("sub", OperatorId.ToString()), new Claim("role", nameof(EmployeeRole.Admin))], "test")),
+                            [new Claim("sub", OperatorId.ToString()), new Claim("role", nameof(EmployeeRole.Admin)),
+                             new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue)], "test")),
                     },
                 },
             };
@@ -128,7 +134,7 @@ public class GroupHeadBusinessTests
     }
 
     [Theory]
-    [InlineData(null)] // an allowlisted operator with no profile row is Full
+    [InlineData(null)] // no profile row, named Full in configuration (the owner)
     [InlineData(OperatorRoleType.Full)]
     [InlineData(OperatorRoleType.Support)]
     [InlineData(OperatorRoleType.Billing)]
