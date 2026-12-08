@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using AttendanceQR.Api;
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Api.Controllers;
 using AttendanceQR.Application.Common;
@@ -80,15 +81,25 @@ public class EmploymentDatesEndpointTests
                             new Claim("sub", ActorId.ToString()),
                             new Claim("role", nameof(EmployeeRole.Admin)),
                         }, "test")),
+                        Connection = { RemoteIpAddress = System.Net.IPAddress.Parse("10.0.0.7") },
                     },
                 },
             };
         }
 
+        public List<AuditLog> AuditRows() => Db.AuditLogs.AsNoTracking()
+            .Where(a => a.EmployeeId == PersonId && a.EventType == AuditEventType.EmploymentDatesChanged)
+            .OrderBy(a => a.CreatedAtUtc)
+            .ToList();
+
         public Employee Stored() => Db.Employees.AsNoTracking().Single(e => e.Id == PersonId);
 
         public void Dispose() => Db.Dispose();
     }
+
+    /// <summary>A change as the card sends it: the dates and the reason for them.</summary>
+    private static EmploymentDatesRequest Req(DateOnly? hire, DateOnly? leave, string? reason = "Əmək müqaviləsi əsasında")
+        => new(hire, leave, reason);
 
     private static string? Error(IActionResult result)
     {
@@ -106,7 +117,7 @@ public class EmploymentDatesEndpointTests
     {
         using var w = new World();
 
-        var result = await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(new(2026, 12, 22), new(2027, 3, 31)));
+        var result = await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), new(2027, 3, 31)));
 
         Assert.IsType<OkObjectResult>(result);
         Assert.Equal(new DateOnly(2026, 12, 22), w.Stored().HireDate);
@@ -122,7 +133,7 @@ public class EmploymentDatesEndpointTests
     {
         using var w = new World();
 
-        var result = await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(new(2026, 12, 22), new(2026, 12, 21)));
+        var result = await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), new(2026, 12, 21)));
 
         Assert.Equal("TerminationBeforeHire", Error(result));
         Assert.Null(w.Stored().HireDate);
@@ -134,16 +145,16 @@ public class EmploymentDatesEndpointTests
     {
         using var w = new World();
 
-        Assert.Equal("DateOutOfRange", Error(await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(DateOnly.MinValue, null))));
+        Assert.Equal("DateOutOfRange", Error(await w.Admin.SetEmploymentDates(w.PersonId, Req(DateOnly.MinValue, null))));
     }
 
     [Fact]
     public async Task Both_can_be_cleared()
     {
         using var w = new World();
-        await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(new(2026, 12, 22), new(2027, 1, 9)));
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), new(2027, 1, 9)));
 
-        Assert.IsType<OkObjectResult>(await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(null, null)));
+        Assert.IsType<OkObjectResult>(await w.Admin.SetEmploymentDates(w.PersonId, Req(null, null)));
 
         Assert.Null(w.Stored().HireDate);
         Assert.Null(w.Stored().TerminationDate);
@@ -154,7 +165,7 @@ public class EmploymentDatesEndpointTests
     {
         using var w = new World();
 
-        Assert.Equal("EmployeeNotFound", Error(await w.Admin.SetEmploymentDates(Guid.NewGuid(), new EmploymentDatesRequest(null, null))));
+        Assert.Equal("EmployeeNotFound", Error(await w.Admin.SetEmploymentDates(Guid.NewGuid(), Req(null, null))));
     }
 
     [Fact]
@@ -163,7 +174,7 @@ public class EmploymentDatesEndpointTests
         // The reason they have their own endpoint: the profile's save — and the activate/deactivate switch, which
         // re-sends the whole person — knows nothing about them.
         using var w = new World();
-        await w.Admin.SetEmploymentDates(w.PersonId, new EmploymentDatesRequest(new(2026, 12, 22), null));
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null));
         var e = w.Stored();
 
         var result = await w.Admin.Update(w.PersonId, new EmployeeUpdateRequest(
@@ -175,6 +186,130 @@ public class EmploymentDatesEndpointTests
         Assert.Equal(new DateOnly(2026, 12, 22), w.Stored().HireDate);
         // Switching the account off wrote no leaving date: the two are never made the same thing automatically.
         Assert.Null(w.Stored().TerminationDate);
+    }
+
+    // ─── Every change audited (owner's review, 2026-12): before, after, reason, who. ─────────────────────────────
+
+    [Fact]
+    public async Task A_change_writes_one_audit_row_with_both_dates_before_and_after_the_reason_and_who()
+    {
+        using var w = new World();
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 1), null, "Əmək müqaviləsi №17"));
+
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), new(2027, 3, 31), "Müqavilədə tarix səhv yazılmışdı"));
+
+        var rows = w.AuditRows();
+        Assert.Equal(2, rows.Count);
+        var last = rows[^1];
+        Assert.Equal(TenantId, last.TenantId);
+        Assert.Equal("10.0.0.7", last.IpAddress);
+        var entry = EmploymentDatesAudit.Parse(last.Reason)!;
+        Assert.Equal(new DateOnly(2026, 12, 1), entry.HireFrom);
+        Assert.Equal(new DateOnly(2026, 12, 22), entry.HireTo);
+        Assert.Null(entry.TerminationFrom);
+        Assert.Equal(new DateOnly(2027, 3, 31), entry.TerminationTo);
+        Assert.Equal("Müqavilədə tarix səhv yazılmışdı", entry.Reason);
+        Assert.Equal(w.ActorId, entry.By);
+        Assert.Null(entry.Operator);
+        Assert.Equal(w.PersonId, entry.Target);
+        Assert.StartsWith("PUT /api/admin/employees/{id}/employment-dates", entry.Via);
+    }
+
+    [Fact]
+    public async Task A_change_without_a_reason_is_refused_and_nothing_is_written()
+    {
+        using var w = new World();
+
+        Assert.Equal("ReasonRequired", Error(await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null, null))));
+        Assert.Equal("ReasonRequired", Error(await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null, "   "))));
+
+        Assert.Null(w.Stored().HireDate);
+        Assert.Empty(w.AuditRows());
+    }
+
+    [Fact]
+    public async Task A_reason_longer_than_the_limit_is_refused()
+    {
+        using var w = new World();
+        var tooLong = new string('ə', EmploymentDatesAudit.MaxReasonLength + 1);
+
+        Assert.Equal("ReasonTooLong", Error(await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null, tooLong))));
+        Assert.Null(w.Stored().HireDate);
+    }
+
+    [Fact]
+    public async Task The_longest_reason_in_azerbaijani_fits_the_audit_column_whole()
+    {
+        // Escaped, each «ə» would take six characters of the thousand; the row keeps the letters as they are.
+        using var w = new World();
+        var longest = new string('ə', EmploymentDatesAudit.MaxReasonLength);
+
+        Assert.IsType<OkObjectResult>(await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), new(2027, 1, 9), longest)));
+
+        var row = Assert.Single(w.AuditRows());
+        Assert.True(row.Reason!.Length <= 1000);
+        Assert.Equal(longest, EmploymentDatesAudit.Parse(row.Reason)!.Reason);
+    }
+
+    [Fact]
+    public async Task Saving_the_same_dates_again_needs_no_reason_and_writes_nothing()
+    {
+        using var w = new World();
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null));
+
+        Assert.IsType<OkObjectResult>(await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null, null)));
+
+        Assert.Single(w.AuditRows());
+    }
+
+    [Fact]
+    public async Task The_history_lists_every_change_newest_first_with_who_made_it()
+    {
+        using var w = new World();
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 1), null, "İlk daxiletmə"));
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 1), new(2026, 12, 9), "Ərizə ilə işdən çıxıb"));
+
+        var ok = Assert.IsType<OkObjectResult>(await w.Admin.EmploymentDatesHistory(w.PersonId));
+        var items = Assert.IsAssignableFrom<IReadOnlyList<EmploymentDatesAudit.HistoryItem>>(ok.Value);
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("Ərizə ilə işdən çıxıb", items[0].Reason);
+        Assert.Equal(new DateOnly(2026, 12, 9), items[0].TerminationTo);
+        Assert.Null(items[0].TerminationFrom);
+        Assert.Equal("Admin", items[0].ByName);
+        Assert.False(items[0].BySupport);
+        Assert.Equal("İlk daxiletmə", items[1].Reason);
+        Assert.Null(items[1].HireFrom);
+        Assert.Equal(new DateOnly(2026, 12, 1), items[1].HireTo);
+    }
+
+    [Fact]
+    public async Task A_change_made_inside_a_support_session_records_the_operator_behind_it()
+    {
+        using var w = new World();
+        var operatorId = Guid.NewGuid();
+        w.Admin.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("sub", w.ActorId.ToString()),
+            new Claim("imp", operatorId.ToString()),
+            new Claim("role", nameof(EmployeeRole.Admin)),
+        }, "test"));
+
+        await w.Admin.SetEmploymentDates(w.PersonId, Req(new(2026, 12, 22), null, "Dəstək müraciəti ilə"));
+
+        var entry = EmploymentDatesAudit.Parse(Assert.Single(w.AuditRows()).Reason)!;
+        Assert.Equal(operatorId, entry.Operator);
+        var history = (IReadOnlyList<EmploymentDatesAudit.HistoryItem>)
+            ((OkObjectResult)await w.Admin.EmploymentDatesHistory(w.PersonId)).Value!;
+        Assert.True(history[0].BySupport);
+    }
+
+    [Fact]
+    public async Task The_history_of_another_companys_person_is_not_found()
+    {
+        using var w = new World();
+
+        Assert.Equal("EmployeeNotFound", Error(await w.Admin.EmploymentDatesHistory(Guid.NewGuid())));
     }
 
     /// <summary>The controller needs one; nothing here touches a photo.</summary>

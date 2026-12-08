@@ -8,4 +8,7 @@ namespace AttendanceQR.Api.Contracts;
 /// </summary>
 /// <param name="HireDate">First day of work («İşə qəbul tarixi»), inclusive.</param>
 /// <param name="TerminationDate">Last day of work («İşdən çıxma tarixi»), inclusive.</param>
-public record EmploymentDatesRequest(DateOnly? HireDate, DateOnly? TerminationDate);
+/// <param name="Reason">Why the dates change — required whenever they do, kept in the audit row with the dates before
+/// and after (owner's review, 2026-12: these dates move money). Up to <c>EmploymentDatesAudit.MaxReasonLength</c>
+/// characters.</param>
+public record EmploymentDatesRequest(DateOnly? HireDate, DateOnly? TerminationDate, string? Reason = null);

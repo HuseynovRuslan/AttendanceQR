@@ -136,5 +136,14 @@ public enum AuditEventType
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
     // branch were switched off within two minutes, one of them a person still at work the next day, and nobody could
     // say who had done it. See ActivationAudit.
-    EmployeeActivationChanged = 45
+    EmployeeActivationChanged = 45,
+
+    // 46 is taken on the unmerged offline-scan branch (OfflineScanSuspicious, PR #93). Left free here so the two can
+    // meet without renumbering either.
+
+    // Somebody's hire or leaving date («İşə qəbul» / «İşdən çıxma») changed — the dates the payroll prorates the salary
+    // by. Written against the person, in the same save as the change. Reason is JSON: both dates before and after, the
+    // reason the person who changed them gave, who did it (and the operator behind a support session), and the route
+    // and screen it came through. See EmploymentDatesAudit.
+    EmploymentDatesChanged = 47
 }

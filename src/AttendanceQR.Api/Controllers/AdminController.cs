@@ -1365,6 +1365,10 @@ public class AdminController : ControllerBase
     /// Nothing here is derived. Switching an account off is not leaving the job — it is also a lock, a mistake, a
     /// person on long leave — and activation is not hiring: a bulk import activates a whole crew on one day. The
     /// payroll says so on the line when a date is missing instead of guessing one.
+    ///
+    /// Every change is audited (<see cref="EmploymentDatesAudit"/>): the dates before and after, a reason — required
+    /// whenever a date changes — who made it and from where, written by the same save as the change. A save that
+    /// changes nothing needs no reason and writes no row.
     /// </summary>
     [Permission(AccessPermissions.EmployeesUpdate, AtCompany = true)]
     [HttpPut("{id:guid}/employment-dates")]
@@ -1383,10 +1387,39 @@ public class AdminController : ControllerBase
         if (request.HireDate is { } hire && request.TerminationDate is { } leave && leave < hire)
             return BadRequest(new { error = "TerminationBeforeHire" });
 
+        var hireBefore = employee.HireDate;
+        var terminationBefore = employee.TerminationDate;
+        if (hireBefore == request.HireDate && terminationBefore == request.TerminationDate)
+            return Ok(new { id = employee.Id, hireDate = employee.HireDate, terminationDate = employee.TerminationDate });
+
+        // These dates move money: say why. Kept with the change, never asked for twice.
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason))
+            return BadRequest(new { error = "ReasonRequired" });
+        if (reason.Length > EmploymentDatesAudit.MaxReasonLength)
+            return BadRequest(new { error = "ReasonTooLong", max = EmploymentDatesAudit.MaxReasonLength });
+
         employee.HireDate = request.HireDate;
         employee.TerminationDate = request.TerminationDate;
+        EmploymentDatesAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id,
+            hireBefore, terminationBefore, employee.HireDate, employee.TerminationDate, reason,
+            EmploymentDatesAudit.Via.AdminEmploymentDates);
         await _db.SaveChangesAsync(ct);
         return Ok(new { id = employee.Id, hireDate = employee.HireDate, terminationDate = employee.TerminationDate });
+    }
+
+    /// <summary>
+    /// Every recorded change of the person's hire and leaving dates, newest first — what was there before, what it
+    /// became, the reason given, and who made it. Seen by whoever may see the dates themselves.
+    /// </summary>
+    [Permission(AccessPermissions.EmployeesView, AtCompany = true)]
+    [HttpGet("{id:guid}/employment-dates/history")]
+    public async Task<IActionResult> EmploymentDatesHistory(Guid id)
+    {
+        var ct = HttpContext.RequestAborted;
+        if (!await _db.Employees.AnyAsync(e => e.Id == id, ct))
+            return NotFound(new { error = "EmployeeNotFound" });
+        return Ok(await EmploymentDatesAudit.HistoryAsync(_db, id, ct));
     }
 
     /// <summary>Whitespace and empty are the same as "not set" — a blank box must not become a value.</summary>
