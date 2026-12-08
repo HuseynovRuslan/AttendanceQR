@@ -20,7 +20,7 @@
 #     CI=true bash ops/tests/staging-isolation.test.sh
 set -uo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 ROOT=$PWD
 pass=0
 fail=0
@@ -169,8 +169,8 @@ for c in "$BACKEND" "$FRONTEND"; do
   can_reach "$c" fakeprod-db 5432 && t_no "$c reaches production's database by container name" || t_ok
   can_reach "$c" "$PROD_DB_IP" 5432 && t_no "$c reaches production's database by address" || t_ok
 done
-expect_eq "$(networks_of "$BACKEND")" "$PROJECT"_default" $EDGE" "staging's backend: only staging's two networks"
-expect_eq "$(networks_of "$FRONTEND")" "$PROJECT"_default" $EDGE" "staging's frontend: only staging's two networks"
+expect_eq "$(networks_of "$BACKEND")" "${PROJECT}_default $EDGE" "staging's backend: only staging's two networks"
+expect_eq "$(networks_of "$FRONTEND")" "${PROJECT}_default $EDGE" "staging's frontend: only staging's two networks"
 expect_eq "$(networks_of "$DB")" "${PROJECT}_default" "staging's database: only staging's own network"
 on_prod=$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' "$PROD")
 [[ "$on_prod" == *qrlog-stg-* || "$on_prod" == *"$PROJECT"-* ]] && t_no "a staging container on production's network: $on_prod" || t_ok
