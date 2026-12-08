@@ -9,16 +9,32 @@ import {
   type PayrollRow,
 } from '../../api/admin'
 import { IconDownload, IconX } from '../../components/icons'
-import { companyMonthStart } from '../../lib/att'
+import { companyDate, companyMonthStart } from '../../lib/att'
 import { fmtDate } from '../../lib/format'
 import { formatMoney } from '../../lib/money'
-import { absentCell, isPayrollWarning, monthBounds, payrollNoteText, unpaidCell } from '../../lib/payrollNotes'
+import {
+  absentCell,
+  actualPeriodText,
+  isEmploymentUnknown,
+  isPayrollWarning,
+  monthBounds,
+  payrollNoteText,
+  unknownEmploymentCount,
+  unpaidCell,
+} from '../../lib/payrollNotes'
 
-// The company's current calendar month, first to last day. A payroll is a month: since audit DAT-003 a period pays the
-// salary EARNED inside it, so the old default — the 1st to today — showed a part of the month's salary, and an
-// accountant who paid from it on the 28th would have paid 28 days' worth. The whole month pays the salary less what
-// has been deducted so far.
-const thisMonth = () => monthBounds(companyMonthStart())
+type Range = { from: string; to: string }
+
+// The page opens on the 1st of the company's month to today: the salary EARNED so far — the owner's decision in the
+// review of the DAT-002/003 fix. The whole month is a choice of its own («Tam ay — proqnozla»), and even then the
+// money in the table stops at today: the days still to come are a forecast, shown in a section of its own and never
+// added to the figures an accountant pays from.
+function monthToDate(now = new Date()): Range {
+  return { from: companyMonthStart(now), to: companyDate(now) }
+}
+function wholeMonth(now = new Date()): Range {
+  return monthBounds(companyMonthStart(now))
+}
 
 // «1 000,00 ₼»; a dash when the salary isn't set (so we never print a misleading 0 ₼).
 function azn(n: number | null | undefined): string {
@@ -35,14 +51,15 @@ function monthsTitle(r: PayrollRow): string | undefined {
 }
 
 export function PayrollPage() {
-  const [from, setFrom] = useState(() => thisMonth().from)
-  const [to, setTo] = useState(() => thisMonth().to)
+  const [from, setFrom] = useState(() => monthToDate().from)
+  const [to, setTo] = useState(() => monthToDate().to)
   const [locationId, setLocationId] = useState('')
   const [locations, setLocations] = useState<LocationDto[]>([])
   const [report, setReport] = useState<PayrollReport | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [onlyUnknown, setOnlyUnknown] = useState(false)
 
   useEffect(() => {
     getMyLocations().then(({ status, data }) => {
@@ -50,11 +67,11 @@ export function PayrollPage() {
     })
   }, [])
 
-  async function load() {
+  async function load(range: Range = { from, to }) {
     setError(null)
     setLoading(true)
     setReport(null)
-    const { status, data } = await getPayroll(from, to, locationId || undefined)
+    const { status, data } = await getPayroll(range.from, range.to, locationId || undefined)
     if (status === 200 && data && 'rows' in data) setReport(data)
     else if (status === 403) setError('İcazəniz yoxdur')
     // InvalidRange: the end before the start, or more than a year.
@@ -67,6 +84,17 @@ export function PayrollPage() {
   useEffect(() => {
     void load()
   }, [])
+
+  /** A preset period: set the inputs and load it at once. */
+  function pick(range: Range) {
+    setFrom(range.from)
+    setTo(range.to)
+    void load(range)
+  }
+  const mtd = monthToDate()
+  const whole = wholeMonth()
+  const isMtd = from === mtd.from && to === mtd.to
+  const isWhole = from === whole.from && to === whole.to
 
   async function onExport() {
     setError(null)
@@ -83,10 +111,26 @@ export function PayrollPage() {
   const noSalarySet = report && report.rows.length > 0 && report.rows.every((r) => r.monthlySalary == null)
   // A column for days somebody corrected themselves (the single-admin rule) — only when there is one.
   const hasSelf = !!report?.rows.some((r) => (r.selfCorrectedDays ?? 0) > 0)
+  // Lines paid on an employment period nobody entered — said above the table, never guessed.
+  const unknownCount = report ? unknownEmploymentCount(report.rows) : 0
+  const rows = report
+    ? onlyUnknown && unknownCount > 0
+      ? report.rows.filter((r) => r.notes?.some(isEmploymentUnknown))
+      : report.rows
+    : []
+  const periodText = report ? actualPeriodText(report) : null
 
   return (
     <div>
       <div className="card card-pad" style={{ marginBottom: 16 }}>
+        <div className="seg" role="group" aria-label="Dövr" style={{ maxWidth: 460, marginBottom: 12 }}>
+          <button type="button" className="seg-btn" aria-pressed={isMtd} disabled={loading} onClick={() => pick(mtd)}>
+            Bu ay — bu günə qədər
+          </button>
+          <button type="button" className="seg-btn" aria-pressed={isWhole} disabled={loading} onClick={() => pick(whole)}>
+            Tam ay — proqnozla
+          </button>
+        </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12 }}>
           <div>
             <label className="form-label">Başlanğıc</label>
@@ -107,7 +151,7 @@ export function PayrollPage() {
               ))}
             </select>
           </div>
-          <button className="btn btn-primary" onClick={load} disabled={loading}>
+          <button className="btn btn-primary" onClick={() => void load()} disabled={loading}>
             {loading ? 'Yüklənir…' : 'Yüklə'}
           </button>
           <button className="btn" onClick={onExport} disabled={exporting || !report}>
@@ -116,13 +160,16 @@ export function PayrollPage() {
           </button>
         </div>
         <p style={{ fontSize: 12, color: 'var(--c500)', marginTop: 10, marginBottom: 0 }}>
-          Ödəniləcək = hesablanan − çıxılan. Hesablanan: tam ay üçün aylıq maaşın özü; ayın ortasında işə
-          başlayan və ya işdən çıxan işçiyə əmək müddətinə düşən iş günlərinə mütənasib hissə (işçi kartındakı
-          «Əmək müddəti» tarixlərinə görə). Çıxılan = gündəlik məbləğ × (icazəsiz qayıb + ödənişsiz məzuniyyətin
-          iş günləri); gündəlik məbləğ = aylıq maaş ÷ norma — ayın iş günləri, işçinin öz qrafikinə görə, bayramlar
-          çıxılmaqla. Ödənişsiz məzuniyyətə düşən istirahət və bayram günləri tutulmur. Bir neçə ayı əhatə edən
-          aralıqda hər ay öz norması ilə ayrıca hesablanıb toplanır. Əlavə saatlar Excel faylında ayrıca
-          göstərilir, pula çevrilmir.
+          Ödəniləcək = hesablanan − çıxılan. Yalnız bu günə qədər olan günlər hesablanır: dövr bu gündən sonraya
+          uzanırsa, qalan günlər üçün proqnoz cədvəlin altında ayrıca göstərilir və məbləğlərə qarışmır.
+          Hesablanan = aylıq maaş × ödənilən iş günü ÷ norma; tam ay üçün aylıq maaşın özü. Ayın ortasında işə
+          başlayan və ya işdən çıxan işçiyə əmək müddətinə düşən iş günləri ödənilir (işçi kartındakı «Əmək müddəti»
+          tarixlərinə görə). Çıxılan = aylıq maaş × (icazəsiz qayıb + ödənişsiz məzuniyyətin iş günləri) ÷ norma;
+          norma — ayın iş günləri, işçinin öz qrafikinə görə, bayramlar çıxılmaqla. Ödənişsiz məzuniyyətə düşən
+          istirahət və bayram günləri tutulmur. Hər məbləğ ayın 1-dən yığılan günlər üzrə bir dəfə qəpiyə
+          yuvarlaqlaşdırılır, ona görə ayın hissələri ayın özünə bərabər toplanır. Bir neçə ayı əhatə edən aralıqda
+          hər ay öz norması ilə ayrıca hesablanıb toplanır. Əlavə saatlar Excel faylında ayrıca göstərilir, pula
+          çevrilmir.
         </p>
       </div>
 
@@ -142,6 +189,28 @@ export function PayrollPage() {
         </div>
       )}
 
+      {/* What the money covers: a period running past today is counted only up to today. */}
+      {periodText && (
+        <div className="fb fb-info" style={{ marginBottom: 12 }}>
+          <span>{periodText}</span>
+        </div>
+      )}
+
+      {unknownCount > 0 && (
+        <div className="fb fb-warn" style={{ marginBottom: 12, alignItems: 'flex-start' }}>
+          <span style={{ flex: 1 }}>
+            <b>Diqqət: {unknownCount} işçinin əmək müddəti məlum deyil</b> (işə qəbul tarixi yazılmayıb və ya deaktiv
+            hesabın işdən çıxma tarixi yoxdur). Bu sətirlər fərziyyə ilə hesablanıb: işə qəbul tarixi olmayan işçi
+            dövrün əvvəlindən, deaktiv hesab dövrün sonuna qədər işləmiş sayılır. Tarixlər avtomatik təxmin edilmir —
+            işçi profilindəki «Əmək müddəti» kartında daxil edin.
+          </span>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', fontSize: 13 }}>
+            <input type="checkbox" checked={onlyUnknown} onChange={(e) => setOnlyUnknown(e.target.checked)} />
+            Yalnız bunları göstər
+          </label>
+        </div>
+      )}
+
       {report && (
         <div className="tbl-wrap tbl-center-nums tbl-cards">
           <table>
@@ -153,7 +222,7 @@ export function PayrollPage() {
                 {/* The divisor: the person's working days in the whole month(s). «İş günü» is the part of them
                     this period pays for — inside the dates asked about and inside the employment. */}
                 <th className="num" title="Ayın iş günləri (işçinin qrafikinə görə, bayramlar çıxılmaqla) — gündəlik məbləğ = maaş ÷ norma">Norma</th>
-                <th className="num" title="Ödənilən iş günləri — seçilmiş aralıqda və əmək müddəti daxilində">İş günü</th>
+                <th className="num" title="Ödənilən iş günləri — seçilmiş aralıqda, əmək müddəti daxilində və bu günə qədər">İş günü</th>
                 <th className="num">Gəlib</th>
                 <th className="num">Qayıb</th>
                 {/* One cell used to carry vacation + sick + unpaid + permission under a label naming
@@ -167,14 +236,14 @@ export function PayrollPage() {
                 <th className="num">İstirahət</th>
                 <th className="num">Ezamiyyət</th>
                 <th className="num">İcazə</th>
-                <th className="num">Hesablanan</th>
+                <th className="num" title="Bu günə qədər qazanılan maaş — proqnoz daxil deyil">Hesablanan</th>
                 <th className="num">Çıxılan</th>
                 <th className="num">Ödəniləcək</th>
                 {hasSelf && <th className="num" title="İşçinin özü düzəltdiyi günlər">Öz düzəlişi</th>}
               </tr>
             </thead>
             <tbody>
-              {report.rows.map((r) => (
+              {rows.map((r) => (
                 <tr key={r.employeeId} style={{ opacity: r.monthlySalary == null ? 0.6 : 1 }}>
                   <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
                     <EmployeeLink id={r.employeeId} name={r.employeeName} />
@@ -196,7 +265,7 @@ export function PayrollPage() {
                           color: isPayrollWarning(code) ? 'var(--clay)' : 'var(--c500)',
                         }}
                       >
-                        {payrollNoteText(code)}
+                        {payrollNoteText(code, r)}
                       </div>
                     ))}
                   </td>
@@ -225,7 +294,7 @@ export function PayrollPage() {
                     data-label="Çıxılan"
                     className="num mono"
                     style={{ color: r.deduction > 0 ? 'var(--clay)' : undefined }}
-                    title={r.monthlySalary == null ? undefined : r.perDay > 0 ? `Gündəlik: ${azn(r.perDay)}` : 'Aylar üzrə gündəlik məbləğ fərqlidir'}
+                    title={r.monthlySalary == null ? undefined : r.perDay > 0 ? `Gündəlik (məlumat üçün): ${azn(r.perDay)}` : 'Aylar üzrə gündəlik məbləğ fərqlidir'}
                   >
                     {r.monthlySalary == null ? '—' : azn(r.deduction)}
                   </td>
@@ -239,7 +308,7 @@ export function PayrollPage() {
                   )}
                 </tr>
               ))}
-              {report.rows.length === 0 && (
+              {rows.length === 0 && (
                 <tr>
                   <td colSpan={hasSelf ? 17 : 16} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                     Bu aralıqda məlumat yoxdur
@@ -247,7 +316,8 @@ export function PayrollPage() {
                 </tr>
               )}
             </tbody>
-            {report.rows.length > 0 && (
+            {/* The totals are the report's: with «Yalnız bunları göstər» on they still count every line. */}
+            {report.rows.length > 0 && !onlyUnknown && (
               <tfoot>
                 <tr>
                   <td colSpan={2}>CƏMİ</td>
@@ -276,6 +346,83 @@ export function PayrollPage() {
           </table>
         </div>
       )}
+
+      {report?.forecastFrom && <PayrollForecast report={report} rows={rows} onlyUnknown={onlyUnknown} />}
+    </div>
+  )
+}
+
+/**
+ * The forecast, in a section of its own and titled as one — the screen's copy of the workbook's «Proqnoz» sheet: what
+ * each line comes to over the whole period if every remaining working day is paid, less unpaid leave already on record
+ * for them. Beside the money earned so far, never in it.
+ */
+function PayrollForecast({ report, rows, onlyUnknown }: { report: PayrollReport; rows: PayrollRow[]; onlyUnknown: boolean }) {
+  return (
+    <div className="card card-pad" style={{ marginTop: 20, borderStyle: 'dashed' }}>
+      <div className="card-title">Proqnoz — faktiki hesablama deyil</div>
+      <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+        Proqnoz dövrü: {fmtDate(report.forecastFrom!)} — {fmtDate(report.to)}. Fərziyyə: qalan iş günlərinin hamısı
+        işlənəcək və ödəniləcək; qeydə alınmış ödənişsiz məzuniyyət çıxılır. Gələcək qayıb, xəstəlik, yeni məzuniyyət
+        və qrafik dəyişikliyi nəzərə alınmayıb. Proqnoz məbləğləri dövrün tamamı üçündür (faktiki + qalan günlər) və
+        yuxarıdakı cədvələ əlavə edilmir — ödəniş yuxarıdakı faktiki məbləğlərə görə aparılır.
+      </p>
+      <div className="tbl-wrap tbl-center-nums tbl-cards">
+        <table>
+          <thead>
+            <tr>
+              <th>İşçi</th>
+              <th>Filial</th>
+              <th className="num">Aylıq maaş</th>
+              <th className="num">Faktiki ödəniləcək (bu günə qədər)</th>
+              <th className="num" title="Bu gündən sonra, dövr və əmək müddəti daxilində qalan iş günləri">Qalan iş günü</th>
+              <th className="num" title="Qalan iş günlərindən qeydə alınmış ödənişsiz məzuniyyətə düşənlər">o cümlədən ödənişsiz</th>
+              <th className="num">Proqnoz: hesablanan</th>
+              <th className="num">Proqnoz: çıxılan</th>
+              <th className="num">Proqnoz: ödəniləcək</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.employeeId} style={{ opacity: r.monthlySalary == null ? 0.6 : 1 }}>
+                <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}>
+                  <EmployeeLink id={r.employeeId} name={r.employeeName} />
+                </td>
+                <td data-label="Filial">{r.locationName}</td>
+                <td data-label="Aylıq maaş" className="num mono">{azn(r.monthlySalary)}</td>
+                <td data-label="Faktiki ödəniləcək" className="num mono">
+                  {r.monthlySalary == null ? '—' : azn(r.payable)}
+                </td>
+                <td data-label="Qalan iş günü" className="num mono">{r.forecastDays ?? 0}</td>
+                <td data-label="o cümlədən ödənişsiz" className="num mono">{r.forecastUnpaidDays ?? 0}</td>
+                <td data-label="Proqnoz: hesablanan" className="num mono" style={{ fontStyle: 'italic' }}>
+                  {azn(r.forecastAccrued)}
+                </td>
+                <td data-label="Proqnoz: çıxılan" className="num mono" style={{ fontStyle: 'italic' }}>
+                  {azn(r.forecastDeduction)}
+                </td>
+                <td data-label="Proqnoz: ödəniləcək" className="num mono" style={{ fontStyle: 'italic', fontWeight: 700 }}>
+                  {azn(r.forecastPayable)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          {report.rows.length > 0 && !onlyUnknown && (
+            <tfoot>
+              <tr>
+                <td colSpan={2}>CƏMİ</td>
+                <td className="num mono">{azn(report.totalMonthlySalary)}</td>
+                <td className="num mono">{azn(report.totalPayable)}</td>
+                <td className="num" />{/* Qalan iş günü */}
+                <td className="num" />{/* o cümlədən ödənişsiz */}
+                <td className="num mono" style={{ fontStyle: 'italic' }}>{azn(report.totalForecastAccrued)}</td>
+                <td className="num mono" style={{ fontStyle: 'italic' }}>{azn(report.totalForecastDeduction)}</td>
+                <td className="num mono" style={{ fontStyle: 'italic', fontWeight: 800 }}>{azn(report.totalForecastPayable)}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
     </div>
   )
 }

@@ -1,4 +1,5 @@
-import type { PayrollNoteCode, PayrollRow } from '../api/admin'
+import type { PayrollNoteCode, PayrollReport, PayrollRow } from '../api/admin'
+import { fmtDate } from './format'
 
 /**
  * The payroll line's notes (backend PayrollRow.Notes), worded. The SAME sentences the Excel sheet prints
@@ -17,7 +18,11 @@ export const PAYROLL_NOTE_TEXT: Record<PayrollNoteCode, string> = {
   DayOffOnWorkingDay:
     'İstirahət kimi yazılmış gün hazırkı qrafikə görə iş günüdür (qrafik sonradan dəyişib?) — norma hazırkı qrafiklə hesablanıb, yoxlayın',
   UnpaidLeaveWithoutDays:
-    'Ödənişsiz məzuniyyətin gün qeydi olmayan iş günləri var (gələcək günlər və ya deaktiv hesab) — çıxılmayıb, yoxlayın',
+    'Keçmiş iş günlərində ödənişsiz məzuniyyət var, amma gün qeydi yoxdur (məs. deaktiv hesab) — çıxılmayıb, yoxlayın',
+  EmploymentUnknown:
+    'İşə qəbul tarixi yazılmayıb — əmək müddəti məlum deyil; maaş dövrün əvvəlindən işləmiş kimi hesablanıb (tarix təxmin edilmir)',
+  MissingDayRows:
+    'Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın',
 }
 
 /** A note somebody should act on before paying. «Prorated» is information — the dates were entered and used. */
@@ -25,9 +30,45 @@ export function isPayrollWarning(code: PayrollNoteCode): boolean {
   return code !== 'Prorated'
 }
 
-/** The words for a note code; an unknown code (a newer backend) is shown as itself rather than dropped. */
-export function payrollNoteText(code: string): string {
+/**
+ * The words for a note code; an unknown code (a newer backend) is shown as itself rather than dropped. Given the line,
+ * a note with a count of its own says it — as the sheet does (ExcelReportExporter.PayrollNoteText(code, row)).
+ */
+export function payrollNoteText(code: string, row?: Pick<PayrollRow, 'missingDayRows'>): string {
+  if (code === 'MissingDayRows' && (row?.missingDayRows ?? 0) > 0)
+    return `${row!.missingDayRows} iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın`
   return (PAYROLL_NOTE_TEXT as Record<string, string>)[code] ?? code
+}
+
+/**
+ * The notes that say the person's employment period is not known — nothing entered where it matters: no hire date
+ * (with or without a sign of a start inside the period), or a switched-off account with no leaving date. Such a line is
+ * paid on an assumption, and the dates are never guessed (ExcelReportExporter.IsEmploymentUnknown).
+ */
+export function isEmploymentUnknown(code: string): boolean {
+  return code === 'NoHireDate' || code === 'EmploymentUnknown' || code === 'NoTerminationDate'
+}
+
+/** How many lines of the report are paid on an employment period nobody entered. */
+export function unknownEmploymentCount(rows: Pick<PayrollRow, 'notes'>[]): number {
+  return rows.filter((r) => r.notes?.some(isEmploymentUnknown)).length
+}
+
+/**
+ * What the figures of a report cover, in words — so a month-to-date figure is never read as the month, and a forecast
+ * never as money earned. Null for a period that is wholly past (the figures are simply the period's).
+ */
+export function actualPeriodText(
+  report: Pick<PayrollReport, 'from' | 'to' | 'actualTo' | 'forecastFrom'>,
+): string | null {
+  if (!report.forecastFrom) return null
+  if (!report.actualTo)
+    return `Dövr hələ başlamayıb — faktiki hesablama yoxdur. ${fmtDate(report.forecastFrom)} — ${fmtDate(report.to)} üçün yalnız proqnoz var (aşağıda, ayrıca).`
+  return (
+    `Faktiki hesablama: ${fmtDate(report.from)} — ${fmtDate(report.actualTo)} (bu günə qədər). Cədvəldəki məbləğlər yalnız bu ` +
+    `günə qədər qazanılandır; ${fmtDate(report.forecastFrom)} — ${fmtDate(report.to)} üçün proqnoz aşağıda ayrıca göstərilir ` +
+    `və bu məbləğlərə daxil deyil.`
+  )
 }
 
 /**

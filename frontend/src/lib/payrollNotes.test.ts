@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { absentCell, isPayrollWarning, monthBounds, payrollNoteText, PAYROLL_NOTE_TEXT, unpaidCell } from './payrollNotes'
+import {
+  absentCell,
+  actualPeriodText,
+  isEmploymentUnknown,
+  isPayrollWarning,
+  monthBounds,
+  payrollNoteText,
+  PAYROLL_NOTE_TEXT,
+  unknownEmploymentCount,
+  unpaidCell,
+} from './payrollNotes'
 
 describe('payroll notes', () => {
   it('words every code the backend sends, and passes an unknown one through', () => {
@@ -11,6 +21,52 @@ describe('payroll notes', () => {
     expect(isPayrollWarning('Prorated')).toBe(false)
     expect(isPayrollWarning('NoHireDate')).toBe(true)
     expect(isPayrollWarning('NoTerminationDate')).toBe(true)
+    expect(isPayrollWarning('EmploymentUnknown')).toBe(true)
+    expect(isPayrollWarning('MissingDayRows')).toBe(true)
+  })
+
+  it('says how many working days have no row, as the sheet does', () => {
+    expect(payrollNoteText('MissingDayRows', { missingDayRows: 18 })).toBe(
+      '18 iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın',
+    )
+    // Without the count (an older backend), the general sentence.
+    expect(payrollNoteText('MissingDayRows')).toBe(PAYROLL_NOTE_TEXT.MissingDayRows)
+    expect(payrollNoteText('MissingDayRows', { missingDayRows: 0 })).toBe(PAYROLL_NOTE_TEXT.MissingDayRows)
+  })
+})
+
+describe('unknown employment period (round 2, item 3)', () => {
+  it('counts a line with no hire date, or a switched-off account with no leaving date — never «Prorated»', () => {
+    expect(isEmploymentUnknown('EmploymentUnknown')).toBe(true)
+    expect(isEmploymentUnknown('NoHireDate')).toBe(true)
+    expect(isEmploymentUnknown('NoTerminationDate')).toBe(true)
+    expect(isEmploymentUnknown('Prorated')).toBe(false)
+    expect(isEmploymentUnknown('MissingDayRows')).toBe(false)
+    expect(
+      unknownEmploymentCount([
+        { notes: ['EmploymentUnknown'] },
+        { notes: ['Prorated'] },
+        { notes: ['NoTerminationDate', 'MissingDayRows'] },
+        { notes: null },
+        {},
+      ]),
+    ).toBe(2)
+  })
+})
+
+describe('what the figures cover (round 2, item 1)', () => {
+  it('says nothing for a period that is over', () => {
+    expect(actualPeriodText({ from: '2026-11-01', to: '2026-11-30', actualTo: '2026-11-30', forecastFrom: null })).toBeNull()
+  })
+  it('says the money stops at today and the forecast is apart', () => {
+    const text = actualPeriodText({ from: '2026-12-01', to: '2026-12-31', actualTo: '2026-12-08', forecastFrom: '2026-12-09' })
+    expect(text).toContain('Faktiki hesablama: 01.12.2026 — 08.12.2026 (bu günə qədər)')
+    expect(text).toContain('09.12.2026 — 31.12.2026 üçün proqnoz')
+    expect(text).toContain('daxil deyil')
+  })
+  it('says a period still to come has no actual figures at all', () => {
+    const text = actualPeriodText({ from: '2027-01-01', to: '2027-01-31', actualTo: null, forecastFrom: '2027-01-01' })
+    expect(text).toContain('faktiki hesablama yoxdur')
   })
 })
 
