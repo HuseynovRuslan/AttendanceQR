@@ -104,7 +104,7 @@ describe('payroll page (round 2)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tam ay — proqnozla' }))
 
     await waitFor(() => expect(screen.getByText('Proqnoz — faktiki hesablama deyil')).toBeTruthy())
-    expect(payrollCalls().at(-1)).toBe('/api/reports/payroll?from=2026-12-01&to=2026-12-31')
+    expect(payrollCalls().slice(-1)[0]).toBe('/api/reports/payroll?from=2026-12-01&to=2026-12-31')
     // The table pays what has been earned — the eight days so far, not the month.
     expect(cell('Hesablanan')).toBe(formatMoney(180))
     expect(cell('Ödəniləcək')).toBe(formatMoney(180))
