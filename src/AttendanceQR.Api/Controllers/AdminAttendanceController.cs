@@ -267,6 +267,9 @@ public class AdminAttendanceController : ControllerBase
         // Days whose shift end would make an impossible day (DAT-001) — their own count, so the screen can say «close
         // these by hand», not «outside your scope».
         var implausible = 0;
+        // Days whose person another write held past the wait for their lock (DAT-001, ManualTimeGuard.TryLockPersonAsync):
+        // left open, to be closed again in a moment.
+        var busy = 0;
         var days = new HashSet<DateOnly>();
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
         SelfCorrectionVerdict? ownVerdict = null;
@@ -290,7 +293,11 @@ public class AdminAttendanceController : ControllerBase
             // are committed (ManualTimeGuard.LockPersonAsync) — one person at a time, never the whole batch at once, so a
             // scan waits for one close at most. Read again under the lock: a day a scan or another admin closed in the
             // meantime is no longer open, and is left alone.
-            await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, ct);
+            await using var work = await ManualTimeGuard.TryLockPersonAsync(_db, record.EmployeeId, ct);
+            // Another write of this person's held their days past the wait. The days before this one are already closed
+            // and committed, each with its line, so «PersonBusy — nothing changed» would be untrue: this day is left open,
+            // counted, and the batch goes on.
+            if (work is null) { busy++; continue; }
             if (!await ReloadedAsync(record) || record.CheckInAtUtc is null || record.CheckOutAtUtc is not null)
             { skipped++; continue; }
 
@@ -354,11 +361,11 @@ public class AdminAttendanceController : ControllerBase
         }
 
         if (closed.Count == 0 && awaiting == 0)
-            return Ok(new { closed = 0, skipped, awaiting, flexible, implausible });
+            return Ok(new { closed = 0, skipped, awaiting, flexible, implausible, busy });
 
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, days, _logger);
 
-        return Ok(new { closed = closed.Count, skipped, awaiting, flexible, implausible });
+        return Ok(new { closed = closed.Count, skipped, awaiting, flexible, implausible, busy });
     }
 
     /// <summary>How many days one press may close. High enough for a month's backlog at a big company,

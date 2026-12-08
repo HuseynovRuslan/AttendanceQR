@@ -496,6 +496,58 @@ public class ManualTimePgTests
     }
 
     [PgFact]
+    public async Task A_batch_close_that_cannot_get_one_persons_lock_closes_the_others_and_counts_that_one()
+    {
+        // The batch commits day by day. When it gave up waiting for one person's lock (8 s), the whole request used to end
+        // in 409 «PersonBusy — heç nə dəyişmədi» while the days before that person were already closed, each with its
+        // line: the screen said nothing had changed. Now that person's day is left open and counted as busy, and the
+        // others are closed. This test waits out the lock timeout once.
+        await using var rig = await Rig.CreateAsync();
+        var day = D.AddDays(-1);
+        var other = Guid.NewGuid();
+        Guid othersDay;
+        await using (var db = rig.Db())
+        {
+            db.Employees.Add(new Employee
+            {
+                Id = other, TenantId = TenantId, FullName = "İkinci işçi", Email = $"{other:N}@t.local", LocationId = rig.LocationId,
+                Role = EmployeeRole.Employee, IsActive = true, ActivatedAtUtc = DateTime.UtcNow, PasswordHash = "x",
+            });
+            var record = new AttendanceRecord
+            {
+                TenantId = TenantId, EmployeeId = other, LocationId = rig.LocationId, AttendanceDate = day,
+                CheckInAtUtc = Local(day, 9), Status = AttendanceStatus.Incomplete,
+            };
+            db.AttendanceRecords.Add(record);
+            await db.SaveChangesAsync();
+            othersDay = record.Id;
+        }
+        var busyDay = await rig.RecordAsync(day, Local(day, 9), null);
+
+        // The worker's days are held by a write that is not committed while the batch runs.
+        await using var holdDb = rig.Db();
+        await using var hold = await ScanUnitOfWork.BeginAsync(holdDb, rig.WorkerId, CancellationToken.None);
+        object answer;
+        await using (var db = rig.Db())
+            answer = Assert.IsType<OkObjectResult>(
+                await rig.Desk(db).CloseOpenDays(new CloseOpenDaysRequest([busyDay, othersDay], Why))).Value!;
+        await hold.CommitAsync();
+
+        Assert.Equal((1, 1, 0), (Prop<int>(answer, "closed"), Prop<int>(answer, "busy"), Prop<int>(answer, "skipped")));
+        Assert.Equal((Local(day, 9), (DateTime?)null), await rig.TimesAsync(busyDay));
+        Assert.Empty(await rig.AuditAsync());
+        Assert.Equal((Local(day, 9), (DateTime?)Local(day, 18)), await rig.TimesAsync(othersDay));
+        await using (var db = rig.Db())
+            Assert.Single(await db.AuditLogs.AsNoTracking().Where(a => a.EmployeeId == other).ToListAsync());
+
+        // Let go, the same press closes it.
+        await using (var db = rig.Db())
+            Assert.Equal(1, Prop<int>(Assert.IsType<OkObjectResult>(
+                await rig.Desk(db).CloseOpenDays(new CloseOpenDaysRequest([busyDay], Why))).Value!, "closed"));
+        Assert.Equal((Local(day, 9), (DateTime?)Local(day, 18)), await rig.TimesAsync(busyDay));
+    }
+
+    [PgFact]
     public async Task A_forgotten_check_out_approved_and_rejected_at_once_is_decided_once()
     {
         // The same race on the decision screen: one admin approves the claimed 18:00 while another rejects it. Both read

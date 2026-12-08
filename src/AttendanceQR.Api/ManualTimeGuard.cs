@@ -56,6 +56,24 @@ public static class ManualTimeGuard
         ScanUnitOfWork.BeginAsync(db, employeeId, ct);
 
     /// <summary>
+    /// <see cref="LockPersonAsync"/>, or null where it gave up waiting — for the batch close, which has already committed
+    /// the people before this one and so must leave this one alone and say so, not answer the whole batch with
+    /// <see cref="PersonBusy"/> («nothing changed») as a single change does. Nothing of this person's has been read or
+    /// changed when it answers null: the wait is the first thing, and its transaction is already rolled back.
+    /// </summary>
+    public static async Task<ScanUnitOfWork?> TryLockPersonAsync(AppDbContext db, Guid employeeId, CancellationToken ct)
+    {
+        try
+        {
+            return await LockPersonAsync(db, employeeId, ct);
+        }
+        catch (ScanBusyException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The refusal for writing <paramref name="newIn"/>–<paramref name="newOut"/> onto <paramref name="employeeId"/>'s
     /// day <paramref name="date"/>, or null. <paramref name="recordId"/> is the row being changed (null for a new one),
     /// <paramref name="oldIn"/>/<paramref name="oldOut"/> what it held before.
@@ -199,6 +217,11 @@ public static class ManualTimeGuard
 /// (<see cref="ManualTimeGuard.LockPersonAsync"/>) — or, holding it, for a row another transaction held past the same eight
 /// seconds — instead of a bare 500. Nothing was committed: the change's transaction is rolled back as the exception leaves
 /// the action. Only these two waits: any other failure stays what it was.
+///
+/// The one action that commits as it goes is the batch close (one day at a time). It does not wait its way into this
+/// answer for a busy person: that day is left open and counted as «busy» (<see cref="ManualTimeGuard.TryLockPersonAsync"/>).
+/// Only a row held past eight seconds in the middle of a day's close still ends it here, the days before it closed — so
+/// its screen reads the list again on this answer rather than saying that nothing changed.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class PersonBusyRefusalAttribute : Microsoft.AspNetCore.Mvc.Filters.ExceptionFilterAttribute
