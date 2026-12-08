@@ -234,6 +234,9 @@ public sealed record PayrollRow(
     /// paid: the two part company only on these lines, so they say how many days. The owner's decision Q-19.</item>
     /// <item><c>MissingDayRows</c> — <see cref="MissingDayRows"/> working days up to today with no day row at all:
     /// paid, not charged, and printed «Q» by the tabel's calendar fallback. See docs/maas-tabel-uygunsuzlugu.md.</item>
+    /// <item><c>OtherBranchDays</c> — <see cref="OtherBranchDays"/> days of the period have a day row at a branch
+    /// outside this report's scope: the line still pays them, so the same salary is in that branch's table too. Pay it
+    /// from the company-wide report only (decision list Q-12).</item>
     /// </list>
     /// </summary>
     IReadOnlyList<string>? Notes = null,
@@ -257,7 +260,14 @@ public sealed record PayrollRow(
     int? ForecastUnpaidDays = null,
     decimal? ForecastAccrued = null,
     decimal? ForecastDeduction = null,
-    decimal? ForecastPayable = null);
+    decimal? ForecastPayable = null,
+    // ── Decision list Q-12 (2026-12): a WARNING beside the pay, never a change to it. ──
+    /// <summary>Days of the period, up to today, on which the person has a day row at a branch OUTSIDE this report's
+    /// scope — a stored row, or today's live day at the branch they are at now. The line still pays its working days
+    /// among them (a working day with no row here is paid — <see cref="MissingDayRows"/>), so the same salary is counted
+    /// again in that branch's table. Always 0 on the company-wide report. A count only: the branch is never named, so a
+    /// manager learns how many days, never where.</summary>
+    int OtherBranchDays = 0);
 
 /// <summary>One calendar month of a payroll line. A period across two months is two of these, each on its own norm
 /// and daily rate. The forecast fields mean what they mean on <see cref="PayrollRow"/>, for this month's part of the
@@ -293,7 +303,13 @@ public sealed record PayrollReport(
     /// <summary>Σ of the lines' forecasts (lines with no salary count nothing). Null with no forecast.</summary>
     decimal? TotalForecastAccrued = null,
     decimal? TotalForecastDeduction = null,
-    decimal? TotalForecastPayable = null);
+    decimal? TotalForecastPayable = null,
+    /// <summary>The report does not cover every branch of the company: a branch was picked, or the caller's «Hamısı»
+    /// reaches only some branches (a manager, a branch-scoped holder in Enforced), or only their own records. Its totals
+    /// are then not the company's payroll, and a line with <see cref="PayrollRow.OtherBranchDays"/> is paid in another
+    /// branch's table too (decision list Q-12). False when every branch is covered: the company-wide report (or a
+    /// scope that happens to hold every branch there is).</summary>
+    bool PartialScope = false);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(
