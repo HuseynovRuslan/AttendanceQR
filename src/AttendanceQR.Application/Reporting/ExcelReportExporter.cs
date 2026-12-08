@@ -435,11 +435,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         totalRange.Style.Font.Bold = true;
         totalRange.Style.Fill.BackgroundColor = XLColor.LightYellow;
         totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+
+        ws.Columns().AdjustToContents();
+
+        // Under the table, and AFTER the columns are sized — written before, the sentence stretched the names' column to
+        // its own length (about 95 characters wide).
         if (hourly)
             ws.Cell(r + 2, 1).Value =
                 "* Ödənişsiz saatlıq icazə «Çıxılan» məbləğinə artıq daxildir — hər gün öz növbəsinin uzunluğuna nisbətdə.";
-
-        ws.Columns().AdjustToContents();
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);

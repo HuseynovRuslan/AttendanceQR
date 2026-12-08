@@ -123,7 +123,11 @@ public class HourlyLeaveExportTests
         Assert.Equal(1, ws.Cell(aysel, 20).GetDouble());
         var total = RowOf(ws, "CƏMİ");
         Assert.Equal(3, ws.Cell(total, 19).GetDouble());
-        Assert.Contains("«Çıxılan» məbləğinə artıq daxildir", ws.Cell(total + 2, 1).GetString());
+        // Somewhere under the table — another note may stand there first — and never overwritten by one.
+        Assert.Contains(Enumerable.Range(total + 1, 5), line =>
+            ws.Cell(line, 1).GetString().Contains("«Çıxılan» məbləğinə artıq daxildir"));
+        // Written after the columns are sized: the sentence must not stretch the names' column to its own length.
+        Assert.True(ws.Column(1).Width < 60, $"«İşçi» sütunu {ws.Column(1).Width} enindədir");
     }
 
     [Fact]
