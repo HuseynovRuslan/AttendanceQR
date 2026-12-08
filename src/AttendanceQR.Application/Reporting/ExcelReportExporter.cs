@@ -470,11 +470,21 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         var unknown = report.Rows.Count(x => x.Notes?.Any(IsEmploymentUnknown) == true);
         if (unknown > 0)
         {
-            ws.Cell(4, 1).Value = $"Diqqət: {unknown} işçinin əmək müddəti məlum deyil (işə qəbul tarixi yazılmayıb və ya " +
-                                  "deaktiv hesabın işdən çıxma tarixi yoxdur). Tarixlər avtomatik təxmin edilmir — «Qeyd» " +
-                                  "sütununa baxın və tarixləri işçi profilində daxil edin.";
-            ws.Cell(4, 1).Style.Font.Bold = true;
-            ws.Cell(4, 1).Style.Font.FontColor = XLColor.DarkRed;
+            var text = $"Diqqət: {unknown} işçinin əmək müddəti məlum deyil (işə qəbul tarixi yazılmayıb və ya deaktiv " +
+                       "hesabın işdən çıxma tarixi yoxdur). Tarixlər avtomatik təxmin edilmir — «Qeyd» sütununa baxın və " +
+                       "tarixləri işçi profilində daxil edin.";
+            // Row 4 is the sheet's one line for warnings, and another may already stand there (the offline-scan notice
+            // of SEC-003, say): added under it, never written over it.
+            var notice = ws.Cell(4, 1);
+            var already = notice.GetString();
+            notice.Value = already.Length == 0 ? text : already + "\n" + text;
+            notice.Style.Font.Bold = true;
+            notice.Style.Font.FontColor = XLColor.DarkRed;
+            if (already.Length > 0)
+            {
+                notice.Style.Alignment.WrapText = true;
+                ws.Row(4).Height = Math.Max(ws.Row(4).Height, 75);
+            }
         }
 
         // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
