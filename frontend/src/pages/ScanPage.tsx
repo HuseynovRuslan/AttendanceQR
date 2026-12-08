@@ -2053,6 +2053,12 @@ export function ScanPage() {
           show(deferredCard(data))
           return
         }
+        // The server could not decide what this scan meant and KEPT it for a person (08.12.2026, the owner's rule: no real
+        // scan is lost in silence). Said as kept — never as a refusal or an error, and never an invitation to scan again.
+        if (data?.kept === true) {
+          show(keptCard(data))
+          return
+        }
         const card = errorResult(status, data, coords.accuracy)
         // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
         // the phone is the only one that can put this on the admin's Problems screen.
@@ -2749,7 +2755,12 @@ interface ScanResponse {
   action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded' | 'CheckOutDeferred'
   alreadyProcessed?: boolean
   /** With AlreadyRecorded, from a server that says so: what the earlier send was recorded as, and when. Optional. */
-  recordedAction?: 'CheckIn' | 'CheckOut' | 'CheckOutDeferred'
+  recordedAction?: 'CheckIn' | 'CheckOut' | 'CheckOutDeferred' | 'KeptForReview'
+  /** The server KEPT the scan for a person instead of writing it (KeptScan) — beside the answer an older phone reads. */
+  kept?: boolean
+  keptScanId?: string
+  /** Why it was kept: AfterDayClosed · InsideDay · AfterNightClosed · OutOfOrder · EarlyExitUnconfirmed · … */
+  keptReason?: string
   /** With CheckOutDeferred: this scan's time — and the time a person will look at first. */
   scanAtUtc?: string
   proposedCheckOutAtUtc?: string
@@ -2941,6 +2952,7 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
  */
 function alreadyRecordedCard(data: ScanResponse): Card {
   if (data.recordedAction === 'CheckOutDeferred') return deferredCard({ ...data, scanAtUtc: data.recordedAtUtc })
+  if (data.recordedAction === 'KeptForReview') return keptCard({ scanAtUtc: data.recordedAtUtc })
   const what = data.recordedAction === 'CheckIn' ? 'Giriş' : data.recordedAction === 'CheckOut' ? 'Çıxış' : 'Skanınız'
   return {
     tone: 'green',
@@ -2965,6 +2977,45 @@ function deferredCard(data: Pick<ScanResponse, 'scanAtUtc' | 'checkInAtUtc'>): C
     note: (data.checkInAtUtc ? `Girişiniz (${fmtDateTime(data.checkInAtUtc)}) çox uzun açıq qalıb. ` : 'Açıq girişiniz çox uzun qalıb. ')
       + 'Çıxış vaxtını rəhbəriniz təsdiqləyəcək — təkrar skan etməyin.',
     final: true,
+  }
+}
+
+/**
+ * The server could not decide what the scan meant and KEPT it as it came — time, place and selfie — for a person to decide
+ * (08.12.2026, the owner's rule: no real scan is lost in silence). Nothing was written on the day and nothing refused: the
+ * card says so, with what happens next, so nobody scans again for it. Where the old answer told the person something true
+ * («Bu gün tamamlanıb»), it still does.
+ */
+function keptCard(data: Pick<ScanResponse, 'scanAtUtc' | 'keptReason' | 'checkInAtUtc'>): Card {
+  const at = data.scanAtUtc ? fmtTime(data.scanAtUtc, '') : ''
+  const kept = `Bu skan${at ? ` (saat ${at})` : ''} ayrıca saxlanıldı`
+  switch (data.keptReason) {
+    case 'AfterDayClosed':
+    case 'AfterNightClosed':
+    case 'InsideDay':
+      return {
+        tone: 'yellow',
+        title: 'Bu gün tamamlanıb',
+        detail: 'Giriş və çıxış artıq qeydə alınıb.',
+        note: `${kept} — işə qayıtmısınızsa, rəhbəriniz onu qeyd edəcək. Təkrar skan etməyin.`,
+        final: true,
+      }
+    case 'ForgottenCheckOutToday':
+      return {
+        tone: 'yellow',
+        title: 'Bu günün girişi açıq qalıb',
+        detail: data.checkInAtUtc ? `Bu gün ${fmtTime(data.checkInAtUtc, '')}-da etdiyiniz girişin çıxışı qeyd olunmayıb.` : undefined,
+        note: `${kept}: rəhbəriniz çıxış vaxtını və indiki gəlişinizi qeyd edəcək. Təkrar skan etməyin.`,
+        final: true,
+      }
+    default:
+      return {
+        tone: 'yellow',
+        title: 'Skanınız saxlanıldı',
+        detail: at ? `Saat ${at}` : undefined,
+        note: 'Sistem bu skanı özü yaza bilmədi və itirmədi — rəhbəriniz yoxlayıb qeyd edəcək. Təkrar skan etməyin.',
+        final: true,
+      }
   }
 }
 

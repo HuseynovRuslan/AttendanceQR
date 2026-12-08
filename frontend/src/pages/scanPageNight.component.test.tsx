@@ -646,3 +646,69 @@ describe('a scan the server keeps for a person — CheckOutDeferred (08.12.2026,
     expect(world.settled).toEqual([expect.objectContaining({ clientScanId: 'k1', outcome: 'sent' })])
   })
 })
+
+describe('a scan the server could not decide and KEPT for a person (08.12.2026, round 2 — no real scan lost in silence)', () => {
+  // The server answers with the code an older phone reads, and kept = true beside it. This phone must say the scan was
+  // kept — never the refusal it used to be read as, never an error — and must not keep it to send again.
+  const SCAN = '2026-12-05T09:00:05.000Z'
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    world.today = { status: 204, data: undefined }
+    world.camera = 'working'
+  })
+
+  it('after a finished day: «Bu gün tamamlanıb», and that this scan was kept for the manager', async () => {
+    world.answers = [{
+      status: 409,
+      data: { error: 'AlreadyCompleted', kept: true, keptScanId: 'k1', keptReason: 'AfterDayClosed', scanAtUtc: SCAN },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(screen.getByText('Bu gün tamamlanıb')).toBeTruthy()
+    expect(screen.getByText(/ayrıca saxlanıldı — işə qayıtmısınızsa, rəhbəriniz onu qeyd edəcək/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('a reason the phone has no words for of its own: «Skanınız saxlanıldı», never an error', async () => {
+    world.answers = [{ status: 409, data: { error: 'SomethingNew', kept: true, keptReason: 'SomethingNew', scanAtUtc: SCAN } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız saxlanıldı')).toBeTruthy()
+    expect(screen.getByText(/özü yaza bilmədi və itirmədi/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+  })
+
+  it('a replay the ledger answers as kept says the same', async () => {
+    world.answers = [{
+      status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'KeptForReview', recordedAtUtc: SCAN },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız saxlanıldı')).toBeTruthy()
+  })
+
+  it('from the queue: archived as kept — no refusal, nothing reported', async () => {
+    world.queued = [{
+      clientScanId: 'q1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: SCAN, queuedAtMs: Date.parse(SCAN), employeeId: SUB,
+    }]
+    world.answers = [{ status: 409, data: { error: 'OutOfOrder', kept: true, keptReason: 'OutOfOrder', scanAtUtc: SCAN } }]
+    await act(async () => { await syncOfflineScans() })
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.settled).toEqual([expect.objectContaining({ clientScanId: 'q1', outcome: 'kept', code: 'OutOfOrder' })])
+  })
+})

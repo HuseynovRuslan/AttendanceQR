@@ -102,6 +102,43 @@ describe('draining the offline queue', () => {
     expect(reportFailure).not.toHaveBeenCalled()
   })
 
+  it('archives a scan the server KEPT for a person as kept — no report, no banner, nothing lost (08.12.2026)', async () => {
+    // The server could not decide what the scan meant and kept it as it came (KeptScan). Beside `kept` it still sends the
+    // code an older phone reads — which this phone used to file in silence as «already recorded» («AlreadyCompleted»,
+    // «ConfirmEarlyCheckOut») or report as lost («OutOfOrder»). Neither is true now: the admin has the scan.
+    queue.push(item('after-day'), item('early-exit'), item('before-arrival'))
+    apiRequest
+      .mockResolvedValueOnce({ status: 409, data: { error: 'AlreadyCompleted', kept: true, keptScanId: 'k1', keptReason: 'AfterDayClosed' } })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'ConfirmEarlyCheckOut', kept: true, keptReason: 'EarlyExitUnconfirmed' } })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'OutOfOrder', kept: true, keptReason: 'OutOfOrder' } })
+    await syncOfflineScans()
+    expect(removeScan.mock.calls).toEqual([
+      ['after-day', { outcome: 'kept', code: 'AlreadyCompleted', reason: 'AfterDayClosed' }],
+      ['early-exit', { outcome: 'kept', code: 'ConfirmEarlyCheckOut', reason: 'EarlyExitUnconfirmed' }],
+      ['before-arrival', { outcome: 'kept', code: 'OutOfOrder', reason: 'OutOfOrder' }],
+    ])
+    expect(reportFailure).not.toHaveBeenCalled()
+    expect(addReject).not.toHaveBeenCalled()
+  })
+
+  it('archives the ledger\'s «recorded» for a scan kept on an earlier send as kept too', async () => {
+    queue.push(item('kept-before'))
+    apiRequest.mockResolvedValue({
+      status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'KeptForReview' },
+    })
+    await syncOfflineScans()
+    expect(removeScan).toHaveBeenCalledWith('kept-before', { outcome: 'kept', code: 'AlreadyRecorded' })
+    expect(reportFailure).not.toHaveBeenCalled()
+  })
+
+  it('still files a true duplicate (no kept) as «already recorded», as before', async () => {
+    queue.push(item('double-tap'))
+    apiRequest.mockResolvedValue({ status: 409, data: { error: 'AlreadyCompleted' } })
+    await syncOfflineScans()
+    expect(removeScan).toHaveBeenCalledWith('double-tap', { outcome: 'ignored', code: 'AlreadyCompleted' })
+    expect(reportFailure).not.toHaveBeenCalled()
+  })
+
   it('keeps a scan the server is still busy with (503 ScanBusy) and sends it again under the same id', async () => {
     // Another scan of the same person was still being written. Not a verdict: the scan stays queued.
     queue.push(item('busy'))

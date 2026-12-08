@@ -163,6 +163,12 @@ public enum AuditEventType
     // recorded and the phone told so. Reason: «CheckOutDeferred|why|record …|date, check-in|scan time|length».
     CheckOutDeferred = 49,
 
+    // A real scan the scan path could not decide by itself was KEPT as it came, for a person (08.12.2026, the owner's rule,
+    // round 2 — KeptScan): a day already closed, an offline exit nobody confirmed, an offline tap from before the stretch on
+    // the books. Not a refusal and not a record — nothing on the attendance changed, and the scan waits on «Problemlər».
+    // Written against the employee, in the kept row's own commit. Reason: «Kept|reason|detail».
+    ScanKeptForReview = 50,
+
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
     // pins every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in the audit log.

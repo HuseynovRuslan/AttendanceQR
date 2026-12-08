@@ -171,3 +171,54 @@ describe('payroll: a salary another branch counts too (decision list Q-12)', () 
     expect(markedRows()).toHaveLength(0)
   })
 })
+
+describe('payroll: the final pay comes only from the company-level «Hamısı» (item 4 of 08.12.2026)', () => {
+  const finalBanner = () => screen.queryByTestId('payroll-final')
+  const branchView = () => screen.queryByTestId('payroll-branch-view')
+
+  it('the company-level «Hamısı» says it is the final payroll', async () => {
+    net.payroll = (path) => report(path, { finalPayroll: true })
+    render(<PayrollPage />)
+
+    await waitFor(() => expect(finalBanner()).not.toBeNull())
+    expect(finalBanner()!.textContent).toContain('Yekun maaş hesabatı')
+    expect(branchView()).toBeNull()
+  })
+
+  it('a branch picked says it is a branch view and not the final pay — whether anybody moved or not', async () => {
+    net.locations = [{ id: 'A', name: 'Mərkəz' }]
+    net.payroll = (path) => path.includes('locationId=A')
+      ? report(path, { scopeLabel: 'Location A', partialScope: true, finalPayroll: false })
+      : report(path, { finalPayroll: true })
+    render(<PayrollPage />)
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Mərkəz' })).toBeTruthy())
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'A' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Yüklə' }))
+
+    await waitFor(() => expect(branchView()).not.toBeNull())
+    const text = branchView()!.textContent!
+    expect(text).toContain('Filial üzrə baxış — yekun ödəniş deyil.')
+    expect(text).toContain('Yekun maaş yalnız şirkət üzrə «Hamısı» hesabatından')
+    expect(text).toContain('filial cədvəllərini toplamayın')
+    expect(branchView()!.getAttribute('role')).toBe('alert')
+    expect(finalBanner()).toBeNull()
+    // The money as the server sent it.
+    expect(screen.getByText('Yerində Qalan')).toBeTruthy()
+  })
+
+  it("a manager's «Hamısı» is a branch view too — even one that reaches every branch", async () => {
+    net.payroll = (path) => report(path, { scopeLabel: 'Managed locations', partialScope: false, finalPayroll: false })
+    render(<PayrollPage />)
+
+    await waitFor(() => expect(branchView()).not.toBeNull())
+    expect(finalBanner()).toBeNull()
+  })
+
+  it('an older backend that does not say is read by the old signs', async () => {
+    net.payroll = (path) => report(path, { partialScope: false })
+    render(<PayrollPage />)
+
+    await waitFor(() => expect(finalBanner()).not.toBeNull())
+  })
+})

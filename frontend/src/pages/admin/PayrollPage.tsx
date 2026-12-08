@@ -200,6 +200,27 @@ export function PayrollPage() {
         </div>
       )}
 
+      {/* Item 4 of 08.12.2026 (decision list Q-12): which report the final pay is read from — said on every payroll,
+          before anything else. The company-level «Hamısı» is the final one; every other is a branch view. A label only:
+          no figure on the page changes with it. A backend that does not say is read by the old signs. */}
+      {report && (
+        (report.finalPayroll ?? (report.partialScope === false && loadedLocationId === '')) ? (
+          <div className="fb fb-ok" role="status" data-testid="payroll-final" style={{ marginBottom: 12 }}>
+            <span>
+              <b>Yekun maaş hesabatı</b> — şirkət üzrə, bütün filiallar («Hamısı»). Yekun ödəniş bu hesabatdan aparılır.
+            </span>
+          </div>
+        ) : (
+          <div className="fb fb-err" role="alert" data-testid="payroll-branch-view" style={{ marginBottom: 12 }}>
+            <span>
+              <b>Filial üzrə baxış — yekun ödəniş deyil.</b> Yekun maaş yalnız şirkət üzrə «Hamısı» hesabatından (filial
+              seçilmədən) müəyyən edilir. Bu cədvəli ödəniş üçün istifadə etməyin və filial cədvəllərini toplamayın — eyni
+              işçinin maaşı iki dəfə sayıla bilər.
+            </span>
+          </div>
+        )
+      )}
+
       {/* Decision list Q-12: the same salary in two branches' tables. First among the warnings — it is the one that
           pays a person twice. */}
       {otherBranchRows.length > 0 && report && (

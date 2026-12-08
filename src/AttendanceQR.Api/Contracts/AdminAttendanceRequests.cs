@@ -36,6 +36,22 @@ public record ReviewDecisionRequest(string? Outcome, DateTime? CheckOutAtUtc = n
     public const string Dismiss = "Dismiss";
 }
 
+/// <summary>
+/// A person's decision on a scan the scan path kept (KeptScan, 08.12.2026 round 2). <paramref name="Outcome"/>:
+/// <c>Dismiss</c> — it was nothing; <c>CheckIn</c> / <c>CheckOut</c> — its time becomes the arrival / the exit of the
+/// stretch it was kept beside; <c>NewStretch</c> — a stretch written from it: arrival at its time, the exit
+/// <paramref name="CheckOutAtUtc"/> when given (else left open for the person's next scan). Every time is held to what typing
+/// it in the edit is held to (ManualTimeGuard).
+/// </summary>
+/// <param name="Reason">Why — required (CorrectionReason); kept in the audit line and on the kept row.</param>
+public record KeptScanDecisionRequest(string? Outcome, DateTime? CheckOutAtUtc = null, string? Reason = null)
+{
+    public const string Dismiss = "Dismiss";
+    public const string CheckIn = "CheckIn";
+    public const string CheckOut = "CheckOut";
+    public const string NewStretch = "NewStretch";
+}
+
 /// <summary>The answer to a self-correction that waits for approval — and why, as for every correction.</summary>
 public record SelfCorrectionDecisionRequest(bool Approve, string? Reason = null);
 

@@ -176,7 +176,7 @@ expect_eq "$(unsafe_migration_ops <<<"$alter_db")" "AlterDatabase" "AlterDatabas
 # The migrations the next release brings today must all pass as additive.
 for name in 20261015083814_AddStructures 20261015090651_AddAccessRoles 20261016073130_AddAttendanceSelfCorrections \
   20261207123615_OfflineScanTimes 20261207134714_AddEmploymentDates \
-  20261208124957_AttendanceReview 20261208160000_OperatorUnlockCodes; do
+  20261208124957_AttendanceReview 20261208160000_OperatorUnlockCodes 20261208170000_KeptScans; do
   file="$here/../src/AttendanceQR.Infrastructure/Persistence/Migrations/$name.cs"
   [[ -f "$file" ]] || continue
   expect_eq "$(unsafe_migration_ops <"$file")" "" "$name is additive"

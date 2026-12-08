@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { API_BASE_URL, apiRequest, getToken } from './client'
 import { type AttendanceReport } from './admin'
 
 /** POST /api/attendance/reason — attach a late-arrival ("late") or early-departure ("early") reason to
@@ -370,6 +370,75 @@ export function resolveReview(recordId: string, outcome: 'CheckOut' | 'Dismiss',
     method: 'POST',
     body: { outcome, reason, checkOutAtUtc: checkOutAtUtc ?? null },
   })
+}
+
+/**
+ * Why the scan path KEPT a scan for a person instead of writing it (08.12.2026, the owner's rule: no real scan is lost in
+ * silence — what the system cannot decide, it keeps as it came and shows here).
+ */
+export type KeptScanReason =
+  | 'AfterDayClosed' | 'InsideDay' | 'AfterNightClosed' | 'OutOfOrder' | 'EarlyExitUnconfirmed'
+  | 'LongSessionUnanswered' | 'ForgottenCheckOutToday' | 'DeferredAgain'
+
+/** A kept scan still waiting for a person — GET /api/admin/attendance/kept-scans. */
+export interface KeptScanRow {
+  keptScanId: string
+  employeeId: string
+  employeeName: string
+  locationName: string | null
+  /** The company day the scan's time falls on. */
+  attendanceDate: string
+  /** When it was taken — the phone's time for an offline scan. */
+  scanAtUtc: string
+  receivedAtUtc: string
+  offline: boolean
+  /** SEC-003 doubts about an offline scan's phone time, as the server names them; null when none. */
+  offlineFlags: string | null
+  reason: KeptScanReason
+  hasPhoto: boolean
+  accuracyMeters: number | null
+  mockLocation: boolean | null
+  qrless: boolean
+  /** The stretch it was judged against, as it stands now. */
+  related: {
+    recordId: string
+    attendanceDate: string
+    checkInAtUtc: string | null
+    checkOutAtUtc: string | null
+    voided: boolean
+  } | null
+  /** Hints: may its time become that stretch's arrival / exit (the server judges again when it is decided). */
+  canCheckIn: boolean
+  canCheckOut: boolean
+  /** May THIS caller decide it — the rule the write applies. */
+  decidable: boolean
+}
+
+export function getKeptScans() {
+  return apiRequest<KeptScanRow[]>('/api/admin/attendance/kept-scans')
+}
+
+export type KeptScanOutcome = 'Dismiss' | 'CheckIn' | 'CheckOut' | 'NewStretch'
+
+/** A person decides a kept scan. NewStretch may carry the exit typed for it; every time is held to the hand-typed limits. */
+export function resolveKeptScan(keptScanId: string, outcome: KeptScanOutcome, reason: string, checkOutAtUtc?: string) {
+  return apiRequest<{ resolved: string } | { error: string }>(`/api/admin/attendance/kept-scans/${keptScanId}/resolve`, {
+    method: 'POST',
+    body: { outcome, reason, checkOutAtUtc: checkOutAtUtc ?? null },
+  })
+}
+
+/** The selfie a kept scan carried — fetched with the admin's own token (a plain <img src> would carry none). */
+export async function fetchKeptScanPhoto(keptScanId: string): Promise<Blob | null> {
+  const token = getToken()
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/admin/attendance/kept-scans/${keptScanId}/photo`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    return res.ok ? await res.blob() : null
+  } catch {
+    return null
+  }
 }
 
 /**

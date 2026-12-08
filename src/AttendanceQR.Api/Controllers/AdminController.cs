@@ -1771,6 +1771,8 @@ public class AdminController : ControllerBase
 
         var recordsDeleted = await _db.AttendanceRecords.Where(a => a.EmployeeId == id).ExecuteDeleteAsync();
         var summariesDeleted = await _db.DailySummaries.Where(d => d.EmployeeId == id).ExecuteDeleteAsync();
+        // The scans kept for a person are attendance too (KeptScan): a clean slate has none waiting.
+        await _db.KeptScans.Where(k => k.EmployeeId == id).ExecuteDeleteAsync();
         return Ok(new { attendanceRecordsDeleted = recordsDeleted, summariesDeleted });
     }
 

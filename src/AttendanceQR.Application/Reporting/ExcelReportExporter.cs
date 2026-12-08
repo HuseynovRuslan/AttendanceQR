@@ -362,9 +362,16 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         var ws = workbook.Worksheets.Add("Maaş");
 
         var title = ws.Range(1, 1, 1, PayrollHeaders.Length).Merge();
-        title.Value = "Maaş hesabatı";
+        // Item 4 of 08.12.2026 (decision list Q-12): which sheet the final pay is read from is said where the eye starts —
+        // the company-level «Hamısı» is the final payroll, every other one a branch view that is never paid from.
+        title.Value = report.FinalPayroll ? FinalPayrollTitle : BranchViewTitle;
         title.Style.Font.Bold = true;
         title.Style.Font.FontSize = 14;
+        if (!report.FinalPayroll)
+        {
+            title.Style.Font.FontColor = XLColor.DarkRed;
+            title.Style.Fill.BackgroundColor = OtherBranchFill;
+        }
 
         ws.Cell(2, 1).Value = $"Əhatə: {report.ScopeLabel}";
         ws.Cell(3, 1).Value = $"Dövr: {report.From:yyyy-MM-dd} — {report.To:yyyy-MM-dd}";
@@ -538,6 +545,15 @@ public sealed class ExcelReportExporter : IExcelReportExporter
 
         ws.Columns().AdjustToContents();
 
+        // Item 4 of 08.12.2026 (decision list Q-12): a branch view says under its title that it is not the final pay — after
+        // the columns are sized, like every notice here, so column A keeps its width.
+        if (!report.FinalPayroll)
+        {
+            ws.Cell(2, 1).Value = $"Əhatə: {report.ScopeLabel} — {BranchViewNotice}";
+            ws.Cell(2, 1).Style.Font.Bold = true;
+            ws.Cell(2, 1).Style.Font.FontColor = XLColor.DarkRed;
+        }
+
         // What the money covers, above the table. A period running past today is counted only up to today — the rest
         // is a forecast, on a sheet of its own, so nobody pays a month-to-date figure as a month or a forecast as money
         // earned. (Written after the columns are sized, like the formula below, so column A keeps its width.)
@@ -601,6 +617,17 @@ public sealed class ExcelReportExporter : IExcelReportExporter
 
     /// <summary>The fill of a line whose salary another branch's table counts too (decision list Q-12).</summary>
     private static readonly XLColor OtherBranchFill = XLColor.FromHtml("#FECACA");
+
+    /// <summary>The «Maaş» sheet's title on the company-level «Hamısı» — the one payroll the final pay is read from.</summary>
+    public const string FinalPayrollTitle = "Maaş hesabatı — YEKUN: şirkət üzrə, bütün filiallar («Hamısı»)";
+
+    /// <summary>The title of every other payroll sheet: a branch picked, or a «Hamısı» narrower than the company's.</summary>
+    public const string BranchViewTitle = "Maaş hesabatı — FİLİAL ÜZRƏ BAXIŞ, YEKUN ÖDƏNİŞ DEYİL";
+
+    /// <summary>What a branch view says under its title, on the «Maaş» and the «Proqnoz» sheets alike.</summary>
+    public const string BranchViewNotice =
+        "Yekun maaş yalnız şirkət üzrə «Hamısı» hesabatından (filial seçilmədən) müəyyən edilir. Bu cədvəl ödəniş üçün " +
+        "əsas deyil; filial cədvəllərini toplamayın — eyni işçinin maaşı iki dəfə sayıla bilər.";
 
     /// <summary>
     /// Decision list Q-12, at the top of the «Maaş» sheet: how many lines this sheet shares with another branch's, and
@@ -716,7 +743,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
 
         ws.Columns().AdjustToContents();
-        // After the sizing, like the «Maaş» sheet's long lines.
+        // After the sizing, like the «Maaş» sheet's long lines. Item 4 of 08.12.2026: a branch view's forecast says the same
+        // as its «Maaş» sheet.
+        if (!report.FinalPayroll)
+        {
+            ws.Cell(2, 1).Value = $"Əhatə: {report.ScopeLabel} — FİLİAL ÜZRƏ BAXIŞ. {BranchViewNotice}";
+            ws.Cell(2, 1).Style.Font.Bold = true;
+            ws.Cell(2, 1).Style.Font.FontColor = XLColor.DarkRed;
+        }
         ws.Cell(3, 1).Value = $"Dövr: {Day(report.From)} — {Day(report.To)}. " + (report.ActualTo is { } actualTo
             ? $"Faktiki: {Day(report.From)} — {Day(actualTo)}; qalan günlər: {Day(forecastFrom)} — {Day(report.To)}. " +
               "«Proqnoz (bütün dövr)» sütunları bütün dövr üçündür — faktiki məbləğ və qalan günlər birlikdə; faktiki " +

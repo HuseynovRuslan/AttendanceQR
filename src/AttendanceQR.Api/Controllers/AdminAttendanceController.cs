@@ -31,7 +31,7 @@ namespace AttendanceQR.Api.Controllers;
 [Route("api/admin/attendance")]
 // DAT-001: a hand-written change that waited too long for the person's lock is answered «PersonBusy», not a 500.
 [PersonBusyRefusal]
-public class AdminAttendanceController : ControllerBase
+public partial class AdminAttendanceController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly IDailySummaryService _dailySummaryService;

@@ -680,6 +680,9 @@ export interface PayrollReport {
   /** Decision list Q-12: the report does not cover every branch of the company — a branch picked, or a «Hamısı» that
    *  reaches only some branches (a manager's). Its totals are not the company's payroll. Older backends omit. */
   partialScope?: boolean
+  /** Item 4 of 08.12.2026: THE final payroll — the company-level «Hamısı», no branch picked, asked with company scope.
+   *  Every other payroll is a branch view, never paid from. A label only: no figure changes. Older backends omit. */
+  finalPayroll?: boolean
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */
@@ -687,6 +690,21 @@ export function getPayroll(from: string, to: string, locationId?: string) {
   const q = new URLSearchParams({ from, to })
   if (locationId) q.set('locationId', locationId)
   return apiRequest<PayrollReport | { error: string }>(`/api/reports/payroll?${q}`)
+}
+
+/** The file name of an attachment, from its Content-Disposition — null when there is none to read. */
+export function attachmentName(header: string | null | undefined): string | null {
+  if (!header) return null
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      /* fall through to the plain name */
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)
+  return plain ? plain[1].trim() : null
 }
 
 /** Streams the payroll .xlsx back as a blob and triggers a browser download. */
@@ -702,7 +720,9 @@ export async function downloadPayrollExcel(from: string, to: string, locationId?
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `maas_${from}_${to}.xlsx`
+  // The server's own name says whether it is the final payroll or a branch view (item 4 of 08.12.2026); a server that
+  // sends none keeps the old one.
+  a.download = attachmentName(res.headers.get('Content-Disposition')) ?? `maas_${from}_${to}.xlsx`
   document.body.appendChild(a)
   a.click()
   a.remove()

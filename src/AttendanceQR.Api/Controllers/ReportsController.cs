@@ -284,7 +284,8 @@ public class ReportsController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
         var bytes = _exporter.BuildPayroll(report!);
-        var fileName = $"maas_{from:yyyy-MM-dd}_{to:yyyy-MM-dd}.xlsx";
+        // Item 4 of 08.12.2026 (decision list Q-12): the file says which it is too — a branch view is never the final pay.
+        var fileName = $"maas_{from:yyyy-MM-dd}_{to:yyyy-MM-dd}_{(report!.FinalPayroll ? "yekun" : "filial-baxis-yekun-deyil")}.xlsx";
         return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
     }
 

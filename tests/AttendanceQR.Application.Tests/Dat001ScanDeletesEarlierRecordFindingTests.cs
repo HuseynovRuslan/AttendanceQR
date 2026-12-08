@@ -288,24 +288,25 @@ public class Dat001ScanDeletesEarlierRecordFindingTests
     }
 
     [Fact]
-    public async Task What_a_fix_has_to_reckon_with_a_morning_closed_after_noon_turns_the_evening_arrival_away()
+    public async Task A_morning_closed_after_noon_no_longer_turns_the_evening_arrival_away()
     {
-        // Not the finding — the rule beside it that any fix must keep in mind (docs/dat-001-skan-qeydi-silir.md, «9.
-        // Düzəlişin istiqaməti»): one arrival opens one day, and a second block opens only after a MORNING block closed
-        // before noon.
-        // Had the scan closed the open 09:00 morning instead of deleting it, the night arriving at 20:05 would be refused
-        // here — «AlreadyCompleted» — and the night would have no check-in. Pinned as it is today; nothing here changes it.
+        // The rule beside the finding that a fix had to reckon with (docs/dat-001-skan-qeydi-silir.md, «9. Düzəlişin
+        // istiqaməti»): a second block used to open only after a MORNING block closed before noon, so the night arriving at
+        // 20:05 after a 09:00–17:00 morning was refused («AlreadyCompleted») and, from the phone's queue, dropped in silence.
+        // The owner's item of 08.12.2026 (round 2): the morning block may close at any hour — the night opens beside it.
         using var post = new NightPost();
         Assert.Equal("CheckIn", Action(await post.ScanAt(Utc(Day, 9))));
         Assert.Equal("CheckOut", Action(await post.ScanAt(Utc(Day, 17))));
 
         var evening = await post.ScanAt(Utc(Day, 20, 5));
 
-        Assert.Equal(StatusCodes.Status409Conflict, Assert.IsAssignableFrom<ObjectResult>(evening).StatusCode);
-        Assert.Equal("AlreadyCompleted",
-            ((ObjectResult)evening).Value!.GetType().GetProperty("error")!.GetValue(((ObjectResult)evening).Value) as string);
-        var only = Assert.Single(post.Records());
-        Assert.Equal((Utc(Day, 9), (DateTime?)Utc(Day, 17)), (only.CheckInAtUtc!.Value, only.CheckOutAtUtc));
+        Assert.Equal("CheckIn", Action(evening));
+        var days = post.Records();
+        Assert.Equal(2, days.Count);
+        Assert.Equal((Utc(Day, 9), (DateTime?)Utc(Day, 17)), (days[0].CheckInAtUtc!.Value, days[0].CheckOutAtUtc));
+        Assert.Equal((Utc(Day, 20, 5), (DateTime?)null), (days[1].CheckInAtUtc!.Value, days[1].CheckOutAtUtc));
+        Assert.Contains(post.Db.AuditLogs.AsNoTracking(), a => a.Reason == "NightOpenedAfterMorningBlock");
+        Assert.Empty(post.Db.KeptScans.AsNoTracking());
     }
 
     private sealed class FixedClock(DateTime utcNow) : TimeProvider

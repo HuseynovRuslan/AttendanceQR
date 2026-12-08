@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { clearProfiles, listProfiles, removeProfile } from '../lib/profiles'
+import { allScans } from '../lib/offlineQueue'
 import { dropAvatar } from '../lib/avatar'
 import { Avatar } from '../components/Avatar'
 import { SubPageHeader } from '../components/SubPageHeader'
@@ -16,6 +17,22 @@ import { IconCheck, IconLogout, IconX } from '../components/icons'
  * on purpose — a delete control sitting beside a switch control, tapped in a hurry by somebody
  * holding a phone for a queue of people, is how the wrong one gets hit.
  */
+/** How many of this person's scans still wait in the phone's queue (0 when the queue cannot be read). */
+async function pendingScansOf(employeeId: string): Promise<number> {
+  try {
+    return (await allScans()).filter((s) => s.employeeId === employeeId).length
+  } catch {
+    return 0
+  }
+}
+
+/** The question asked before a profile with waiting scans is taken off the phone. */
+function removeWarning(name: string, waiting: number): string {
+  return `${name} hesabının telefonda ${waiting} göndərilməmiş skanı var. Hesabı silsəniz, bu skanlar o, bu telefonda `
+    + 'yenidən daxil olana qədər göndərilə bilməyəcək (30 gündən sonra vaxtı keçir). Əvvəlcə internetə qoşulub tətbiqi '
+    + 'açın — skanlar göndəriləcək. Yenə də silinsin?'
+}
+
 export function ProfilesPage() {
   const { employeeId, switchProfile } = useAuth()
   const [profiles, setProfiles] = useState(() => listProfiles())
@@ -63,9 +80,13 @@ export function ProfilesPage() {
                   <button
                     type="button"
                     aria-label={`${p.name} hesabını sil`}
-                    onClick={() => {
-                      // No confirm dialog: nothing on the server is touched, and re-adding costs
-                      // twenty seconds. A modal here would be ceremony over a cheap mistake.
+                    onClick={async () => {
+                      // No confirm dialog as a rule: nothing on the server is touched, and re-adding costs
+                      // twenty seconds. The one exception is a profile whose scans still wait on this phone:
+                      // without its account they cannot be sent until that person signs in here again, and
+                      // after thirty days they expire (08.12.2026 — no real scan is lost in silence).
+                      const waiting = await pendingScansOf(p.employeeId)
+                      if (waiting > 0 && !window.confirm(removeWarning(p.name, waiting))) return
                       removeProfile(p.employeeId)
                       // Their face goes with their account. Leaving it behind would keep a picture of
                       // somebody who is no longer on this phone, in storage nothing else will ever
@@ -90,10 +111,16 @@ export function ProfilesPage() {
         {profiles.length > 1 && (
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               // This one DOES ask. Clearing the list on a crew phone means every worker signs in by
-              // PIN again, one at a time, and the PINs are the thing the holder does not have.
-              if (!window.confirm('Bütün saxlanmış hesablar silinsin? Hər kəs yenidən PIN ilə daxil olmalı olacaq.')) return
+              // PIN again, one at a time, and the PINs are the thing the holder does not have. And it
+              // says how many of their scans would be left unsendable on the phone.
+              const others = profiles.filter((x) => x.employeeId !== employeeId)
+              const waiting = (await Promise.all(others.map((x) => pendingScansOf(x.employeeId)))).reduce((a, b) => a + b, 0)
+              const scans = waiting > 0
+                ? ` Bu hesabların telefonda ${waiting} göndərilməmiş skanı var — onlar həmin işçilər bu telefonda yenidən daxil olana qədər göndərilə bilməyəcək.`
+                : ''
+              if (!window.confirm(`Bütün saxlanmış hesablar silinsin? Hər kəs yenidən PIN ilə daxil olmalı olacaq.${scans}`)) return
               clearProfiles()
               navigate('/menu')
             }}

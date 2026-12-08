@@ -61,6 +61,13 @@ export const CORRECTION_ERROR: Record<string, string> = {
   // The review list (AttendanceReview): decided meanwhile, or the time missing.
   NotWaitingForReview: 'Bu qeyd artıq yoxlama gözləmir — siyahını yeniləyin.',
   CheckOutRequired: 'Real çıxış vaxtını yazın.',
+  // The kept scans (KeptScan, 08.12.2026 round 2): decided meanwhile, or what the decision needs has changed.
+  AlreadyResolved: 'Bu skana artıq qərar verilib — siyahını yeniləyin.',
+  KeptScanNotFound: 'Skan tapılmadı — siyahını yeniləyin.',
+  RelatedRecordMissing: 'Skanın aid olduğu qeyd artıq yoxdur — «Yeni blok» seçin və ya rədd edin.',
+  AnotherStretchOpen:
+    'Bu gün işçinin çıxışı yazılmamış (açıq) qeydi var — əvvəlcə onun real çıxış vaxtını yazın, '
+    + 'və ya yeni blok üçün çıxış vaxtını da yazın.',
 }
 
 /**

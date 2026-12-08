@@ -58,6 +58,7 @@ public class AuditEventTypeNumbersTests
         ["ReferencePhotoReset"] = 47,        // #94, Package A
         ["EmploymentDatesChanged"] = 48,     // #95, DAT-002/003 — 47 on its branch, moved here before it was ever stored
         ["CheckOutDeferred"] = 49,           // integration, 08.12.2026 — a scan kept for review instead of a 28 h+ close
+        ["ScanKeptForReview"] = 50,          // integration, 08.12.2026 round 2 — a scan the path could not decide, kept (KeptScan)
     };
 
     private static readonly (int From, int To) StoreVisitsReserved = (28, 38);

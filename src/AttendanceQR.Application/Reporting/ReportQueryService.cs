@@ -1763,7 +1763,9 @@ public sealed class ReportQueryService : IReportQueryService
             TotalForecastAccrued: runsPastToday ? rows.Sum(r => r.ForecastAccrued ?? 0m) : null,
             TotalForecastDeduction: runsPastToday ? rows.Sum(r => r.ForecastDeduction ?? 0m) : null,
             TotalForecastPayable: runsPastToday ? rows.Sum(r => r.ForecastPayable ?? 0m) : null,
-            PartialScope: partialScope);
+            PartialScope: partialScope,
+            // Item 4 of 08.12.2026: only the company-level «Hamısı» is the final payroll — a label, the figures as above.
+            FinalPayroll: coverage.CompanyWide);
 
         return (ReportAccess.Allowed, report);
     }

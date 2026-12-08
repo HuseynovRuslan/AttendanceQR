@@ -176,6 +176,17 @@ public class AdminNotificationsController : ControllerBase
         if (problemsToday > 0)
             items.Add(new { type = "Problems", message = $"{problemsToday} rədd edilmiş skan (bu gün)", linkTo = "/admin/problems" });
 
+        // Scans the scan path could not decide and KEPT for a person (KeptScan), and records it set aside (AttendanceReview)
+        // — each waits on somebody's decision, and each is somebody's pay (08.12.2026, round 2). Both lists are on
+        // «Problemlər»; partial indexes keep both counts a few rows' work.
+        var keptWaiting = _db.KeptScans.Where(k => k.ResolvedAtUtc == null);
+        var reviewWaiting = _db.AttendanceRecords.Where(r => r.ReviewReason != null && r.ReviewResolvedAtUtc == null);
+        var waitingReview =
+            await (daysOf is null ? keptWaiting : keptWaiting.Where(k => daysOf.Contains(k.EmployeeId))).CountAsync(ct)
+            + await (daysOf is null ? reviewWaiting : reviewWaiting.Where(r => daysOf.Contains(r.EmployeeId))).CountAsync(ct);
+        if (waitingReview > 0)
+            items.Add(new { type = "ScanReview", message = $"{waitingReview} skan yoxlama gözləyir", linkTo = "/admin/problems" });
+
         // Past days someone checked in but never out (today is excluded — that's just "still at work").
         var open = _db.AttendanceRecords
             .Where(r => r.CheckInAtUtc != null && r.CheckOutAtUtc == null && r.AttendanceDate < todayLocal);

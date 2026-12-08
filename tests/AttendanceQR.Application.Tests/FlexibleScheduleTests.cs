@@ -398,14 +398,18 @@ public class FlexibleScheduleTests
         Assert.Equal("ConfirmLongSession", Error(asked));
         Assert.Equal(true, Field(asked, "sameDay"));
 
-        // «I forgot to sign out»: one day holds one open session, so nothing is opened beside it and nothing closed —
-        // the arrival is on the Problems screen with this morning's time, for the admin.
+        // «I forgot to sign out»: one day holds one open session, so nothing is opened beside it and nothing closed — the
+        // arrival is KEPT as it came beside this morning's session (08.12.2026, round 2), for the admin to make it with
+        // one decision once the morning's real exit is typed.
         var forgot = await h.ScanAt(Utc(Mon, 20), longSession: "new");
         Assert.Equal("ForgottenCheckOutToday", Error(forgot));
+        Assert.Equal(true, Field(forgot, "kept"));
         var open = Assert.Single(h.Sessions());
         Assert.Null(open.CheckOutAtUtc);
-        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.EventType == AuditEventType.CheckInRejected
-                                                            && a.Reason == "FlexibleForgottenToday|07:00");
+        var kept = Assert.Single(h.Db.KeptScans.AsNoTracking());
+        Assert.Equal((KeptScanReason.ForgottenCheckOutToday, Utc(Mon, 20), open.Id), (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId));
+        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.EventType == AuditEventType.ScanKeptForReview
+                                                            && a.Reason!.StartsWith("Kept|ForgottenCheckOutToday|"));
 
         // «Yes, a long day»: closed at this scan.
         var closed = await h.ScanAt(Utc(Mon, 20, 5), longSession: "close");
@@ -414,15 +418,21 @@ public class FlexibleScheduleTests
     }
 
     [Fact]
-    public async Task An_offline_scan_on_a_long_session_is_refused_and_reported_never_guessed()
+    public async Task An_offline_scan_on_a_long_session_is_kept_for_a_person_never_guessed()
     {
         using var h = new Harness();
         await h.ScanAt(Utc(Mon, 18));
 
         var replay = await h.At(Utc(Tue, 9)).Scan(h.Poster(offlineAtUtc: Utc(Tue, 8)));
         Assert.Equal("ConfirmLongSession", Error(replay));
-        Assert.Null(Assert.Single(h.Sessions()).CheckOutAtUtc);           // still open: neither closed nor doubled
-        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.Reason == "FlexibleLongSessionOffline");
+        Assert.Equal(true, Field(replay, "kept"));
+        var session = Assert.Single(h.Sessions());
+        Assert.Null(session.CheckOutAtUtc);                                // still open: neither closed nor doubled
+        // Nobody could answer «close or new?» for a replay: the scan is kept as it came, beside the session (round 2).
+        var kept = Assert.Single(h.Db.KeptScans.AsNoTracking());
+        Assert.Equal((KeptScanReason.LongSessionUnanswered, Utc(Tue, 8), session.Id, true),
+            (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId, kept.Offline));
+        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.Reason != null && a.Reason.StartsWith("Kept|LongSessionUnanswered|"));
     }
 
     [Fact]

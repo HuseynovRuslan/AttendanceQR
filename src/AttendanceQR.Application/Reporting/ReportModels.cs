@@ -309,7 +309,15 @@ public sealed record PayrollReport(
     /// are then not the company's payroll, and a line with <see cref="PayrollRow.OtherBranchDays"/> is paid in another
     /// branch's table too (decision list Q-12). False when every branch is covered: the company-wide report (or a
     /// scope that happens to hold every branch there is).</summary>
-    bool PartialScope = false);
+    bool PartialScope = false,
+    /// <summary>
+    /// The owner's rule of 08.12.2026 (decision list Q-12, item 4): the FINAL pay is read from one report only — the
+    /// company-level «Hamısı», asked by somebody whose scope is the whole company, with no branch picked. Every other
+    /// payroll (a branch picked; a manager's or a branch-scoped holder's «Hamısı», even one that reaches every branch) is a
+    /// branch view: shown and exported as «yekun ödəniş deyil», so it is never paid from or added up with another. Only a
+    /// label — not one figure of any report changes with it, and no accounting rule does.
+    /// </summary>
+    bool FinalPayroll = false);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(

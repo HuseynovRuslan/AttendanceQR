@@ -131,8 +131,8 @@ public static class NightScanRules
     }
 
     /// <summary>
-    /// The evening ARRIVAL of a night worker whose day so far holds one stretch, opened AND closed in
-    /// the morning — may it open the night as a second stretch instead of being refused as
+    /// The evening ARRIVAL of a night worker whose day so far holds one stretch, OPENED in the morning
+    /// and closed — may it open the night as a second stretch instead of being refused as
     /// «artıq tamamlamısınız»?
     ///
     /// A morning stretch on a night worker's own day comes from a scan in the second half of the night
@@ -142,16 +142,54 @@ public static class NightScanRules
     /// exit then finds nothing to close and opens a stray — the cascade the rules above exist to stop.
     /// The same holds for a «did it work?» tap confirmed as a check-out minutes after a morning scan.
     ///
+    /// The morning stretch may have CLOSED at any hour (08.12.2026, the owner's item, round 2). Until then
+    /// both of its ends had to be in the morning, and a stretch closed after noon — an exit scanned late,
+    /// a day's cover worked 07:46 → 17:51 before the night — had tonight's arrival refused online and, from
+    /// the phone's queue, dropped in silence as «already recorded». The stretch's start is what tells the
+    /// two apart: a shift starting in the evening could not have opened it.
+    ///
     /// Narrow on purpose, all of these or nothing changes:
     ///   • today's shift crosses midnight and starts at noon or later — a night, not a long day;
     ///   • it declares no second window — a split day has its own rule (<see cref="SplitShiftRules"/>);
-    ///   • the day holds exactly one stretch, closed, and both its ends are in the MORNING, which a shift
-    ///     starting in the evening could not have produced. A day stretch closed in the afternoon
-    ///     (07:46 → 17:51, a day's cover) is not this, and a scan after it is refused exactly as before;
+    ///   • the day holds exactly one stretch, closed, and it BEGAN in the morning;
     ///   • the clock is in the afternoon and no more than <see cref="SplitShiftRules.EarlyToleranceHours"/>
     ///     before the shift starts — an afternoon mis-tap must not open a night that the next morning's
     ///     exit then closes as a phantom twenty-hour shift.
+    /// The caller adds the two conditions that need the instants rather than the clock: the scan comes
+    /// AFTER that stretch's exit — never a stretch laid over one already on the books — and outside its
+    /// cool-off, so a «did it work?» tap after the exit is not an arrival.
     /// </summary>
+    public static bool MayOpenNightAfterMorningBlock(
+        TimeOnly nowLocal, TimeOnly shiftStart, bool isOvernight, bool hasSecondWindow,
+        int blocksToday, bool anyOpen, TimeOnly? onlyBlockInLocal, TimeOnly? onlyBlockOutLocal)
+        => isOvernight
+           && !hasSecondWindow
+           && shiftStart.Hour >= MorningBefore
+           && blocksToday == 1
+           && !anyOpen
+           && onlyBlockInLocal is TimeOnly opened && opened.Hour < MorningBefore
+           && onlyBlockOutLocal is not null
+           && nowLocal.Hour >= MorningBefore
+           && nowLocal >= shiftStart.AddHours(-SplitShiftRules.EarlyToleranceHours);
+
+    /// <summary>
+    /// A morning scan after this morning's exit of last night's stretch (<see cref="IsRepeatOfThisMorningsExit"/>), from
+    /// somebody whose OWN shift today starts in the morning — is it today's arrival rather than a repeat of the exit?
+    ///
+    /// The repeat rule was written for night workers, whose today is another night: a second morning tap can only repeat
+    /// the exit. But last night may have been a cover, or the second window of a split day, and today an ordinary morning
+    /// shift — and then the tap at 07:10 after a 07:00 exit is the person starting the day they are due to work. Refused
+    /// as a repeat, it was answered «Bu gün tamamlanıb» at the poster and dropped from the phone's queue in silence.
+    /// Today's own shift claims its scans from its early tolerance on, as it does after noon
+    /// (<see cref="ReadAfterNoonOverOpenNight"/>): an arrival is never taken for an exit. (The caller still answers a tap
+    /// inside the exit's cool-off as the double tap it is.)
+    /// </summary>
+    public static bool TodaysMorningShiftClaims(TimeOnly nowLocal, bool todayIsScheduled, TimeOnly todayStart)
+        => nowLocal.Hour < MorningBefore
+           && todayIsScheduled
+           && todayStart.Hour < MorningBefore
+           && nowLocal.ToTimeSpan() >= todayStart.ToTimeSpan() - TimeSpan.FromHours(SplitShiftRules.EarlyToleranceHours);
+
     /// <summary>
     /// How long after its planned end a shift that ran past midnight may still be closed by a scan as its own end: the
     /// handover margin of a 24-hour duty — the same four hours ManualTimeRules.MaxSpanHours allows over 24.
@@ -202,17 +240,4 @@ public static class NightScanRules
             return AfterNoonOverOpenNight.LastNightsEnd;
         return AfterNoonOverOpenNight.Review;
     }
-
-    public static bool MayOpenNightAfterMorningBlock(
-        TimeOnly nowLocal, TimeOnly shiftStart, bool isOvernight, bool hasSecondWindow,
-        int blocksToday, bool anyOpen, TimeOnly? onlyBlockInLocal, TimeOnly? onlyBlockOutLocal)
-        => isOvernight
-           && !hasSecondWindow
-           && shiftStart.Hour >= MorningBefore
-           && blocksToday == 1
-           && !anyOpen
-           && onlyBlockInLocal is TimeOnly opened && opened.Hour < MorningBefore
-           && onlyBlockOutLocal is TimeOnly closed && closed.Hour < MorningBefore
-           && nowLocal.Hour >= MorningBefore
-           && nowLocal >= shiftStart.AddHours(-SplitShiftRules.EarlyToleranceHours);
 }

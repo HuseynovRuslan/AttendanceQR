@@ -68,6 +68,7 @@ public class AppDbContext : DbContext
     public DbSet<AbsenceMark> AbsenceMarks => Set<AbsenceMark>();
     public DbSet<AttendanceSelfCorrection> AttendanceSelfCorrections => Set<AttendanceSelfCorrection>();
     public DbSet<ProcessedScan> ProcessedScans => Set<ProcessedScan>();
+    public DbSet<KeptScan> KeptScans => Set<KeptScan>();
     public DbSet<ScanTelemetry> ScanTelemetry => Set<ScanTelemetry>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementRecipient> AnnouncementRecipients => Set<AnnouncementRecipient>();
@@ -151,6 +152,7 @@ public class AppDbContext : DbContext
             typeof(DailyReportRecipient), typeof(DailyReportDelivery),
             typeof(NotificationEvent), typeof(Notification), typeof(NotificationDelivery),
             typeof(NotificationPreference), typeof(NotificationBranchPreference),
+            typeof(KeptScan),
         };
         foreach (var t in tenantScoped)
         {
@@ -239,6 +241,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<AttendanceSelfCorrection>().Property(c => c.Kind).HasMaxLength(40);
         modelBuilder.Entity<AttendanceSelfCorrection>().Property(c => c.Reason).HasMaxLength(500);
         modelBuilder.Entity<ProcessedScan>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        modelBuilder.Entity<KeptScan>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<Announcement>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<AnnouncementRecipient>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<AnnouncementRecipient>().HasIndex(r => r.AnnouncementId);

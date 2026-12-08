@@ -172,6 +172,23 @@ function keepCheckOut(employeeId: string | null, data: unknown): void {
   })
 }
 
+/**
+ * The server KEPT the scan for a person instead of writing it (08.12.2026, the owner's rule: no real scan is lost in
+ * silence) — `kept: true` beside the answer an older phone reads («AlreadyCompleted», «OutOfOrder», …), or the ledger's
+ * «AlreadyRecorded» for a scan it kept on an earlier send. Null for every other answer.
+ */
+export function keptBy(data: unknown): { code?: string; reason?: string } | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as { kept?: unknown; error?: unknown; keptReason?: unknown; action?: unknown; recordedAction?: unknown }
+  if (d.kept === true)
+    return {
+      ...(typeof d.error === 'string' ? { code: d.error } : {}),
+      ...(typeof d.keptReason === 'string' ? { reason: d.keptReason } : {}),
+    }
+  if (d.action === 'AlreadyRecorded' && d.recordedAction === 'KeptForReview') return { code: 'AlreadyRecorded' }
+  return null
+}
+
 /** The server's error code, when the body carries one. */
 function errorCode(data: unknown): string | undefined {
   return data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
@@ -361,6 +378,15 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
       // endpoint. Its queue keeps — a scan must never be thrown away for a condition that clears the
       // moment somebody picks a PIN — and the other accounts on this phone still get their turn.
       if (status === 401 || status === 403) return true
+
+      // Kept by the server for a person (KeptScan): it has the scan and its selfie, and it is on the admin's «Problemlər»
+      // — neither lost nor refused, so no failure report and no red banner. Asked before the «already recorded» set below:
+      // the answer beside `kept` is the one an older phone files there.
+      const kept = keptBy(data)
+      if (kept) {
+        await settleAnswered(item, { outcome: 'kept', ...kept })
+        continue
+      }
 
       // Recorded — or a definitive 4xx (AlreadyCompleted, …) that no retry can change. Either way it
       // leaves the queue for the archive, with the verdict. A refusal is NOT silent: the employee was

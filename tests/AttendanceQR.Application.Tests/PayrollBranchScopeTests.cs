@@ -273,6 +273,55 @@ public class PayrollBranchScopeTests
         Assert.NotEqual(Marked, Argb(ws.Cell(6, 16)));
     }
 
+    // ── Item 4 of 08.12.2026: the final pay comes only from the company-level «Hamısı» ──
+
+    [Fact]
+    public async Task Only_the_company_level_Hamisi_is_the_final_payroll_every_other_view_says_it_is_not()
+    {
+        using var w = Move();
+        var manager = w.H.Manager("Mərkəzin Meneceri", w.A);
+        var both = w.H.Manager("İki Filialın Meneceri", w.A, w.B);
+
+        var company = await w.H.PayrollAsync(Dec1, Dec31);
+        var branch = await w.H.PayrollAsync(Dec1, Dec31, locationId: w.A);
+        var mine = await w.H.PayrollAsync(Dec1, Dec31, asWho: manager, role: EmployeeRole.Manager);
+        // Even a manager whose «Hamısı» reaches every branch: a branch view, not the company's payroll.
+        var theirs = await w.H.PayrollAsync(Dec1, Dec31, asWho: both, role: EmployeeRole.Manager);
+
+        Assert.True(company.FinalPayroll);
+        Assert.All(new[] { branch, mine, theirs }, r => Assert.False(r.FinalPayroll));
+        // A label only: the figures are exactly what they were (pinned by the tests above).
+        Assert.Equal(1200m, company.TotalPayable);
+        Assert.Equal((1200m, 600m), (branch.TotalPayable, Line(theirs, w.Moved).Payable));
+    }
+
+    [Fact]
+    public async Task The_sheet_of_a_branch_view_says_at_the_top_it_is_not_the_final_pay_and_the_final_one_says_it_is()
+    {
+        using var w = Move();
+        var branch = await w.H.PayrollAsync(Dec1, Dec31, locationId: w.A);
+        var company = await w.H.PayrollAsync(Dec1, Dec31);
+
+        using (var book = new XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(branch))))
+        {
+            var ws = book.Worksheet("Maaş");
+            Assert.Equal(ExcelReportExporter.BranchViewTitle, ws.Cell(1, 1).GetString());
+            Assert.Contains("Yekun maaş yalnız şirkət üzrə «Hamısı» hesabatından", ws.Cell(2, 1).GetString());
+            Assert.Contains("Bu cədvəl ödəniş üçün əsas deyil", ws.Cell(2, 1).GetString());
+            Assert.Equal(Marked, Argb(ws.Cell(1, 1)));
+            // Nothing moved: the header row and the money column where they were.
+            Assert.Equal("Ödəniləcək", ws.Cell(5, 16).GetString());
+            Assert.Equal(600m, ws.Cell(6, 16).GetValue<decimal>());
+        }
+        using (var book = new XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(company))))
+        {
+            var ws = book.Worksheet("Maaş");
+            Assert.Equal(ExcelReportExporter.FinalPayrollTitle, ws.Cell(1, 1).GetString());
+            Assert.DoesNotContain("Yekun maaş yalnız", ws.Cell(2, 1).GetString());
+            Assert.NotEqual(Marked, Argb(ws.Cell(1, 1)));
+        }
+    }
+
     /// <summary>Row 4 is the sheet's one line for notices: SEC-003's offline warning first, #95's employment notice under
     /// it, and this one under both — never over any of them, and moving no column (16, 26 and 27 are pinned).</summary>
     [Theory]

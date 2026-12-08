@@ -1481,6 +1481,103 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.ToTable("JobPositions");
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.KeptScan", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("AccuracyMeters")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("AttendanceDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ClientScanId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid>("LocationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool?>("MockLocation")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Offline")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("OfflineFlags")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Photo")
+                        .HasColumnType("bytea");
+
+                    b.Property<bool>("Qrless")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RelatedRecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Resolution")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ResolutionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedByEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ResultRecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ScanAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "EmployeeId", "ScanAtUtc");
+
+                    b.HasIndex(new[] { "TenantId", "ClientScanId" }, "IX_KeptScans_ClientScanId")
+                        .IsUnique()
+                        .HasFilter("\"ClientScanId\" IS NOT NULL");
+
+                    b.HasIndex(new[] { "RelatedRecordId" }, "IX_KeptScans_RelatedRecord")
+                        .HasFilter("\"RelatedRecordId\" IS NOT NULL AND \"ResolvedAtUtc\" IS NULL");
+
+                    b.HasIndex(new[] { "TenantId", "AttendanceDate" }, "IX_KeptScans_Waiting")
+                        .HasFilter("\"ResolvedAtUtc\" IS NULL");
+
+                    b.ToTable("KeptScans", (string)null);
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.LeaveRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3439,6 +3536,21 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("AttendanceQR.Domain.Entities.JobPosition", b =>
                 {
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.KeptScan", b =>
+                {
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
                         .WithMany()
                         .HasForeignKey("TenantId")
