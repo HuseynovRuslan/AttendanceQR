@@ -1020,9 +1020,11 @@ export function ScanPage() {
     if (info.kind === 'completed') {
       // «Finished» by an answer heard earlier — or by the phone's own close of this evening's exit — while a night worker's
       // day takes tonight's arrival from now on (lib/att, nightMayOpenNow: the server's rule). Read as finished, the camera
-      // stayed shut and tonight was not scanned at all with no signal (round 2, the independent review's re-check).
-      if (nightMayOpenNow(dayFacts(answer))) return { kind: 'none', again: true }
-      return info
+      // stayed shut and tonight was not scanned at all with no signal (round 2, the independent review's re-check). Read
+      // on as the server's own «may scan again» is: tonight's arrival may already wait in the queue, and then this scan
+      // is its exit, not another arrival.
+      if (!nightMayOpenNow(dayFacts(answer))) return info
+      info = { kind: 'none', again: true }
     }
     // The home card's reading of the queue and of last night — the same facts, read by the same rules (dayRules) — so
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against

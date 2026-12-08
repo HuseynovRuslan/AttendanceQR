@@ -135,6 +135,21 @@ describe('no signal at 02:10, the night\'s exit taken at 02:00 kept on the phone
   })
 })
 
+describe('tonight after a finished morning, with no signal (08.12.2026, round 2 — the re-review)', () => {
+  it('Home offers tonight\'s arrival from the early tolerance on, as the scan screen does — not a finished day', async () => {
+    // The day 07:46 → 17:51, remembered as the server last said it: finished. Shift 20:00–06:00: tonight from 18:00.
+    vi.setSystemTime(new Date('2026-12-05T14:30:00Z')) // 18:30
+    const day = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: '2026-12-05T03:46:00.000Z', checkOutAtUtc: '2026-12-05T13:51:00.000Z' }
+    rememberShift('e1', NIGHT_WORKER)
+    rememberRecords('e1', [day as never], 'all')
+    rememberToday('e1', day as never)
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByRole('button', { name: /Giriş et/ })).toBeTruthy()
+  })
+})
+
 describe('after noon, the night\'s exit (05:50) still on the phone', () => {
   it('no «çıxış etməyi unutmusunuz», and the day is open for the next arrival — the card is a button (review BLOCKER)', async () => {
     vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00 on the 5th

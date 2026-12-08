@@ -15,7 +15,7 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { closesLastNight, companyDate, companyMonthStart, dayRules, firstName, initials, openAfterQueuedExit, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
+import { closesLastNight, companyDate, companyMonthStart, dayRules, firstName, initials, nightMayOpenNow, openAfterQueuedExit, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
@@ -211,7 +211,13 @@ export function HomePage() {
   const rules = dayRules(facts, queued ?? [])
   // Offline with nothing remembered: unknown — and the queue is read into it only as last night's way out. Anything
   // else a queued tap could be a check-in or a check-out, and this is exactly the moment not to guess.
-  const base: TodayState = offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest)
+  const known: TodayState = offline && latest === undefined ? { kind: 'none', unknown: offline } : todayState(records, latest)
+  // A night worker's evening after a finished morning takes tonight's arrival from the shift's early tolerance on
+  // (lib/att, nightMayOpenNow — the server's rule), whatever an answer heard earlier said: read the same way the scan screen
+  // reads it, so the two never tell one person two things with no signal (08.12.2026, round 2 — the re-review).
+  const base: TodayState = known.kind === 'done' && !known.pending && nightMayOpenNow(facts)
+    ? { kind: 'none', again: 'second' }
+    : known
   const read = withPendingScans(base, queued ?? [], todayStr(), rules)
   // A stretch finished on the phone, where the server would take the next scan — «Elastik» any time, last night's after
   // noon — is shown as a day open for it, with the exit still waiting said on the card. It was a finished card with no

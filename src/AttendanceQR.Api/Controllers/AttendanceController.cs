@@ -1833,9 +1833,8 @@ public class AttendanceController : ControllerBase
     /// session's reach:
     ///   • inside the cool-off of one's arrival or exit — the double tap of that event, which is on the books;
     ///   • inside a closed session — kept for a person (InsideDay);
-    ///   • a session beginning after it the same day — kept for a person (OutOfOrder): that session's earlier arrival, or a
-    ///     stretch of its own before it; a person decides. A session on the next day does not hold it back (a queued
-    ///     night is closed by its own queued exit).
+    ///   • a session beginning after it — kept for a person (OutOfOrder): that session's earlier arrival, or a stretch of
+    ///     its own before it (a queued night sent after the next morning's live session); a person decides, with both.
     /// </summary>
     private async Task<IActionResult?> FlexibleQueuedScanClashAsync(Employee employee, DateOnly today, DateTime nowUtc, string? ip)
     {
@@ -1864,10 +1863,12 @@ public class AttendanceController : ControllerBase
         }
 
         var around = near.FirstOrDefault(r => r.CheckInAtUtc <= nowUtc && r.CheckOutAtUtc >= nowUtc);
-        // A session recorded LATER THE SAME DAY is what the new one would be closed over. One on the next day is not: a
-        // queued night (22:00 → 06:00, sent after the next morning's live session) is closed by its own queued exit, as it
-        // always was — keeping it would leave a whole night for a person to write by hand (re-review, round 2).
-        var later = near.FirstOrDefault(r => r.CheckInAtUtc > nowUtc && r.AttendanceDate == today);
+        // ANY session recorded after it within a session's reach, the next day's too. Whether the new session would be
+        // closed before that one begins — by its own queued exit — or over it, by a later scan, cannot be known while this
+        // scan is decided: a queued 23:30 before a live 00:30–06:00 was opened, and the 08:00 scan closed it over the whole
+        // stretch (re-review, round 2 — a same-day narrowing tried in between paid those hours twice). Kept for a person,
+        // with both times, it is decided once — by somebody who can see the whole night.
+        var later = near.FirstOrDefault(r => r.CheckInAtUtc > nowUtc);
         var related = around ?? later;
         if (related is null)
             return null;

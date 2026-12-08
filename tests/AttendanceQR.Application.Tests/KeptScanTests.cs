@@ -437,22 +437,48 @@ public class KeptScanTests
     }
 
     [Fact]
-    public async Task A_flexible_queued_night_sent_after_the_next_mornings_live_session_is_still_recorded_whole()
+    public async Task A_flexible_queued_night_sent_after_the_next_mornings_live_session_is_kept_and_made_whole_in_one_decision()
     {
         // Re-review, round 2: the next morning's 08:00–12:00 was recorded live first (the queue lost its race), then the
-        // queue sends the night: 22:00 and 06:00. A session on the NEXT day does not hold the night back — its own queued
-        // exit closes it, as before — and nothing overlaps.
+        // queue sends the night: 22:00 and 06:00. Whether a session opened at 22:00 would be closed by its own 06:00 or by a
+        // scan after the morning cannot be known while 22:00 is decided — so both are kept, nothing is laid over the
+        // morning, and a person writes the night with both times in front of them.
         using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
         Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 8)).Scan(h.Poster())));
         Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 12)).Scan(h.Poster())));
 
-        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D, 22)))));
-        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D1, 6)))));
+        Assert.True(IsKept(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D, 22)))));
+        Assert.True(IsKept(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D1, 6)))));
+        Assert.Single(h.Records());
 
+        // Hours before the morning's arrival: not offered as that arrival — moved there, the morning would run from last night.
+        var rows = Rows(await h.Desk(Utc(D1, 13)).KeptScans());
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(false, Prop(r, "canCheckIn")));
+
+        var nightScan = h.Kept().Single(k => k.ScanAtUtc == Utc(D, 22)).Id;
+        Assert.IsType<OkObjectResult>(await h.Desk(Utc(D1, 13)).KeptScanDecision(nightScan,
+            new KeptScanDecisionRequest(KeptScanDecisionRequest.NewStretch, Utc(D1, 6), "Gecə növbəsi, telefon internetsiz idi")));
         var sessions = h.Records();
         Assert.Equal(2, sessions.Count);
         Assert.Equal((Utc(D, 22), (DateTime?)Utc(D1, 6)), (sessions[0].CheckInAtUtc!.Value, sessions[0].CheckOutAtUtc));
-        Assert.Empty(h.Kept());
+    }
+
+    [Fact]
+    public async Task A_flexible_queued_scan_before_a_live_session_after_midnight_is_kept_never_laid_over_it()
+    {
+        // Re-review, round 2: a queued 23:30, and the live 00:30–06:00 recorded first. Opened, the 23:30 session was closed
+        // by the 08:00 scan over the whole recorded night — five and a half hours paid on both dates.
+        using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 0, 30)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 6)).Scan(h.Poster())));
+
+        Assert.True(IsKept(await h.At(Utc(D1, 6, 30)).Scan(h.Poster(takenUtc: Utc(D, 23, 30)))));
+        Assert.Equal(KeptScanReason.OutOfOrder, Assert.Single(h.Kept()).Reason);
+
+        // The next live scan opens a session of its own; nothing spans the recorded night.
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 8)).Scan(h.Poster())));
+        Assert.Equal(2, h.Records().Count);
     }
 
     [Fact]

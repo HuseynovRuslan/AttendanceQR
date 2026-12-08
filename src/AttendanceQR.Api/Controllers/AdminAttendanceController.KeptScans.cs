@@ -91,8 +91,10 @@ public partial class AdminAttendanceController
                     voided = rec.VoidedAtUtc != null,
                 },
                 // What the scan's time could become — hints for the screen; the decision is judged again when it is made.
-                // The arrival only to an EARLIER time: a later one would shorten the stretch with one click.
-                canCheckIn = live && x.ScanAtUtc < rec!.CheckInAtUtc,
+                // The arrival only to an EARLIER time, and a near one (EarlierArrivalHint): a later one would shorten the
+                // stretch with one click, and one hours before it is a stretch of its own (a queued night before a
+                // morning's session), not its arrival — moved there, the morning would run from last night.
+                canCheckIn = live && x.ScanAtUtc < rec!.CheckInAtUtc && rec.CheckInAtUtc - x.ScanAtUtc < EarlierArrivalHint,
                 canCheckOut = live && x.ScanAtUtc > rec!.CheckInAtUtc && x.ScanAtUtc != rec.CheckOutAtUtc,
                 // The same rule the write applies (KeptScanDecision → CorrectorAsync), so the screen can say who must decide.
                 decidable = x.EmployeeId != me
@@ -313,6 +315,13 @@ public partial class AdminAttendanceController
             record = result is null ? null : Project(result),
         });
     }
+
+    /// <summary>
+    /// How much earlier than a stretch's arrival a kept scan may be and still be offered as that arrival («Giriş et»). An
+    /// offline tap the live one overtook is minutes before it (07:55 queued, 08:10 live); hours before, it is a stretch of
+    /// its own. Only the hint — the decision itself is held to the hand-typed limits whatever is chosen.
+    /// </summary>
+    private static readonly TimeSpan EarlierArrivalHint = TimeSpan.FromHours(1);
 
     /// <summary>The image type of a selfie from its first bytes — the phone sends JPEG (Safari cannot encode WebP), an older
     /// one WebP.</summary>
