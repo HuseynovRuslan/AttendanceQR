@@ -55,11 +55,13 @@ public class TenantConsoleTests
             Db.SaveChanges();
 
             Mail = new FakeMail(mailConfigured, mailFails);
-            var options = new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString() };
+            // The owner named Full in configuration (SEC-032: nobody is Full by default).
+            var options = new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString(), FullOperatorEmployeeIds = OperatorId.ToString() };
             var claims = new List<Claim>
             {
                 new("sub", OperatorId.ToString()),
                 new("role", nameof(EmployeeRole.Admin)),
+                new(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
             };
 
             Controller = new SuperAdminController(Db, tenant, new Hasher(), new Jwt(), options, email: Mail)

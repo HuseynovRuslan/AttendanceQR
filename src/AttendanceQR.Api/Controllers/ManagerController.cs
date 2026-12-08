@@ -47,11 +47,13 @@ public class ManagerController : ControllerBase
     private readonly Guid[] _operatorIds;
     // The approval flow's deployment switch. Null (the tests that build this desk by hand) reads as off.
     private readonly ApprovalOptions? _approvals;
+    // The sign-in locks a PIN reset clears (LoginLockout.Forget). Null only in tests that build this desk by hand.
+    private readonly ILoginLockoutStore? _lockout;
 
     private readonly TimeZoneInfo _zone;
 
     public ManagerController(AppDbContext db, IPasswordHasher passwordHasher, IDailySummaryService dailySummaryService,
-        AppOptions appOptions, ApprovalOptions? approvals = null)
+        AppOptions appOptions, ApprovalOptions? approvals = null, ILoginLockoutStore? lockout = null)
     {
         _db = db;
         _passwordHasher = passwordHasher;
@@ -59,6 +61,7 @@ public class ManagerController : ControllerBase
         _operatorIds = appOptions.SuperAdminIdList();
         _zone = ScheduleRevisions.Zone(appOptions.TimeZone);
         _approvals = approvals;
+        _lockout = lockout;
     }
 
     private Guid M15() => User.EmployeeId();
@@ -911,6 +914,11 @@ public class ManagerController : ControllerBase
         employee.TokenVersion++; // any existing session stops working — a reset should end old logins
         await AuditCredentialChangeAsync(employee, "PIN sıfırlandı");
         await _db.SaveChangesAsync(ct);
+
+        // The new PIN must work at once: an account locked for a day by somebody else's guessing (SEC-006) is exactly
+        // the one a manager is asked to reset.
+        if (_lockout is not null)
+            LoginLockout.Forget(_lockout, employee);
 
         return Ok(new { id = employee.Id, tempPin });
     }

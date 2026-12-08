@@ -24,6 +24,15 @@ public sealed class JwtService : IJwtService
     public string GenerateToken(Employee employee)
         => Write(BaseClaims(employee), DateTime.UtcNow.AddMinutes(_options.ExpiryMinutes));
 
+    public string GenerateOperatorToken(Employee employee)
+    {
+        var claims = BaseClaims(employee);
+        claims.Add(new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue));
+        // Never zero or negative, whatever the configuration says: a token born expired would only look like
+        // a wrong PIN to the operator.
+        return Write(claims, DateTime.UtcNow.AddMinutes(Math.Max(1, _options.OperatorExpiryMinutes)));
+    }
+
     public string GenerateImpersonationToken(Employee employee, Guid impersonatedBy, bool readOnly = false)
     {
         var claims = BaseClaims(employee);

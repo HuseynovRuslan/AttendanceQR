@@ -223,6 +223,9 @@ export async function apiRequest<T = unknown>(
     // Only bounce to login for authenticated calls — a 401 from login itself means bad credentials —
     // and never for a call deliberately made as another saved profile (see RequestOptions.token).
     if (res.status === 401 && auth && asToken === undefined) {
+      // The operator console's own session lasts hours now (SEC-005): when it runs out, the sign-in screen says so
+      // rather than appearing for no reason.
+      if (onOperatorHost() && getToken() && !getImpersonation()) noteOperatorSessionEnded()
       clearToken()
       onUnauthorized?.()
     }
@@ -296,7 +299,24 @@ export function endedSessionNotice(): string | null {
   // session had run out as well — so it says what happened and nothing about where they are.
   if (kind === 'support') return 'Dəstək rejiminin vaxtı bitdi.'
   if (kind === 'view') return 'Baxış sessiyasının vaxtı bitdi.'
+  if (kind === 'operator') return 'Operator sessiyasının vaxtı bitdi — yenidən daxil olun.'
   return null
+}
+
+/** The operator console's host — lib/host's isOperatorHost, repeated rather than imported so this module keeps no
+ *  dependency on the app's other modules. */
+function onOperatorHost(): boolean {
+  return typeof location !== 'undefined' && location.hostname.split('.')[0].toLowerCase() === 'admin'
+}
+
+/** The operator console's session is over — run out, or one from before the console had sessions of its own (SEC-005).
+ *  The operator sign-in screen says so, once. */
+export function noteOperatorSessionEnded(): void {
+  try {
+    sessionStorage.setItem(ENDED_SESSION_KEY, 'operator')
+  } catch {
+    /* private window: the sign-in screen simply shows without the sentence */
+  }
 }
 
 /** Said once: a later visit to the login screen has nothing to explain. Kept apart from reading it so

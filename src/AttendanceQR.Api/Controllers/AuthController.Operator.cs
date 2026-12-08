@@ -12,6 +12,8 @@ namespace AttendanceQR.Api.Controllers;
 // exactly like app-login — the account is found across every tenant by email/phone and the PIN is
 // verified. The ONE extra gate is the super-admin allowlist. Kept as its own endpoint (not app-login +
 // a client check) so a normal admin can never even reach the operator shell: the gate is server-side.
+// And it is the only door that hands out the console's session (OperatorSession, SEC-005): a token from
+// app-login or a company sign-in of the very same account does not open /api/super.
 public partial class AuthController
 {
     // Separate throttle namespace from app-login/web-login. A real operator login almost never fails, so
@@ -24,12 +26,24 @@ public partial class AuthController
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var ipKey = $"oplogin-ip:{ip}";
-        if ((_cache.TryGetValue(ipKey, out int ipFails) ? ipFails : 0) >= MaxOperatorLoginFailPerIp)
+        if (LoginIpBudget.IsSpent(_cache, ipKey, MaxOperatorLoginFailPerIp))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = (int)OperatorLoginIpWindow.TotalMinutes });
 
+        // Longer than any account's identifier can be: refused before it is stored anywhere, as on the other doors.
+        if ((request.Email?.Length ?? 0) > MaxIdentifierLength)
+            return Unauthorized(new { error = "InvalidCredentials" });
+
         var identifier = request.Email?.Trim() ?? string.Empty;
         var lockoutKey = $"oplogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}";
+        if (_lockoutStore.IsLockedOut(lockoutKey))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
+
+        // One attempt at a time for this identifier, as on the other doors (SEC-024).
+        using var lane = await LoginLanes.EnterAsync(identifier, HttpContext.RequestAborted);
+        if (lane is null)
+            return LaneBusy();
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
@@ -44,22 +58,36 @@ public partial class AuthController
                 .Where(e => e.Email == identifier || (phone != null && e.PhoneNumber == phone))
                 .ToListAsync();
 
+        // The operator's account budget is the one their app and company sign-ins spend too (SEC-006): this door used to
+        // add a budget of its own on top of theirs, so guessing at an operator had three doors' worth of attempts. A spent
+        // account is not tested at all (SplitBySpentBudget).
+        var (testable, spent) = SplitBySpentBudget(candidates);
+        if (spent.Count > 0 && !testable.Any(Budgeted))
+            return TooManyAttempts(spent);
+
+        // This attempt's place under the address's cap, before the PIN check (SEC-024).
+        if (!LoginIpBudget.TryReserve(_cache, ipKey, lockoutKey, MaxOperatorLoginFailPerIp, OperatorLoginIpWindow))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = (int)OperatorLoginIpWindow.TotalMinutes });
+
         // Verify against each candidate (or a decoy when there are none) so timing never leaks account
         // existence. Success needs EXACTLY ONE active, activated, PIN-matching account.
         Employee? matched = null;
         var matches = 0;
-        if (candidates.Count == 0)
+        var wrongFor = new List<Employee>();
+        if (testable.Count == 0)
         {
             _passwordHasher.Verify(decoy, request.Password);
         }
         else
         {
-            foreach (var c in candidates)
+            foreach (var c in testable)
             {
                 var hash = string.IsNullOrEmpty(c.PasswordHash) ? decoy : c.PasswordHash;
-                var ok = _passwordHasher.Verify(hash, request.Password)
-                         && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
+                var pinOk = _passwordHasher.Verify(hash, request.Password);
+                var ok = pinOk && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
                 if (ok) { matched = c; matches++; }
+                if (!pinOk && Budgeted(c)) wrongFor.Add(c);
             }
         }
 
@@ -70,17 +98,19 @@ public partial class AuthController
         var operatorIds = options.SuperAdminIdList();
         var isOperator = matched is not null && operatorIds.Contains(matched.Id);
 
+        // The failure was counted against the address when its place was taken above.
         if (matched is null || matches != 1 || !isOperator)
-        {
-            _cache.Set(ipKey, (_cache.TryGetValue(ipKey, out int f) ? f : 0) + 1, OperatorLoginIpWindow);
-            var remaining = _lockoutStore.RecordFailure(lockoutKey);
-            if (remaining <= 0)
-                return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
-            return Unauthorized(new { error = "InvalidCredentials", remaining });
-        }
+            return FailedSignIn(lockoutKey, AccountKeysOf(testable));
+
+        // The other accounts answering to this identifier were tested with a PIN that is not theirs — as in app-login.
+        foreach (var other in wrongFor)
+            _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
 
         _lockoutStore.RecordSuccess(lockoutKey);
-        return Ok(new { token = _jwtService.GenerateToken(matched), employeeId = matched.Id });
+        _lockoutStore.RecordSuccess(LoginLockout.AccountKey(matched.Id));
+        LoginIpBudget.Refund(_cache, ipKey, lockoutKey, OperatorLoginIpWindow);
+        // The console's own session (SEC-005): marked as one, and short-lived. The ordinary token this person gets
+        // anywhere else does not open the console.
+        return Ok(new { token = _jwtService.GenerateOperatorToken(matched), employeeId = matched.Id });
     }
 }

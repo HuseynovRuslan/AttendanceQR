@@ -59,27 +59,51 @@ public static class OperatorAccess
         (OperatorPermission[])Enum.GetValues(typeof(OperatorPermission));
 
     /// <summary>
-    /// Would setting <paramref name="changingId"/> to <paramref name="newRole"/> leave NO operator with
-    /// the Full role? Only Full holds ManageTeam, so an empty Full set means nobody can ever change a role
-    /// again — a lockout only a redeploy or DB edit could undo. An allowlisted operator with no profile
-    /// row counts as Full (that is the default), so this folds the allowlist over the profiled roles
-    /// rather than counting <c>OperatorProfiles</c> rows. The team endpoint calls this under a serialized
-    /// section so two concurrent demotions can't each see the other as still-Full and both proceed.
+    /// The role an allowlisted operator acts with (audit 06.12.2026, SEC-032), in this order:
+    /// <list type="number">
+    /// <item>named Full by the owner in configuration (<paramref name="namedFull"/>, App:FullOperatorEmployeeIds) — Full,
+    /// whatever a profile row says, so nobody in the console can demote the owner;</item>
+    /// <item>their profile row (the team screen);</item>
+    /// <item>no row: the least the console offers, <see cref="OperatorRoleType.GroupHead"/> — the customers' attendance,
+    /// no change to anything, none of the platform's commercial data.</item>
+    /// </list>
+    /// A row-less operator used to be Full: whoever was put on the allowlist held every power until somebody remembered to
+    /// give them a role, and a profile row lost in a restore made its owner Full without a trace.
+    ///
+    /// Nothing is Full by default, not even while nobody is named (the owner's decision of 07.12.2026: «Full operator
+    /// konfiqurasiyası olmadıqda avtomatik tam səlahiyyət verilməməlidir»). A server started without a name has no Full
+    /// operator from configuration: the row-less operators read, and nobody changes anything until the owner's id is in
+    /// App__FullOperatorEmployeeIds — the start-up log says so on every start (Program.cs). A Full ROW still counts: it is
+    /// not a default but a role a Full operator gave on the team screen, written in the operator audit log.
+    /// </summary>
+    public static OperatorRoleType EffectiveRole(
+        Guid operatorId,
+        IReadOnlyDictionary<Guid, OperatorRoleType> profiledRoles,
+        IReadOnlyCollection<Guid> namedFull)
+    {
+        if (namedFull.Contains(operatorId))
+            return OperatorRoleType.Full;
+        if (profiledRoles.TryGetValue(operatorId, out var role))
+            return role;
+        return OperatorRoleType.GroupHead;
+    }
+
+    /// <summary>
+    /// Would setting <paramref name="changingId"/> to <paramref name="newRole"/> leave NO operator acting as Full? Only Full
+    /// holds ManageTeam, so an empty Full set means nobody can ever change a role again — a lockout only a redeploy or
+    /// DB edit could undo. Judged by <see cref="EffectiveRole"/> after the change, so a name in configuration counts. The
+    /// team endpoint calls this under a serialized section so two concurrent demotions can't each see the other as
+    /// still-Full and both proceed.
     /// </summary>
     public static bool WouldLeaveNoFull(
         IEnumerable<Guid> operatorIds,
         IReadOnlyDictionary<Guid, OperatorRoleType> profiledRoles,
         Guid changingId,
-        OperatorRoleType newRole)
+        OperatorRoleType newRole,
+        IReadOnlyCollection<Guid>? namedFull = null)
     {
-        foreach (var id in operatorIds)
-        {
-            var role = id == changingId
-                ? newRole
-                : profiledRoles.TryGetValue(id, out var r) ? r : OperatorRoleType.Full;
-            if (role == OperatorRoleType.Full)
-                return false; // at least one Full remains
-        }
-        return true;
+        var named = namedFull ?? Array.Empty<Guid>();
+        var after = new Dictionary<Guid, OperatorRoleType>(profiledRoles) { [changingId] = newRole };
+        return !operatorIds.Any(id => EffectiveRole(id, after, named) == OperatorRoleType.Full);
     }
 }

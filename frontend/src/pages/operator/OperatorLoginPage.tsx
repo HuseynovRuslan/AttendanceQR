@@ -5,6 +5,7 @@ import { PinInput } from '../../components/PinInput'
 import { useNavigate } from 'react-router-dom'
 import { operatorLogin } from '../../api/auth'
 import { useAuth } from '../../auth/AuthContext'
+import { lockWait } from '../../lib/lockWait'
 import { IconX } from '../../components/icons'
 
 /**
@@ -34,7 +35,7 @@ export function OperatorLoginPage() {
         navigate('/', { replace: true })
       } else if (status === 429) {
         const m = data && 'minutes' in data && data.minutes ? data.minutes : 5
-        setError(`Çox sayda cəhd — ${m} dəqiqə sonra yenidən cəhd edin`)
+        setError(`Çox sayda cəhd — ${lockWait(m)} sonra yenidən cəhd edin`)
       } else {
         // Deliberately one message for wrong-PIN and not-an-operator: the endpoint doesn't distinguish.
         setError('Giriş məlumatları yanlışdır və ya bu hesabın operator icazəsi yoxdur')

@@ -540,6 +540,9 @@ public class ForgotPinAppShellTests
 
         Assert.Contains($"applogin:{LoginIdentity.LockoutKey(Guid.Empty, Harness.AlicePhone)}", h.Lockout.Cleared);
         Assert.Contains(LoginIdentity.LockoutKey(TenantA, Harness.AlicePhone), h.Lockout.Cleared);
+        // ...and the account's own budget, which every door spends (SEC-006): left standing, it would lock the fresh PIN
+        // out exactly as the door keys used to.
+        Assert.Contains(LoginLockout.AccountKey(h.AliceId), h.Lockout.Cleared);
     }
 
     [Fact]

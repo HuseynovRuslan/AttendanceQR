@@ -88,7 +88,8 @@ public class ImpersonationTargetTests
             });
             Db.SaveChanges();
 
-            var options = new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString() };
+            // The owner named Full in configuration (SEC-032: nobody is Full by default).
+            var options = new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString(), FullOperatorEmployeeIds = OperatorId.ToString() };
             Controller = new SuperAdminController(Db, tenant, new StubHasher(), new StubJwt(), options)
             {
                 ControllerContext = new ControllerContext
@@ -99,6 +100,7 @@ public class ImpersonationTargetTests
                         {
                             new Claim("sub", OperatorId.ToString()),
                             new Claim("role", nameof(EmployeeRole.Admin)),
+                            new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
                         }, "test")),
                     },
                 },

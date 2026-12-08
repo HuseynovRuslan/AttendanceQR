@@ -77,13 +77,17 @@ public class LastFullOperatorGuardTests
     }
 
     [Fact]
-    public void Default_Full_no_row_operator_counts_as_Full()
+    public void A_no_row_operator_does_not_count_as_Full_but_a_named_one_does()
     {
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
-        // b has no profile row → Full by default. Demoting a to Support still leaves b Full, so it's fine.
-        Assert.False(WouldLeaveNoFull(
+        // b has no profile row. That used to make b Full by default; since SEC-032 nothing does, so demoting a — the only
+        // Full — is refused…
+        Assert.True(WouldLeaveNoFull(
             [a, b], new() { [a] = OperatorRoleType.Full }, a, OperatorRoleType.Support));
+        // …unless b is named Full in configuration (App:FullOperatorEmployeeIds).
+        Assert.False(OperatorAccess.WouldLeaveNoFull(
+            [a, b], new Dictionary<Guid, OperatorRoleType> { [a] = OperatorRoleType.Full }, a, OperatorRoleType.Support, [b]));
     }
 
     [Fact]

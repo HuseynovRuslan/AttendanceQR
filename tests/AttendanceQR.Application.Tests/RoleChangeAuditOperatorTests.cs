@@ -65,7 +65,8 @@ public class RoleChangeAuditOperatorTests
             Db.SaveChanges();
 
             Console = new SuperAdminController(Db, tenant, new StubHasher(), new StubJwt(),
-                new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString() })
+                // The owner named Full in configuration (SEC-032: nobody is Full by default).
+                new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString(), FullOperatorEmployeeIds = OperatorId.ToString() })
             {
                 ControllerContext = new ControllerContext
                 {
@@ -75,6 +76,7 @@ public class RoleChangeAuditOperatorTests
                         {
                             new Claim("sub", OperatorId.ToString()),
                             new Claim("role", nameof(EmployeeRole.Admin)),
+                            new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
                         }, "test")),
                     },
                 },

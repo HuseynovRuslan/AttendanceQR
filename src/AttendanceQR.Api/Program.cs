@@ -488,6 +488,37 @@ using (var scope = app.Services.CreateScope())
         }
     }
 
+    // SEC-032: say once, at start, who governs the operator console. Nobody is Full by default (OperatorAccess.EffectiveRole,
+    // the owner's decision of 07.12.2026), so a server started without App__FullOperatorEmployeeIds has no Full operator
+    // unless a role row says so — the console then only reads. Worth a warning on every start until the owner is named.
+    if (operatorIds.Length > 0)
+    {
+        try
+        {
+            var profiled = await db.OperatorProfiles
+                .Where(p => operatorIds.Contains(p.EmployeeId))
+                .ToDictionaryAsync(p => p.EmployeeId, p => p.Role);
+            var namedFull = appOptions.FullOperatorIdList();
+            var fullByRow = profiled.Where(p => p.Value == OperatorRoleType.Full).Select(p => p.Key).ToList();
+            if (namedFull.Length == 0 && fullByRow.Count == 0)
+                startupLogger.LogWarning(
+                    "Operator roles: NO operator is Full — nobody is named in App__FullOperatorEmployeeIds and no role row says Full. The {Count} operator(s) without a role row have the read-only GroupHead role; nothing in the console can be changed until the owner's employee id is named there (SEC-032).",
+                    operatorIds.Count(id => !profiled.ContainsKey(id)));
+            else if (namedFull.Length == 0)
+                startupLogger.LogWarning(
+                    "Operator roles: nobody is named in App__FullOperatorEmployeeIds; Full only through role rows: {FullByRow}. Operators without a row have the read-only GroupHead role (SEC-032).",
+                    string.Join(", ", fullByRow));
+            else
+                startupLogger.LogInformation(
+                    "Operator roles: {Operators} operator(s); named Full in configuration: {Named}; {Profiled} with a role row; the rest have the least role",
+                    operatorIds.Length, string.Join(", ", namedFull), profiled.Count);
+        }
+        catch (Exception ex)
+        {
+            startupLogger.LogWarning(ex, "Operator roles: could not be read at start");
+        }
+    }
+
     // Seed two default schedule templates ("Gündüz" / "Gecə") for any tenant that has none, so the
     // location form's picker is never empty. Idempotent (per-tenant "has any"); TenantId is set
     // explicitly so the auto-stamp leaves it, and IgnoreQueryFilters lets one pass cover every tenant.
@@ -772,12 +803,15 @@ app.Use(async (context, next) =>
     // Abadlıq's data — with several tenants live that is a login pool and a write target belonging
     // to someone else. Reject it here so it surfaces as a clear 400 instead of the wrong company's
     // rows (the tenant context would otherwise throw deeper in, as a 500).
+    // The operator console is the one exception (UnattributedRequest): a request to it names no company and is attributed
+    // only through its token, so unattributable there means the token is missing, expired or not good — and an operator
+    // session now runs out (SEC-005). 401, so the console sends the operator back to its sign-in instead of every panel
+    // saying «Məlumat yüklənmədi».
     if (!tenant.IsResolved
-        && context.Request.Path.StartsWithSegments("/api")
-        && !TenantOptional(context.Request.Path))
+        && UnattributedRequest.Answer(context.Request.Path, TenantOptional(context.Request.Path)) is { } refusal)
     {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await context.Response.WriteAsJsonAsync(new { error = "TenantUnresolved" });
+        context.Response.StatusCode = refusal.Status;
+        await context.Response.WriteAsJsonAsync(new { error = refusal.Error });
         return;
     }
 

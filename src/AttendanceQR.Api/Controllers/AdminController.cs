@@ -1682,13 +1682,10 @@ public class AdminController : ControllerBase
         employee.TokenVersion++;         // kill any session still holding the old PIN's token
         await _db.SaveChangesAsync();
 
-        // Clear the lockout for both identifiers they can log in with. No longer needs to guess at
-        // spellings ("0"+phone, +994…): LoginIdentity collapses every spelling of a number onto one
-        // key, which is the same key Login would have locked.
-        var tenantId = _db.CurrentTenantId;
-        _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-        if (employee.PhoneNumber is not null)
-            _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
+        // Clear every lock between them and a sign-in with the new PIN: each door's budget for both identifiers they can
+        // log in with — LoginIdentity collapses every spelling of a number onto one key, the same key Login would have
+        // locked — and the account's own budget (LoginLockout.Forget, SEC-006).
+        LoginLockout.Forget(_lockout, employee);
 
         return Ok(new { tempPin = pin });
     }
@@ -1878,7 +1875,6 @@ public class AdminController : ControllerBase
 
         var issued = new List<object>();
         var skipped = new List<object>();
-        var tenantId = _db.CurrentTenantId;
 
         foreach (var employee in employees)
         {
@@ -1915,9 +1911,7 @@ public class AdminController : ControllerBase
             employee.MustChangePin = true;
             employee.TokenVersion++;
 
-            _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-            if (employee.PhoneNumber is not null)
-                _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
+            LoginLockout.Forget(_lockout, employee);
 
             issued.Add(new
             {

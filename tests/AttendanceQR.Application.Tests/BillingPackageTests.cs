@@ -72,7 +72,8 @@ public class BillingPackageTests
         var tenant = new TenantContext();
         tenant.Resolve(TenantId);
         return new SuperAdminController(db, tenant, new Hasher(), new Jwt(),
-            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString() })
+            // The owner named Full in configuration (SEC-032: nobody is Full by default).
+            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString(), FullOperatorEmployeeIds = operatorId.ToString() })
         {
             ControllerContext = new ControllerContext
             {
@@ -82,6 +83,7 @@ public class BillingPackageTests
                     [
                         new Claim("sub", operatorId.ToString()),
                         new Claim("role", nameof(EmployeeRole.Admin)),
+                        new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
                     ], "test")),
                 },
             },

@@ -59,6 +59,10 @@ services:
       # because Compose only interpolates what this list mentions. (Same trap as TenantSeed__*.)
       # Employee ids allowed to manage tenants; empty = the super-admin screen does not exist.
       App__SuperAdminEmployeeIds: ${App__SuperAdminEmployeeIds:-}
+      # Which operators are Full (SEC-032). Empty = NOBODY is Full by default: the console only reads. Set it before deploying.
+      App__FullOperatorEmployeeIds: ${App__FullOperatorEmployeeIds:-}
+      # How long an operator-console sign-in lasts, in minutes (SEC-005; 720 = 12 hours).
+      Jwt__OperatorExpiryMinutes: ${Jwt__OperatorExpiryMinutes:-720}
       # Employee ids allowed to see the shared "Tapşırıqlar" board (allowlist, not a role).
       App__TaskBoardEmployeeIds: ${App__TaskBoardEmployeeIds:-}
       # Operator/system accounts kept OUT of the staff lists and the reports — "they're operators,
