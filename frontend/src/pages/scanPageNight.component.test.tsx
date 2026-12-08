@@ -721,6 +721,30 @@ describe('tonight after a finished morning, with no signal (08.12.2026, round 2 
     expect(world.enqueued).toHaveLength(1)
   })
 
+  it('the morning\'s exit AND tonight\'s arrival both in the queue: at work since 18:10, the next scan its exit (the review\'s last look, 2)', async () => {
+    // Read only at the end, the day stopped at the 17:51 exit and the night rule offered «Giriş et» at 21:00: that tap went
+    // out as a second arrival, the server closed the night at 21:00 with it, and the 08:00 exit opened a stray day.
+    vi.setSystemTime(new Date('2026-12-05T17:00:00Z')) // 21:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberShift(SUB, NIGHT_WORKER)
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: null } as never
+    rememberRecords(SUB, [morning], 'all')
+    rememberToday(SUB, morning)
+    world.today = 'offline'
+    world.line = 'down'
+    const arrival = '2026-12-05T14:10:00.000Z' // 18:10
+    world.queued = [DAY_OUT, arrival].map((t, i) => ({
+      clientScanId: `q-${i}`, qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: t, queuedAtMs: Date.parse(t), employeeId: SUB,
+    }))
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeNull()
+    expect(screen.getByText(/hələ çıxış etməmisiniz/).textContent).toContain('18:10')
+    expect(screen.getByRole('button', { name: 'Çıxış et' })).toBeTruthy()
+  })
+
   it('before it, the day reads finished — and «Yenə skan edin» still lets the person scan, the server to decide', async () => {
     vi.setSystemTime(new Date('2026-12-05T12:30:00Z')) // 16:30
     localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
