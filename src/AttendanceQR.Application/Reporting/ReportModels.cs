@@ -209,8 +209,10 @@ public sealed record PayrollRow(
     /// or a schedule changed since). Charged as before.</item>
     /// <item><c>DayOffOnWorkingDay</c> — a day recorded as a day off that today's schedule calls a working day: the
     /// branch's week, the rotation or the assigned shift changed after it was recorded, and the norm is today's.</item>
-    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over working days that have passed with no day
-    /// row (an account switched off, say): not charged. Unpaid leave still to come is the forecast's.</item>
+    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over <see cref="UnpaidLeaveWithoutDayRows"/>
+    /// working days that have passed with no day row (an account switched off, say): paid, not charged — the money is
+    /// read from the rows, as before PR #95. Unpaid leave still to come is the forecast's, which DOES count it as not
+    /// paid: the two part company only on these lines, so they say how many days. The owner's decision Q-19.</item>
     /// <item><c>MissingDayRows</c> — <see cref="MissingDayRows"/> working days up to today with no day row at all:
     /// paid, not charged, and printed «Q» by the tabel's calendar fallback. See docs/maas-tabel-uygunsuzlugu.md.</item>
     /// </list>
@@ -223,6 +225,10 @@ public sealed record PayrollRow(
     /// record to explain it (an unpaid leave, an account still being set up). Paid, never charged — see the
     /// <c>MissingDayRows</c> note.</summary>
     int MissingDayRows = 0,
+    /// <summary>Working days up to today, inside the period and the employment, that an unpaid leave on record covers
+    /// but that have no day row — see the <c>UnpaidLeaveWithoutDays</c> note. Paid, not charged; the count is there so
+    /// the accountant can deduct them by hand until the owner rules (decision list Q-19).</summary>
+    int UnpaidLeaveWithoutDayRows = 0,
     // The forecast — set only when the period runs past today, and never part of the figures above. The money fields
     // are what the WHOLE period comes to if every remaining working day is paid (today's figures plus the remaining
     // days), less unpaid leave already on record for them; null with no forecast or no salary.

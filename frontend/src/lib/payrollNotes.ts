@@ -34,9 +34,14 @@ export function isPayrollWarning(code: PayrollNoteCode): boolean {
  * The words for a note code; an unknown code (a newer backend) is shown as itself rather than dropped. Given the line,
  * a note with a count of its own says it — as the sheet does (ExcelReportExporter.PayrollNoteText(code, row)).
  */
-export function payrollNoteText(code: string, row?: Pick<PayrollRow, 'missingDayRows'>): string {
+export function payrollNoteText(
+  code: string,
+  row?: Pick<PayrollRow, 'missingDayRows' | 'unpaidLeaveWithoutDayRows'>,
+): string {
   if (code === 'MissingDayRows' && (row?.missingDayRows ?? 0) > 0)
     return `${row!.missingDayRows} iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın`
+  if (code === 'UnpaidLeaveWithoutDays' && (row?.unpaidLeaveWithoutDayRows ?? 0) > 0)
+    return `${row!.unpaidLeaveWithoutDayRows} keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın`
   return (PAYROLL_NOTE_TEXT as Record<string, string>)[code] ?? code
 }
 
@@ -59,16 +64,26 @@ export function unknownEmploymentCount(rows: Pick<PayrollRow, 'notes'>[]): numbe
  * never as money earned. Null for a period that is wholly past (the figures are simply the period's).
  */
 export function actualPeriodText(
-  report: Pick<PayrollReport, 'from' | 'to' | 'actualTo' | 'forecastFrom'>,
+  report: Pick<PayrollReport, 'from' | 'to' | 'actualTo' | 'forecastFrom'> & { rows?: unknown[] },
 ): string | null {
   if (!report.forecastFrom) return null
-  if (!report.actualTo)
+  if (!report.actualTo) {
+    // The lines are the people with day rows in the period, and a day still to come has none: a period that has not
+    // begun has no line to forecast. An empty forecast totalling 0 ₼ would read as «nothing to pay» — said instead.
+    if (!hasForecast(report))
+      return 'Dövr hələ başlamayıb — faktiki hesablama yoxdur. Proqnoz yalnız dövrdə davamiyyət qeydi olan işçilər üçün qurulur, ona görə başlamamış dövr üçün göstərilmir: ayın proqnozu üçün «Tam ay — proqnozla» seçin.'
     return `Dövr hələ başlamayıb — faktiki hesablama yoxdur. ${fmtDate(report.forecastFrom)} — ${fmtDate(report.to)} üçün yalnız proqnoz var (aşağıda, ayrıca).`
+  }
   return (
     `Faktiki hesablama: ${fmtDate(report.from)} — ${fmtDate(report.actualTo)} (bu günə qədər). Cədvəldəki məbləğlər yalnız bu ` +
     `günə qədər qazanılandır; ${fmtDate(report.forecastFrom)} — ${fmtDate(report.to)} üçün proqnoz aşağıda ayrıca göstərilir ` +
     `və bu məbləğlərə daxil deyil.`
   )
+}
+
+/** Whether the report has a forecast to show: it runs past today, and it has begun or has lines (the sheet's rule). */
+export function hasForecast(report: Pick<PayrollReport, 'actualTo' | 'forecastFrom'> & { rows?: unknown[] }): boolean {
+  return !!report.forecastFrom && (!!report.actualTo || (report.rows?.length ?? 0) > 0)
 }
 
 /**

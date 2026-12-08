@@ -121,6 +121,12 @@ public class PayrollReviewRegressionTests
         Assert.Equal(0, line.UnpaidWorkingDays);
         Assert.Contains("NoTerminationDate", line.Notes!);
         Assert.Contains("UnpaidLeaveWithoutDays", line.Notes!);
+        // How many: the working days 10–30 December (the 31st is a holiday). The forecast of the same line, asked before
+        // the leave began, left them unpaid — the actual cannot, with no row to read (the independent review, 2026-12):
+        // the count is what the accountant deducts by hand until the owner rules (decision list Q-19).
+        Assert.Equal(15, line.UnpaidLeaveWithoutDayRows);
+        Assert.StartsWith("15 keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür",
+            Sheet(await h.PayrollAsync(Dec1, Dec31))["Uzun Məzuniyyət"]["Qeyd"].GetText().Split("; ").Single(n => n.Contains("ödənişsiz məzuniyyət")));
     }
 
     [Fact]

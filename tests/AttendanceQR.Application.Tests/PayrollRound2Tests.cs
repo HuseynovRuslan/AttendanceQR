@@ -11,7 +11,8 @@ namespace AttendanceQR.Application.Tests;
 /// <list type="bullet">
 /// <item>the money is what has been earned up to today; a period running past it has a forecast BESIDE the figures,
 /// never in them;</item>
-/// <item>amounts are rounded once on the month's running count, so the halves of a month add up to the month;</item>
+/// <item>amounts are rounded once on the month's running count, so the halves of a month add up to the month — but for
+/// the one case the independent review found, pinned below: a half whose every paid day is charged;</item>
 /// <item>a working day that passed with no day row is paid, not charged — and said, because the tabel prints it «Q»;</item>
 /// <item>an employment period nobody entered is said on the line and at the top of the sheet, never guessed.</item>
 /// </list>
@@ -78,7 +79,47 @@ public class PayrollRound2Tests
         var forecast = Sheet(report, "Proqnoz");
         Assert.Equal(180d, forecast["Ay Ortası"]["Faktiki ödəniləcək (bu günə qədər)"].GetNumber());
         Assert.Equal(16d, forecast["Ay Ortası"]["Qalan iş günü"].GetNumber());
-        Assert.Equal(660d, forecast["Ay Ortası"]["Proqnoz: ödəniləcək"].GetNumber());
+        Assert.Equal(660d, forecast["Ay Ortası"]["Proqnoz (bütün dövr): ödəniləcək"].GetNumber());
+    }
+
+    [Fact]
+    public async Task The_forecast_sheet_says_its_money_is_the_whole_periods_the_actual_inside_it()
+    {
+        // The independent review (2026-12): the sheet read «proqnoz: 09.12 — 31.12» above 660 ₼ that is the WHOLE month
+        // — 180 earned and 480 to come — so «Faktiki» + «Proqnoz» added up to 840 for a 660 ₼ month.
+        using var h = InMemory();
+        var p = h.Person("Ay Ortası", hire: LongAgo);
+        h.Days(p, Dec1, Dec7);
+
+        var report = await h.PayrollAsync(Dec1, Dec31, Dec8Morning);
+        using var book = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report)));
+        var ws = book.Worksheet("Proqnoz");
+
+        Assert.Contains("Faktiki: 01.12.2026 — 08.12.2026; qalan günlər: 09.12.2026 — 31.12.2026", ws.Cell(3, 1).GetString());
+        Assert.Contains("bütün dövr üçündür — faktiki məbləğ və qalan günlər birlikdə", ws.Cell(3, 1).GetString());
+        Assert.Contains("qalan günlərdə işə başlayacaq işçi bu vərəqdə yoxdur", ws.Cell(4, 1).GetString());
+        Assert.Equal("Proqnoz (bütün dövr): hesablanan", ws.Cell(5, 8).GetString());
+        Assert.Equal("Proqnoz (bütün dövr): çıxılan", ws.Cell(5, 9).GetString());
+    }
+
+    [Fact]
+    public async Task A_period_that_has_not_begun_says_so_and_writes_no_empty_forecast()
+    {
+        // The lines are the people with day rows in the period, and a day still to come has none: January asked on 8
+        // December has no line at all. Its forecast was an empty sheet totalling 0.00 under «proqnoz var» — read as
+        // «nothing to pay». Now the sheet says why there is nothing, and no «Proqnoz» sheet is written.
+        using var h = InMemory();
+        var p = h.Person("Gələn Ay", hire: LongAgo);
+        h.Days(p, Dec1, Dec7);
+
+        var report = await h.PayrollAsync(new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 31), Dec8Morning);
+
+        Assert.Empty(report.Rows);
+        Assert.Null(report.ActualTo);
+        Assert.Equal(new DateOnly(2027, 1, 1), report.ForecastFrom);
+        using var book = new ClosedXML.Excel.XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report)));
+        Assert.False(book.TryGetWorksheet("Proqnoz", out _));
+        Assert.Contains("başlamamış dövr üçün proqnoz yoxdur", book.Worksheet("Maaş").Cell(3, 1).GetString());
     }
 
     [Fact]
@@ -144,6 +185,34 @@ public class PayrollRound2Tests
         Assert.Equal(whole.Payable, first.Payable + second.Payable);
         // The second half charges one absence too; the line says so.
         Assert.Equal(1, second.DeductedAbsentDays);
+    }
+
+    [Fact]
+    public async Task Halves_whose_second_half_is_all_charged_can_be_a_qepik_off_the_month_and_the_month_is_what_is_paid()
+    {
+        // Found by the independent review (2026-12), kept as it is and pinned so it stays known: 645.15 ₼ over 22 days,
+        // absent every working day from Thursday the 10th — fifteen. The month charges 645.15 × 15 ÷ 22 = 439.875 →
+        // 439.88 and pays 205.27. The first half pays 205.28; the second pays exactly nothing — every one of its paid
+        // days is charged, and its charge is capped at what it accrued (322.57, a qəpik under the running count's
+        // 322.58). So the halves pay 205.28 for a month that pays 205.27. Without the cap the second half would pay
+        // −0.01; on a «value of each day» count, two people with one absence each could be charged 29.32 and 29.33.
+        // No rounding has all three — decision list Q-6. The sheet and the screen say to pay by the month's own figure.
+        using var h = InMemory();
+        var p = h.Person("Yarımdan Sonra Yox", salary: 645.15m, hire: LongAgo);
+        h.Days(p, Dec1, Dec31, d => d >= new DateOnly(2026, 12, 10) && BranchWorkday(d) ? DailySummaryStatus.Absent : Routine(d));
+
+        var whole = await h.LineAsync(p);
+        var first = await h.LineAsync(p, Dec1, Dec15);
+        var second = await h.LineAsync(p, Dec16, Dec31);
+
+        Assert.Equal((645.15m, 439.88m, 205.27m), (whole.Accrued, whole.Deduction, whole.Payable));
+        Assert.Equal((322.58m, 117.30m, 205.28m), (first.Accrued, first.Deduction, first.Payable));
+        Assert.Equal((322.57m, 322.57m, 0m), (second.Accrued, second.Deduction, second.Payable));
+        // What is earned adds up exactly; the charge and the pay are a qəpik apart — never more for an absence on a
+        // working day.
+        Assert.Equal(whole.Accrued, first.Accrued + second.Accrued);
+        Assert.Equal(0.01m, Math.Abs(whole.Payable - (first.Payable + second.Payable)));
+        Assert.Equal(0.01m, Math.Abs(whole.Deduction - (first.Deduction + second.Deduction)));
     }
 
     [Fact]

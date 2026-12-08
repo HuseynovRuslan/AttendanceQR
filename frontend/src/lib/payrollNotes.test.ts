@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   absentCell,
   actualPeriodText,
+  hasForecast,
   isEmploymentUnknown,
   isPayrollWarning,
   monthBounds,
@@ -32,6 +33,13 @@ describe('payroll notes', () => {
     // Without the count (an older backend), the general sentence.
     expect(payrollNoteText('MissingDayRows')).toBe(PAYROLL_NOTE_TEXT.MissingDayRows)
     expect(payrollNoteText('MissingDayRows', { missingDayRows: 0 })).toBe(PAYROLL_NOTE_TEXT.MissingDayRows)
+  })
+
+  it('says how many days of a recorded unpaid leave went unrowed and uncharged (decision Q-19)', () => {
+    expect(payrollNoteText('UnpaidLeaveWithoutDays', { unpaidLeaveWithoutDayRows: 14 })).toBe(
+      '14 keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın',
+    )
+    expect(payrollNoteText('UnpaidLeaveWithoutDays')).toBe(PAYROLL_NOTE_TEXT.UnpaidLeaveWithoutDays)
   })
 })
 
@@ -64,9 +72,19 @@ describe('what the figures cover (round 2, item 1)', () => {
     expect(text).toContain('09.12.2026 — 31.12.2026 üçün proqnoz')
     expect(text).toContain('daxil deyil')
   })
-  it('says a period still to come has no actual figures at all', () => {
-    const text = actualPeriodText({ from: '2027-01-01', to: '2027-01-31', actualTo: null, forecastFrom: '2027-01-01' })
+  it('says a period still to come has no actual figures — and, with no line to forecast, no forecast either', () => {
+    // The lines are the people with day rows in the period; a period that has not begun has none (the review, 2026-12:
+    // it used to promise «yalnız proqnoz var (aşağıda)» above an empty forecast totalling 0 ₼).
+    const notStarted = { from: '2027-01-01', to: '2027-01-31', actualTo: null, forecastFrom: '2027-01-01', rows: [] }
+    const text = actualPeriodText(notStarted)
     expect(text).toContain('faktiki hesablama yoxdur')
+    expect(text).toContain('başlamamış dövr üçün göstərilmir')
+    expect(text).not.toContain('aşağıda')
+    expect(hasForecast(notStarted)).toBe(false)
+  })
+  it('shows a forecast whenever the period has begun and runs past today', () => {
+    expect(hasForecast({ actualTo: '2026-12-08', forecastFrom: '2026-12-09', rows: [] })).toBe(true)
+    expect(hasForecast({ actualTo: '2026-12-31', forecastFrom: null, rows: [{}] })).toBe(false)
   })
 })
 

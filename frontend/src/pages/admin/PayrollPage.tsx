@@ -15,6 +15,7 @@ import { formatMoney } from '../../lib/money'
 import {
   absentCell,
   actualPeriodText,
+  hasForecast,
   isEmploymentUnknown,
   isPayrollWarning,
   monthBounds,
@@ -60,6 +61,8 @@ export function PayrollPage() {
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [onlyUnknown, setOnlyUnknown] = useState(false)
+  /** The branch the shown report was loaded for ('' = all) — the select may have been changed since. */
+  const [loadedLocationId, setLoadedLocationId] = useState('')
 
   useEffect(() => {
     getMyLocations().then(({ status, data }) => {
@@ -72,8 +75,10 @@ export function PayrollPage() {
     setLoading(true)
     setReport(null)
     const { status, data } = await getPayroll(range.from, range.to, locationId || undefined)
-    if (status === 200 && data && 'rows' in data) setReport(data)
-    else if (status === 403) setError('İcazəniz yoxdur')
+    if (status === 200 && data && 'rows' in data) {
+      setReport(data)
+      setLoadedLocationId(locationId)
+    } else if (status === 403) setError('İcazəniz yoxdur')
     // InvalidRange: the end before the start, or more than a year.
     else if (status === 400) setError('Tarix aralığı yanlışdır: son tarix başlanğıcdan əvvəl ola bilməz, aralıq ən çox 1 il ola bilər')
     else setError('Hesabat yüklənmədi')
@@ -119,6 +124,10 @@ export function PayrollPage() {
       : report.rows
     : []
   const periodText = report ? actualPeriodText(report) : null
+  // One branch asked for, and lines with working days that have no row in it: somebody who moved branch mid-month is
+  // paid for their days at the other branch here too (the days count as unrecorded, and those are paid) — so both
+  // branches' tables carry the whole salary. Decision list Q-12; until then the payroll is checked across all branches.
+  const branchGaps = !!report && loadedLocationId !== '' && report.rows.some((r) => (r.missingDayRows ?? 0) > 0)
 
   return (
     <div>
@@ -167,9 +176,11 @@ export function PayrollPage() {
           tarixlərinə görə). Çıxılan = aylıq maaş × (icazəsiz qayıb + ödənişsiz məzuniyyətin iş günləri) ÷ norma;
           norma — ayın iş günləri, işçinin öz qrafikinə görə, bayramlar çıxılmaqla. Ödənişsiz məzuniyyətə düşən
           istirahət və bayram günləri tutulmur. Hər məbləğ ayın 1-dən yığılan günlər üzrə bir dəfə qəpiyə
-          yuvarlaqlaşdırılır, ona görə ayın hissələri ayın özünə bərabər toplanır. Bir neçə ayı əhatə edən aralıqda
-          hər ay öz norması ilə ayrıca hesablanıb toplanır. Əlavə saatlar Excel faylında ayrıca göstərilir, pula
-          çevrilmir.
+          yuvarlaqlaşdırılır: tam işlənmiş ay maaşın özüdür. Ayı hissələrlə (məs. avans 1–15, qalıq 16–31) ayrıca
+          hesablayanda hissələrin cəmi tam aydan fərqlənə bilər — hissənin bütün iş günləri tutulanda 1 qəpik, iş günü
+          olmayan gündə «Qayıb» olanda daha çox; yekun ödənişi tam ay hesabatı ilə yoxlayın. Bir neçə ayı əhatə edən
+          aralıqda hər ay öz norması ilə ayrıca hesablanıb toplanır. Əlavə saatlar Excel faylında ayrıca göstərilir,
+          pula çevrilmir.
         </p>
       </div>
 
@@ -193,6 +204,16 @@ export function PayrollPage() {
       {periodText && (
         <div className="fb fb-info" style={{ marginBottom: 12 }}>
           <span>{periodText}</span>
+        </div>
+      )}
+
+      {branchGaps && (
+        <div className="fb fb-warn" style={{ marginBottom: 12 }}>
+          <span>
+            <b>Filial seçilib.</b> Bəzi sətirlərdə bu filialda davamiyyət qeydi olmayan iş günləri var və onlar ödənilir.
+            Ay ərzində başqa filiala keçmiş işçinin o biri filialdakı günləri də belə sayılır — onun maaşı hər iki
+            filialın hesabatında tam görünə bilər. Ödənişdən əvvəl maaşı «Hamısı» ilə yoxlayın.
+          </span>
         </div>
       )}
 
@@ -347,7 +368,7 @@ export function PayrollPage() {
         </div>
       )}
 
-      {report?.forecastFrom && <PayrollForecast report={report} rows={rows} onlyUnknown={onlyUnknown} />}
+      {report && hasForecast(report) && <PayrollForecast report={report} rows={rows} onlyUnknown={onlyUnknown} />}
     </div>
   )
 }
@@ -362,10 +383,12 @@ function PayrollForecast({ report, rows, onlyUnknown }: { report: PayrollReport;
     <div className="card card-pad" style={{ marginTop: 20, borderStyle: 'dashed' }}>
       <div className="card-title">Proqnoz — faktiki hesablama deyil</div>
       <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
-        Proqnoz dövrü: {fmtDate(report.forecastFrom!)} — {fmtDate(report.to)}. Fərziyyə: qalan iş günlərinin hamısı
-        işlənəcək və ödəniləcək; qeydə alınmış ödənişsiz məzuniyyət çıxılır. Gələcək qayıb, xəstəlik, yeni məzuniyyət
-        və qrafik dəyişikliyi nəzərə alınmayıb. Proqnoz məbləğləri dövrün tamamı üçündür (faktiki + qalan günlər) və
-        yuxarıdakı cədvələ əlavə edilmir — ödəniş yuxarıdakı faktiki məbləğlərə görə aparılır.
+        Qalan günlər: {fmtDate(report.forecastFrom!)} — {fmtDate(report.to)}. «Proqnoz (bütün dövr)» məbləğləri bütün
+        dövr üçündür ({fmtDate(report.from)} — {fmtDate(report.to)}): faktiki məbləğ və qalan günlər birlikdə. Onları
+        faktiki məbləğlə toplamayın və yuxarıdakı cədvələ əlavə etməyin — ödəniş faktiki məbləğlərə görə aparılır.
+        Fərziyyə: qalan iş günlərinin hamısı işlənəcək və ödəniləcək; qeydə alınmış ödənişsiz məzuniyyət çıxılır.
+        Gələcək qayıb, xəstəlik, yeni məzuniyyət və qrafik dəyişikliyi nəzərə alınmayıb. Yalnız dövrdə artıq
+        davamiyyət qeydi olan işçilər daxildir — qalan günlərdə işə başlayacaq işçi burada yoxdur.
       </p>
       <div className="tbl-wrap tbl-center-nums tbl-cards">
         <table>
@@ -377,9 +400,9 @@ function PayrollForecast({ report, rows, onlyUnknown }: { report: PayrollReport;
               <th className="num">Faktiki ödəniləcək (bu günə qədər)</th>
               <th className="num" title="Bu gündən sonra, dövr və əmək müddəti daxilində qalan iş günləri">Qalan iş günü</th>
               <th className="num" title="Qalan iş günlərindən qeydə alınmış ödənişsiz məzuniyyətə düşənlər">o cümlədən ödənişsiz</th>
-              <th className="num">Proqnoz: hesablanan</th>
-              <th className="num">Proqnoz: çıxılan</th>
-              <th className="num">Proqnoz: ödəniləcək</th>
+              <th className="num">Proqnoz (bütün dövr): hesablanan</th>
+              <th className="num">Proqnoz (bütün dövr): çıxılan</th>
+              <th className="num">Proqnoz (bütün dövr): ödəniləcək</th>
             </tr>
           </thead>
           <tbody>
@@ -395,13 +418,13 @@ function PayrollForecast({ report, rows, onlyUnknown }: { report: PayrollReport;
                 </td>
                 <td data-label="Qalan iş günü" className="num mono">{r.forecastDays ?? 0}</td>
                 <td data-label="o cümlədən ödənişsiz" className="num mono">{r.forecastUnpaidDays ?? 0}</td>
-                <td data-label="Proqnoz: hesablanan" className="num mono" style={{ fontStyle: 'italic' }}>
+                <td data-label="Proqnoz (bütün dövr): hesablanan" className="num mono" style={{ fontStyle: 'italic' }}>
                   {azn(r.forecastAccrued)}
                 </td>
-                <td data-label="Proqnoz: çıxılan" className="num mono" style={{ fontStyle: 'italic' }}>
+                <td data-label="Proqnoz (bütün dövr): çıxılan" className="num mono" style={{ fontStyle: 'italic' }}>
                   {azn(r.forecastDeduction)}
                 </td>
-                <td data-label="Proqnoz: ödəniləcək" className="num mono" style={{ fontStyle: 'italic', fontWeight: 700 }}>
+                <td data-label="Proqnoz (bütün dövr): ödəniləcək" className="num mono" style={{ fontStyle: 'italic', fontWeight: 700 }}>
                   {azn(r.forecastPayable)}
                 </td>
               </tr>

@@ -567,6 +567,9 @@ export interface PayrollRow {
   /** Working days up to today with no day row and nothing on record to explain it: paid, not charged — the tabel
    *  prints them «Q». See the MissingDayRows note. */
   missingDayRows?: number
+  /** Working days up to today that a recorded unpaid leave covers but that have no day row (an account switched off,
+   *  say): paid, not charged — the UnpaidLeaveWithoutDays note, with its count. Decision list Q-19. */
+  unpaidLeaveWithoutDayRows?: number
   /** Set only when the period runs past today: working days after today that the forecast assumes are paid… */
   forecastDays?: number | null
   /** …of which an unpaid leave on record already covers these — forecast as not paid. */

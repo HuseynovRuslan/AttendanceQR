@@ -20,6 +20,7 @@ const net = vi.hoisted(() => ({
   history: [] as unknown[],
   putAnswer: null as unknown,
   putStatus: 200,
+  locations: [] as unknown[],
 }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
@@ -28,7 +29,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
     const method = options?.method ?? 'GET'
     net.calls.push({ path, method, body: options?.body })
     if (path.startsWith('/api/reports/payroll?')) return { status: 200, data: net.payroll(path) }
-    if (path === '/api/reports/my-locations') return { status: 200, data: [] }
+    if (path === '/api/reports/my-locations') return { status: 200, data: net.locations }
     if (path.endsWith('/employment-dates/history')) return { status: 200, data: net.history }
     if (path.endsWith('/employment-dates') && method === 'PUT') return { status: net.putStatus, data: net.putAnswer }
     return { status: 404, data: null }
@@ -49,6 +50,7 @@ beforeEach(() => {
   net.history = []
   net.putAnswer = null
   net.putStatus = 200
+  net.locations = []
 })
 afterEach(() => {
   cleanup()
@@ -112,8 +114,39 @@ describe('payroll page (round 2)', () => {
     expect(screen.getByText(/Faktiki hesablama: 01\.12\.2026 — 08\.12\.2026 \(bu günə qədər\)/)).toBeTruthy()
     // The forecast is the forecast's own table.
     expect(cell('Qalan iş günü')).toBe('16')
-    expect(cell('Proqnoz: ödəniləcək')).toBe(formatMoney(660))
+    expect(cell('Proqnoz (bütün dövr): ödəniləcək')).toBe(formatMoney(660))
     expect(cell('Faktiki ödəniləcək')).toBe(formatMoney(180))
+    // …and says the 660 is the whole month — the 180 inside it — so nobody adds the two (the review, 2026-12).
+    expect(screen.getByText(/faktiki məbləğ və qalan günlər birlikdə/)).toBeTruthy()
+  })
+
+  it('says a period that has not begun has nothing to show, instead of a forecast of 0 ₼', async () => {
+    net.payroll = (path) => report(path, {
+      rows: [], totalMonthlySalary: 0, totalPayable: 0, totalAccrued: 0,
+      actualTo: null, forecastFrom: '2027-01-01',
+      totalForecastAccrued: 0, totalForecastDeduction: 0, totalForecastPayable: 0,
+    })
+    render(<PayrollPage />)
+
+    await waitFor(() => expect(screen.getByText(/başlamamış dövr üçün göstərilmir/)).toBeTruthy())
+    expect(screen.queryByText('Proqnoz — faktiki hesablama deyil')).toBeNull()
+  })
+
+  it('warns that a branch on its own can pay a person who moved mid-month twice', async () => {
+    net.locations = [{ id: 'L1', name: 'Mərkəz' }]
+    net.payroll = (path) => report(path, { rows: [line({ notes: ['MissingDayRows'], missingDayRows: 11 })] })
+    render(<PayrollPage />)
+    await waitFor(() => expect(cell('Ödəniləcək')).toBe(formatMoney(180)))
+    // All branches: the gap is only the line's own note.
+    expect(screen.queryByText(/Filial seçilib\./)).toBeNull()
+
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Mərkəz' })).toBeTruthy())
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'L1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Yüklə' }))
+
+    await waitFor(() => expect(screen.getByText(/Filial seçilib\./)).toBeTruthy())
+    expect(payrollCalls().slice(-1)[0]).toContain('locationId=L1')
+    expect(screen.getByText(/maaşı hər iki filialın hesabatında tam görünə bilər/)).toBeTruthy()
   })
 
   it('warns about lines whose employment period nobody entered, and can show only those', async () => {

@@ -1629,6 +1629,7 @@ public sealed class ReportQueryService : IReportQueryService
                 Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId)),
                 Months: months,
                 MissingDayRows: calendar.MissingDayRows,
+                UnpaidLeaveWithoutDayRows: calendar.UnpaidWithoutDays,
                 ForecastDays: calendar.HasForecast ? calendar.Months.Sum(m => m.ForecastPaidDays) : null,
                 ForecastUnpaidDays: calendar.HasForecast ? calendar.Months.Sum(m => m.ForecastUnpaidDays) : null,
                 ForecastAccrued: forecast?.Accrued,

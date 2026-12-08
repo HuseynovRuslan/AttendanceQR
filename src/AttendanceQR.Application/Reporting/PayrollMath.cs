@@ -34,8 +34,14 @@ namespace AttendanceQR.Application.Reporting;
 /// month is «the amount up to its last day» less «the amount up to the day before it». So
 /// <list type="bullet">
 /// <item>a whole month is the salary itself, and an all-absent month charges exactly the salary;</item>
-/// <item>the pieces of a month — two halves, today's figure and the forecast's remaining days — add back up to the
-/// month to the qəpik;</item>
+/// <item>what the pieces of a month — two halves, today's figure and the forecast's remaining days — ACCRUE adds back
+/// up to the month to the qəpik, and so, nearly always, does what they charge and pay. Not always: a piece whose every
+/// paid day is charged pays exactly nothing (its charge is capped at what it accrued), and that cap can leave the
+/// pieces a qəpik off the month — 645.15 ₼ absent from the 10th of December is 205.27 for the month, 205.28 + 0.00 in
+/// halves; and a charged «Qayıb» on a day off (decision list Q-1) can push a piece's charge past what it accrued, by a
+/// day's pay. No rounding of a running count can have every piece add up, never pay below zero and keep the month
+/// at salary × days ÷ norm all at once (the independent review, 2026-12). The month's own figure is the one to pay
+/// by; the trade-off is the owner's decision Q-6;</item>
 /// <item>the daily rate is printed for information only. The first version charged rate × days, and the rate is
 /// itself rounded: 650 ÷ 22 = 29.55, and 22 × 29.55 = 650.10 — a 650 ₼ month absent throughout charged ten qəpik
 /// more than it earned (and a 640 ₼ one paid 0.02 ₼ for nothing). Two halves of 645.15 ₼ each rounded up to 322.58.</item>
