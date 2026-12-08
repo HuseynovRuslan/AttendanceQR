@@ -355,7 +355,9 @@ export function recomputeDays(from: string, to: string) {
 /** The reason is required since 2026-10-15 — one for the batch, written into each day's audit line. */
 export function closeOpenDays(recordIds: string[], reason: string) {
   // flexible: «Elastik qrafik» sessions left out — they have no shift end; each is closed by hand with its real time.
-  return apiRequest<{ closed: number; skipped: number; awaiting?: number; flexible?: number } | { error: string }>(
+  // implausible (DAT-001): days the shift's end would make longer than a day, or lay over another stretch — by hand too.
+  // busy (DAT-001): days whose person another write (a scan, another admin) held past the wait — left open, close again.
+  return apiRequest<{ closed: number; skipped: number; awaiting?: number; flexible?: number; implausible?: number; busy?: number } | { error: string }>(
     '/api/admin/attendance/close-open',
     { method: 'POST', body: { recordIds, reason } },
   )

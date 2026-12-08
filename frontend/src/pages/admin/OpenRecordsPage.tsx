@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
-import { AWAITING_APPROVAL, CORRECTION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
+import { AWAITING_APPROVAL, CORRECTION_ERROR, MAX_SPAN_HOURS, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { adminUpdateRecord, closeOpenDays, getOpenRecords, type OpenRecord } from '../../api/attendance'
 import { IconCheck, IconClock, IconX } from '../../components/icons'
 import { fmtDate, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
@@ -25,6 +25,10 @@ function defaultCheckout(checkInIso: string): string {
 }
 
 /** Why a close was refused, said plainly — «Bağlanmadı» alone sent a manager to the owner to ask. */
+/** DAT-001: a batch that ended on a busy person may have closed the days before it — the list is read again. */
+const BATCH_BUSY =
+  'Bir işçinin qeydləri bu an başqa əməliyyatla yazılırdı, ona görə bağlama yarımçıq qaldı. Siyahı yeniləndi — hələ açıq qalan günləri bir neçə saniyədən sonra yenidən bağlayın.'
+
 const CLOSE_ERROR: Record<string, string> = {
   OutOfScope: 'Bu günü siz bağlaya bilməzsiniz — admin bağlamalıdır',
   CheckOutInFuture: 'Çıxış vaxtı gələcəkdə ola bilməz',
@@ -98,6 +102,14 @@ export function OpenRecordsPage() {
 
     if (status !== 200 || !data || 'error' in data) {
       const code = data && typeof data === 'object' && 'error' in data ? String((data as { error: unknown }).error) : ''
+      if (code === 'PersonBusy') {
+        // DAT-001: the batch commits day by day, so a «busy» answer can come after some days were closed — never
+        // «nothing changed» here. The list is read again to show what is still open, and the choice starts over.
+        setPicked(new Set())
+        await load()
+        setError(BATCH_BUSY)
+        return
+      }
       setError(CLOSE_ERROR[code] ?? 'Bağlanmadı')
       return
     }
@@ -105,8 +117,12 @@ export function OpenRecordsPage() {
       [
         `${data.closed} gün bağlandı`,
         data.awaiting ? `${data.awaiting} gün (öz gününüz) təsdiqə göndərildi` : null,
-        data.skipped > 0 ? `${data.skipped} gün toxunulmadı (bugünkü və ya səlahiyyətdən kənar)` : null,
+        data.skipped > 0 ? `${data.skipped} gün toxunulmadı (bugünkü, hələ bitməyən növbə və ya səlahiyyətdən kənar)` : null,
         data.flexible ? `${data.flexible} sərbəst qrafikli sessiya toxunulmadı — çıxış saatını sətirdə əl ilə yazın` : null,
+        // DAT-001: the shift's end would have written an impossible day (over MAX_SPAN_HOURS, or over another stretch).
+        data.implausible ? `${data.implausible} gün toxunulmadı — növbənin sonu ilə bağlamaq ${MAX_SPAN_HOURS} saatdan uzun və ya başqa qeydlə üst-üstə düşən gün yaradardı; real çıxış saatını sətirdə yazın` : null,
+        // DAT-001: another write of that person's (a scan, another admin) held their days past the wait.
+        data.busy ? `${data.busy} gün toxunulmadı — həmin işçinin qeydləri bu an başqa əməliyyatla yazılırdı; bir neçə saniyədən sonra yenidən bağlayın` : null,
       ].filter(Boolean).join(' · '),
     )
     setPicked(new Set())

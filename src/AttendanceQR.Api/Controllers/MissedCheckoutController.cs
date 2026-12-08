@@ -116,11 +116,13 @@ public class MissedCheckoutController : ControllerBase
         if (record.AttendanceDate >= TodayLocal())
             return BadRequest(new { error = "NotPastDay" });
 
-        var checkOut = request.CheckOutAtUtc;
-        if (checkOut > DateTime.UtcNow)
-            return BadRequest(new { error = "CheckOutInFuture" });
-        if (checkOut <= record.CheckInAtUtc.Value)
-            return BadRequest(new { error = "CheckOutBeforeCheckIn" });
+        // DAT-001: the claimed time is held to the limits of any hand-typed one (ManualTimeRules) — not in the future,
+        // after the check-in, and at most a day after it. The approval asks again, with the person's other days; a
+        // claim of five days' work is refused here, where the person who typed it can still correct it.
+        var checkOut = ManualTimeRules.AsUtc(request.CheckOutAtUtc);
+        if (ManualTimeRules.Check(record.AttendanceDate, record.CheckInAtUtc, checkOut, DateTime.UtcNow, _timeZone,
+                judgeCheckInDay: false, zeroLengthAllowed: false) is { } error)
+            return BadRequest(new { error });
 
         // Cap reached — the employee must talk to the admin instead of self-reporting again.
         var monthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
