@@ -29,7 +29,7 @@ import { IconCamera, IconCheck, IconLaptop, IconPhone, IconX } from '../../compo
 import { useAuth } from '../../auth/AuthContext'
 import { useAccess, useHolds, useScopedRole } from '../../auth/AccessContext'
 import { listFailureText } from '../../lib/listFailure'
-import { AWAITING_APPROVAL, CORRECTION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
+import { AWAITING_APPROVAL, CORRECTION_ERROR, UNDO_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { PersonAccessCard } from '../../components/PersonAccessCard'
 import {
   activeRefusalText, getManagerEmployee, resetManagerEmployeePin, updateManagerEmployee, withActive,
@@ -340,7 +340,7 @@ export function EmployeeProfilePage() {
     setRecBusy(false)
     if (status === 200) void load()
     else if (status === 202) setRecNote(AWAITING_APPROVAL)
-    else setRecErr(correctionError(data, 'Çıxış silinmədi', CREATE_ERROR))
+    else setRecErr(correctionError(data, 'Çıxış silinmədi', { ...CREATE_ERROR, ...UNDO_ERROR }))
   }
 
   /**

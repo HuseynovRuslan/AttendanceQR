@@ -29,6 +29,8 @@ namespace AttendanceQR.Api.Controllers;
 // record from nothing, re-running face checks tenant-wide) keep their own Admin-only attributes.
 [Authorize(Roles = "Admin,Manager")]
 [Route("api/admin/attendance")]
+// DAT-001: a hand-written change that waited too long for the person's lock is answered «PersonBusy», not a 500.
+[PersonBusyRefusal]
 public class AdminAttendanceController : ControllerBase
 {
     private readonly AppDbContext _db;
@@ -38,9 +40,15 @@ public class AdminAttendanceController : ControllerBase
     private readonly ILogger<AdminAttendanceController> _logger;
     private readonly TimeZoneInfo _timeZone;
 
+    /// <summary>The wall clock. TimeProvider.System in production — the same value as DateTime.UtcNow — and pinned by a
+    /// test that needs a particular hour (the day written between 00:00 and 04:00 in Baku). Read where a day is created
+    /// by hand (Create); the rest of the controller reads DateTime.UtcNow, the same instant.</summary>
+    private readonly TimeProvider _clock;
+
     public AdminAttendanceController(
         AppDbContext db, IDailySummaryService dailySummaryService, IFaceMatchQueue faceQueue,
-        IPhotoStorageService photoStorage, ILogger<AdminAttendanceController> logger, AppOptions appOptions)
+        IPhotoStorageService photoStorage, ILogger<AdminAttendanceController> logger, AppOptions appOptions,
+        TimeProvider? clock = null)
     {
         _db = db;
         _dailySummaryService = dailySummaryService;
@@ -48,6 +56,7 @@ public class AdminAttendanceController : ControllerBase
         _photoStorage = photoStorage;
         _logger = logger;
         _timeZone = TimeZoneInfo.FindSystemTimeZoneById(appOptions.TimeZone);
+        _clock = clock ?? TimeProvider.System;
     }
 
     // GET /api/admin/attendance/open — records with a check-in but no check-out, from BEFORE today.
@@ -150,6 +159,11 @@ public class AdminAttendanceController : ControllerBase
         var (refusal, self) = await CorrectorAsync(record.EmployeeId, "OutOfScope");
         if (refusal is not null)
             return refusal;
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync), and
+        // the record is judged and changed as it stands now — not as it was read before the wait.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, HttpContext.RequestAborted);
+        if (!await ReloadedAsync(record))
+            return NotFound(new { error = "RecordNotFound" });
         var before = Times(record);
         var (beforeIn, beforeOut) = (record.CheckInAtUtc, record.CheckOutAtUtc);
 
@@ -157,10 +171,25 @@ public class AdminAttendanceController : ControllerBase
         if (location is null)
             return BadRequest(new { error = "LocationNotFound" });
 
-        var newCheckIn = request.CheckInAtUtc ?? record.CheckInAtUtc;
-        var newCheckOut = request.CheckOutAtUtc ?? record.CheckOutAtUtc;
+        // As instants, whatever zone the body wrote them in (ManualTimeRules.AsUtc). The edit screens send both times cut
+        // to the minute, whichever of them was changed: a sent time in the stored one's minute IS the stored one — not a
+        // move, so not judged again as one, and not shaved of the seconds the scan wrote (which put a stretch up to 59 s
+        // over the one before it).
+        static DateTime? Kept(DateTime? sent, DateTime? stored) =>
+            sent is DateTime t && ManualTimeRules.SameMinute(t, stored) ? stored : sent;
+        var requestedIn = Kept(ManualTimeRules.AsUtc(request.CheckInAtUtc), record.CheckInAtUtc);
+        var requestedOut = Kept(ManualTimeRules.AsUtc(request.CheckOutAtUtc), record.CheckOutAtUtc);
+        var newCheckIn = requestedIn ?? record.CheckInAtUtc;
+        var newCheckOut = requestedOut ?? record.CheckOutAtUtc;
 
-        if (!TryValidateTimes(newCheckIn, newCheckOut, out var error))
+        // DAT-001: a day the person could have worked — at most a day long, its check-in on its own date, over nobody
+        // else's stretch of theirs. Asked after the scope check (an out-of-scope caller learns nothing of the person's
+        // other days) and before the self-correction branch, so a request filed for approval is one that could apply.
+        // The stored check-in is judged only when this edit moves it.
+        if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                beforeIn, beforeOut, newCheckIn, newCheckOut, _timeZone,
+                judgeCheckInDay: requestedIn is not null && requestedIn != record.CheckInAtUtc,
+                ct: HttpContext.RequestAborted) is { } error)
             return BadRequest(new { error });
 
         var requesterId = User.EmployeeId();
@@ -170,17 +199,21 @@ public class AdminAttendanceController : ControllerBase
             SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.Update,
                 beforeIn, beforeOut, newCheckIn, newCheckOut, reason, awaitsApproval: true, ip);
             await _db.SaveChangesAsync();
+            await work.CommitAsync();
             return Accepted(new { status = "AwaitingApproval" });
         }
 
-        await ApplyTimesAsync(record, location, request.CheckInAtUtc, request.CheckOutAtUtc, requesterId);
+        await ApplyTimesAsync(record, location, requestedIn, requestedOut, requesterId);
         if (self == SelfCorrectionAnswer.Apply)
             SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.Update,
                 beforeIn, beforeOut, record.CheckInAtUtc, record.CheckOutAtUtc, reason, awaitsApproval: false, ip);
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], default);
 
         if (self is null)
-            await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip, $"{before} → {Times(record)}", reason);
+            await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
+                $"edited {record.AttendanceDate:yyyy-MM-dd}, {before} → {Times(record)}", reason);
+        // The change and its audit line in one commit, and the lock let go before the day's summary is rebuilt.
+        await work.CommitAsync();
 
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
 
@@ -226,12 +259,17 @@ public class AdminAttendanceController : ControllerBase
             .ToListAsync(ct);
 
         var closed = new List<AttendanceRecord>();
-        var ownClosed = new HashSet<Guid>();
         var skipped = 0;
         var awaiting = 0;
         // Flexible sessions left out — counted apart so the screen can say why («saatı əl ilə yazın»), not lumped
         // in with «bugünkü və ya səlahiyyətdən kənar».
         var flexible = 0;
+        // Days whose shift end would make an impossible day (DAT-001) — their own count, so the screen can say «close
+        // these by hand», not «outside your scope».
+        var implausible = 0;
+        // Days whose person another write held past the wait for their lock (DAT-001, ManualTimeGuard.TryLockPersonAsync):
+        // left open, to be closed again in a moment.
+        var busy = 0;
         var days = new HashSet<DateOnly>();
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
         SelfCorrectionVerdict? ownVerdict = null;
@@ -251,6 +289,18 @@ public class AdminAttendanceController : ControllerBase
             else if (!await LocationScopeRules.CanCorrectAttendanceAsync(_db, requesterId, User.Role(), record.EmployeeId, ct))
             { skipped++; continue; }
 
+            // DAT-001: this person's days are written by this request alone from here until the close and its audit line
+            // are committed (ManualTimeGuard.LockPersonAsync) — one person at a time, never the whole batch at once, so a
+            // scan waits for one close at most. Read again under the lock: a day a scan or another admin closed in the
+            // meantime is no longer open, and is left alone.
+            await using var work = await ManualTimeGuard.TryLockPersonAsync(_db, record.EmployeeId, ct);
+            // Another write of this person's held their days past the wait. The days before this one are already closed
+            // and committed, each with its line, so «PersonBusy — nothing changed» would be untrue: this day is left open,
+            // counted, and the batch goes on.
+            if (work is null) { busy++; continue; }
+            if (!await ReloadedAsync(record) || record.CheckInAtUtc is null || record.CheckOutAtUtc is not null)
+            { skipped++; continue; }
+
             var location = await _db.Locations.FirstOrDefaultAsync(l => l.Id == record.LocationId, ct);
             var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == record.EmployeeId, ct);
             if (location is null || employee is null) { skipped++; continue; }
@@ -262,10 +312,32 @@ public class AdminAttendanceController : ControllerBase
             var closeAt = ShiftEndUtc(shift, record.AttendanceDate, record.CheckInAtUtc!.Value);
             if (closeAt <= record.CheckInAtUtc) { skipped++; continue; }
 
+            // DAT-001: the shift's end is a time nobody typed, so it is held to the same limits as one that was. A night
+            // whose end has not come yet is still running — skipped like today. A stray arrival after midnight closed at
+            // the end of an overnight shift (a 31-hour day), or an end that lies over the person's next stretch, is not
+            // a forgotten check-out to close blind: it is left for a person to close with the real time.
+            if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                    record.CheckInAtUtc, null, record.CheckInAtUtc, closeAt, _timeZone, judgeCheckInDay: false, ct: ct) is { } refusal)
+            {
+                if (refusal == ManualTimeRules.CheckOutInFuture) skipped++;
+                else implausible++;
+                continue;
+            }
+            // Nor longer than the shift itself and an early arrival: the margin over 24 hours is for times somebody
+            // typed (a duty's handover), not for an end nobody did. A night worker's stray 07:00 scan would close at the
+            // next morning's 08:00 — 25 hours of a 12-hour night; a 24-hour duty begun at 07:45 still closes.
+            if (closeAt - record.CheckInAtUtc.Value > ShiftLength(shift.HoursOn(record.AttendanceDate)) + ManualTimeRules.ShiftEndMargin)
+            {
+                implausible++;
+                continue;
+            }
+
             if (self == SelfCorrectionAnswer.AwaitApproval)
             {
                 SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.CloseOpen,
                     record.CheckInAtUtc, null, record.CheckInAtUtc, closeAt, reason, awaitsApproval: true, ip);
+                await _db.SaveChangesAsync(ct);
+                await work.CommitAsync();
                 awaiting++;
                 continue;
             }
@@ -273,29 +345,27 @@ public class AdminAttendanceController : ControllerBase
             record.CheckOutAtUtc = closeAt;
             record.ManualByEmployeeId = requesterId; // written by hand, and attributed like any other
             if (self == SelfCorrectionAnswer.Apply)
-            {
                 SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.CloseOpen,
                     record.CheckInAtUtc, null, record.CheckInAtUtc, closeAt, reason, awaitsApproval: false, ip);
-                ownClosed.Add(record.Id);
-            }
+            await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+            // One audit row per record, exactly as a single edit writes — a batch must not be cheaper to audit than the
+            // twenty clicks it replaces. The batch's one reason goes on every row. One's own day already has its own line
+            // (SelfCorrection.Record). Committed with the close it describes: a batch cut short keeps every close it made,
+            // each with its line.
+            if (self is null)
+                await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
+                    $"closed at shift end {record.AttendanceDate:yyyy-MM-dd}, {Times(record.CheckInAtUtc, null)} → {Times(record)}", reason);
+            await work.CommitAsync();
             closed.Add(record);
             days.Add(record.AttendanceDate);
         }
 
         if (closed.Count == 0 && awaiting == 0)
-            return Ok(new { closed = 0, skipped, awaiting, flexible });
-
-        await PlanRebuilds.SaveWithNotesAsync(_db, days, ct);
-
-        // One audit row per record, exactly as a single edit writes — a batch must not be cheaper to
-        // audit than the twenty clicks it replaces. The batch's one reason goes on every row. One's own day
-        // already has its own line (SelfCorrection.Record).
-        foreach (var r in closed.Where(r => !ownClosed.Contains(r.Id)))
-            await WriteAuditAsync(r.EmployeeId, requesterId, r.Id, ip, $"closed at shift end, {Times(r)}", reason);
+            return Ok(new { closed = 0, skipped, awaiting, flexible, implausible, busy });
 
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, days, _logger);
 
-        return Ok(new { closed = closed.Count, skipped, awaiting, flexible });
+        return Ok(new { closed = closed.Count, skipped, awaiting, flexible, implausible, busy });
     }
 
     /// <summary>How many days one press may close. High enough for a month's backlog at a big company,
@@ -316,14 +386,14 @@ public class AdminAttendanceController : ControllerBase
         // A day whose scan came in AFTER its own shift end (a late arrival on a short shift) would
         // otherwise close before it opened. Fall back to the check-in itself plus the shift's length.
         if (utc <= checkInUtc)
-        {
-            var span = hours.End < hours.Start
-                ? (TimeOnly.MaxValue - hours.Start) + hours.End.ToTimeSpan()
-                : hours.End - hours.Start;
-            utc = checkInUtc.Add(span);
-        }
+            utc = checkInUtc.Add(ShiftLength(hours));
         return utc;
     }
+
+    /// <summary>How long a shift with these hours is, across midnight when it crosses it.</summary>
+    private static TimeSpan ShiftLength((TimeOnly Start, TimeOnly End) hours) => hours.End < hours.Start
+        ? (TimeSpan.FromDays(1) - hours.Start.ToTimeSpan()) + hours.End.ToTimeSpan()
+        : hours.End - hours.Start;
 
     // Open to a manager, scoped exactly as the edit beside it is.
     //
@@ -341,10 +411,19 @@ public class AdminAttendanceController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] AdminAttendanceCreateRequest request)
     {
-        if (request.Date > DateOnly.FromDateTime(DateTime.UtcNow))
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
+        // The company's date, as the scan files it (AttendanceController.Scan) — not the UTC one. Baku is four hours ahead
+        // of UTC, so between 00:00 and 04:00 the UTC calendar still reads yesterday, and the day that had just begun — a
+        // shift from 00:30, written at 02:00 for somebody who could not scan — was refused here as «in the future» (DAT-001,
+        // the owner's item of 08.12.2026). Every time written for it is still held to «not in the future» below.
+        if (request.Date > DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone)))
             return BadRequest(new { error = "DateInFuture" });
 
-        if (!TryValidateTimes(request.CheckInAtUtc, request.CheckOutAtUtc, out var error))
+        // DAT-001: the times on their own first — the check-in on the day being written, at most a day to the check-out.
+        // What needs the person's other days is asked below, once the caller is known to be allowed to see them.
+        var checkIn = ManualTimeRules.AsUtc(request.CheckInAtUtc);
+        var checkOut = ManualTimeRules.AsUtc(request.CheckOutAtUtc);
+        if (ManualTimeRules.Check(request.Date, checkIn, checkOut, nowUtc, _timeZone) is { } error)
             return BadRequest(new { error });
         if (CorrectionReason.Clean(request.Reason) is not { } reason)
             return BadRequest(new { error = CorrectionReason.Required });
@@ -361,20 +440,30 @@ public class AdminAttendanceController : ControllerBase
         if (location is null)
             return BadRequest(new { error = "LocationNotFound" });
 
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync). Two
+        // «Yarat» presses — a double-click, two admins — each found the day empty and each wrote it: one person, two
+        // records of the same hours, paid twice. Under the lock the second finds the first.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, request.EmployeeId, HttpContext.RequestAborted);
         if (await _db.AttendanceRecords.AnyAsync(r => r.EmployeeId == request.EmployeeId && r.AttendanceDate == request.Date))
             return Conflict(new { error = "RecordAlreadyExists" });
+
+        // DAT-001: not over a stretch of theirs on a neighbouring day, and not past a day for this one with its visits.
+        if (await ManualTimeGuard.CheckAsync(_db, request.EmployeeId, request.Date, null, null, null, checkIn, checkOut,
+                _timeZone, HttpContext.RequestAborted, nowUtc: nowUtc) is { } clash)
+            return BadRequest(new { error = clash });
 
         var requesterId = User.EmployeeId();
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
         if (self == SelfCorrectionAnswer.AwaitApproval)
         {
             SelfCorrection.Record(_db, request.EmployeeId, null, request.Date, SelfCorrection.Create,
-                null, null, request.CheckInAtUtc, request.CheckOutAtUtc, reason, awaitsApproval: true, ip);
+                null, null, checkIn, checkOut, reason, awaitsApproval: true, ip);
             await _db.SaveChangesAsync();
+            await work.CommitAsync();
             return Accepted(new { status = "AwaitingApproval" });
         }
 
-        var record = await NewRecordAsync(employee, location, request.Date, request.CheckInAtUtc, request.CheckOutAtUtc, requesterId);
+        var record = await NewRecordAsync(employee, location, request.Date, checkIn, checkOut, requesterId);
         _db.AttendanceRecords.Add(record);
         if (self == SelfCorrectionAnswer.Apply)
             SelfCorrection.Record(_db, record.EmployeeId, record.Id, request.Date, SelfCorrection.Create,
@@ -382,7 +471,9 @@ public class AdminAttendanceController : ControllerBase
         await PlanRebuilds.SaveWithNotesAsync(_db, [request.Date], default);
 
         if (self is null)
-            await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip, $"created {request.Date:yyyy-MM-dd} {Times(record)}", reason);
+            await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
+                $"created {request.Date:yyyy-MM-dd}, {Times(null, null)} → {Times(record)}", reason);
+        await work.CommitAsync();
 
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [request.Date], _logger);
 
@@ -411,6 +502,12 @@ public class AdminAttendanceController : ControllerBase
         var (refusal, self) = await CorrectorAsync(record.EmployeeId, "OutOfScope");
         if (refusal is not null)
             return refusal;
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync) —
+        // a scan can no longer open the later stretch between the questions below and the save — and the record is the
+        // one stored now.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, HttpContext.RequestAborted);
+        if (!await ReloadedAsync(record))
+            return NotFound(new { error = "RecordNotFound" });
 
         if (record.CheckOutAtUtc is not null)
         {
@@ -418,6 +515,9 @@ public class AdminAttendanceController : ControllerBase
             // same refusal, and the person asking can do something about it now.
             if (await AnotherStretchOpenAsync(record))
                 return Conflict(new { error = AnotherBlockOpen });
+            // DAT-001. The record is closed again by the person's next scan, and a scan's check-out judges no length.
+            if (await ReopenRefusalAsync(record, HttpContext.RequestAborted) is { } reopenRefusal)
+                return BadRequest(new { error = reopenRefusal });
 
             var before = Times(record);
             var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -426,6 +526,7 @@ public class AdminAttendanceController : ControllerBase
                 SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.ClearCheckout,
                     record.CheckInAtUtc, record.CheckOutAtUtc, record.CheckInAtUtc, null, reason, awaitsApproval: true, ip);
                 await _db.SaveChangesAsync();
+                await work.CommitAsync();
                 return Accepted(new { status = "AwaitingApproval" });
             }
             var beforeOut = record.CheckOutAtUtc;
@@ -441,12 +542,15 @@ public class AdminAttendanceController : ControllerBase
             }
             catch (DbUpdateException ex) when (IsSecondOpenStretch(ex))
             {
-                // The later stretch was opened between the check above and this save (a scan at that moment).
+                // The later stretch was opened between the check above and this save — by a writer that does not take the
+                // person's lock, since a scan or another correction now waits for this one.
                 return Conflict(new { error = AnotherBlockOpen });
             }
 
             if (self is null)
-                await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip, $"check-out cleared, {before} → {Times(record)}", reason);
+                await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
+                    $"check-out cleared {record.AttendanceDate:yyyy-MM-dd}, {before} → {Times(record)}", reason);
+            await work.CommitAsync();
             await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
         }
 
@@ -733,14 +837,25 @@ public class AdminAttendanceController : ControllerBase
         if (!await LocationScopeRules.CanManageEmployeeAsync(
                 _db, User.EmployeeId(), User.Role(), record.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync), and
+        // the record is the one stored now.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, ct);
+        if (!await ReloadedAsync(record))
+            return NotFound(new { error = "RecordNotFound" });
         if (record.VoidedAtUtc is null)
             return Conflict(new { error = "NotVoided" });
+        // DAT-001: restoring puts the record's hours back into its day, so it is held to what typing those times would be
+        // (the owner's item of 08.12.2026) — see RestoreRefusalAsync. Refused, nothing changes: the record stays voided.
+        if (await RestoreRefusalAsync(record, ct) is { } restoreRefusal)
+            return BadRequest(new { error = restoreRefusal });
 
         _db.AuditLogs.Add(new AuditLog
         {
             EmployeeId = record.EmployeeId,
             EventType = AuditEventType.RecordEditedByAdmin,
-            Reason = Cap($"Void reversed by {User.EmployeeId()}: {record.AttendanceDate:yyyy-MM-dd} "
+            // The hours that come back, with their dates and how long (DAT-001) — before the reasons, so the length cap
+            // can only ever shorten a reason.
+            Reason = Cap($"Void reversed by {User.EmployeeId()}: {record.AttendanceDate:yyyy-MM-dd}, {Times(record)} "
                          + $"(ləğvin səbəbi: {record.VoidReason}). Səbəb: {reason}"),
             IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
         });
@@ -749,6 +864,7 @@ public class AdminAttendanceController : ControllerBase
         record.VoidedByEmployeeId = null;
         record.VoidReason = null;
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+        await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
 
         return Ok(new { unvoided = recordId, date = record.AttendanceDate });
@@ -908,20 +1024,6 @@ public class AdminAttendanceController : ControllerBase
         return Ok(new { queued = ids.Count });
     }
 
-    private static bool TryValidateTimes(DateTime? checkIn, DateTime? checkOut, out string? error)
-    {
-        error = null;
-        var now = DateTime.UtcNow;
-        if (checkIn is not null && checkIn.Value > now) { error = "CheckInInFuture"; return false; }
-        if (checkOut is not null && checkOut.Value > now) { error = "CheckOutInFuture"; return false; }
-        if (checkIn is not null && checkOut is not null && checkOut.Value < checkIn.Value) { error = "CheckOutBeforeCheckIn"; return false; }
-        return true;
-    }
-
-    /// <summary>
-    /// One audit line per corrected record: who, which record, what changed and — required since 2026-10-15 —
-    /// why, in the corrector's own words.
-    /// </summary>
     // ─────────────────────────── one's own day (docs/strukturlar-ve-selahiyyetler.md §18) ───────────────────────────
 
     /// <summary>
@@ -1079,6 +1181,10 @@ public class AdminAttendanceController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OwnAttendance" });
         if (!(await SelfCorrection.ApproversAsync(_db, row.EmployeeId, ct)).Contains(me))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotAnApprover" });
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync): two
+        // approvers deciding the same request at once, or a decision beside an edit or a scan, are judged one after the
+        // other — the second finds the first's decision, or the day as the first left it.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, row.EmployeeId, ct);
         if (await _db.AttendanceSelfCorrections.AnyAsync(c => c.DecisionForId == id, ct))
             return Conflict(new { error = "AlreadyReviewed" });
 
@@ -1093,6 +1199,11 @@ public class AdminAttendanceController : ControllerBase
                 var home = employee is null ? null : await _db.Locations.FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
                 if (employee is null || home is null || row.CheckInAfterUtc is not DateTime checkIn)
                     return BadRequest(new { error = "EmployeeNotFound" });
+                // DAT-001, asked again now: the request was valid when filed, but the person's other days may have
+                // changed since. Refused, nothing is written and the request still waits — to be rejected or re-filed.
+                if (await ManualTimeGuard.RefusalAsync(_db, row.EmployeeId, row.AttendanceDate, null, null, null,
+                        checkIn, row.CheckOutAfterUtc, _timeZone, judgeCheckInDay: true, ct: ct) is { } refusal)
+                    return BadRequest(new { error = refusal });
                 var created = await NewRecordAsync(employee, home, row.AttendanceDate, checkIn, row.CheckOutAfterUtc, row.EmployeeId);
                 _db.AttendanceRecords.Add(created);
                 recordId = created.Id;
@@ -1110,6 +1221,9 @@ public class AdminAttendanceController : ControllerBase
                     // The request was filed while no other stretch was open; one may have opened since.
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });
+                    // DAT-001, asked at approval too: a request filed before the rule, or a day changed since, is held to it.
+                    if (await ReopenRefusalAsync(record, ct) is { } reopenRefusal)
+                        return BadRequest(new { error = reopenRefusal });
                     record.CheckOutAtUtc = null;
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
@@ -1118,6 +1232,13 @@ public class AdminAttendanceController : ControllerBase
                     var location = await _db.Locations.FirstOrDefaultAsync(l => l.Id == record.LocationId, ct);
                     if (location is null)
                         return BadRequest(new { error = "LocationNotFound" });
+                    // DAT-001, asked again at approval (see the creation above): the day as it would be once applied.
+                    var inChanged = row.CheckInAfterUtc != row.CheckInBeforeUtc;
+                    if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                            record.CheckInAtUtc, record.CheckOutAtUtc,
+                            inChanged ? row.CheckInAfterUtc : record.CheckInAtUtc, row.CheckOutAfterUtc ?? record.CheckOutAtUtc,
+                            _timeZone, judgeCheckInDay: inChanged && row.CheckInAfterUtc is not null, ct: ct) is { } refusal)
+                        return BadRequest(new { error = refusal });
                     await ApplyTimesAsync(record, location,
                         row.CheckInAfterUtc != row.CheckInBeforeUtc ? row.CheckInAfterUtc : null, row.CheckOutAfterUtc, row.EmployeeId);
                 }
@@ -1151,6 +1272,7 @@ public class AdminAttendanceController : ControllerBase
             // still waits and can be approved once the later stretch is closed, or rejected.
             return Conflict(new { error = AnotherBlockOpen });
         }
+        await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, _logger);
         return Ok(new { status = request.Approve ? "Approved" : "Rejected" });
     }
@@ -1186,6 +1308,11 @@ public class AdminAttendanceController : ControllerBase
         return Ok(new { needsApproval = tenant.SelfCorrectionNeedsApproval });
     }
 
+    /// <summary>
+    /// One audit line per corrected record: who (the corrector's id), which record, the day, the times before and after
+    /// with their dates (Times), and — required since 2026-10-15 — why, in the corrector's own words. The times come
+    /// before the reason, so the 1000-character cap can only ever shorten the reason.
+    /// </summary>
     private async Task WriteAuditAsync(Guid employeeId, Guid requesterId, Guid recordId, string? ip, string what, string reason)
     {
         _db.AuditLogs.Add(new AuditLog
@@ -1223,6 +1350,84 @@ public class AdminAttendanceController : ControllerBase
     private static bool IsSecondOpenStretch(DbUpdateException ex) =>
         ChangeRequestDesk.UniqueViolation(ex) == OneOpenPerDayIndex;
 
+    /// <summary>
+    /// DAT-001: the refusal for undoing this record's check-out, or null. A reopened record is closed by the person's
+    /// next scan, and a scan's check-out judges no length, so it is held to what a record left open by hand is:
+    /// <list type="bullet">
+    /// <item>its check-in on its own date, up to noon the day after (<see cref="ManualTimeRules.CheckInWindowUtc"/>) —
+    /// where every scan files one. A check-in typed onto the afternoon before is lawful while the record is closed (an
+    /// arrival before midnight); reopened, the day's scan would close it up to 36 hours on, the next morning's up to 48.</item>
+    /// <item>its claim — at work from its check-in until now, or until the latest anything but a person could still close
+    /// it if that comes first (<see cref="ManualTimeRules.LastScanCloseUtc"/>) — over none of the person's other
+    /// stretches, never more than before (<see cref="ManualTimeGuard.CheckAsync"/>). Undone under a later stretch, the
+    /// next scan closed it over that stretch: a morning reopened under the evening's block and closed by the 23:45 scan
+    /// was paid 16¾ hours for 5½. Ten days on the same: an OFFLINE scan is filed by its phone's clock, which the server
+    /// trusts <see cref="AttendanceController.OfflineTrustWindowHours"/> back, so a queued — or forged — scan stamped
+    /// 23:45 that day still closes it. A stretch past that reach (a day worker's next working day, a night worker's next
+    /// night) is nothing's to close over and refuses nothing; a record past the offline reach is closed by no scan at
+    /// all, only by a person, whose close is judged then — undoing it is left as it was.</item>
+    /// </list>
+    /// An accidental scan-out on the latest stretch passes both; for the rest the real check-out is typed instead. The
+    /// other order — the undo first, the later stretch typed after it — is refused where that stretch is typed, on the
+    /// record's own date: an open row claims its date until midnight against it (ManualTimeGuard). Past that midnight
+    /// (a night's morning scan, a flexible session, a field visit's check-out) only the undo itself is judged.
+    /// </summary>
+    /// <param name="counted">Whether the record counted in the day before this write: an undone check-out's did (what it
+    /// claimed is weighed against what it will claim); a voided record restored open did not (RestoreRefusalAsync), so
+    /// everything its claim lies over is new.</param>
+    private async Task<string?> ReopenRefusalAsync(AttendanceRecord record, CancellationToken ct, bool counted = true)
+    {
+        if (record.CheckInAtUtc is not DateTime checkIn)
+            return null;
+        if (!ManualTimeRules.CheckInBelongsTo(record.AttendanceDate, checkIn, _timeZone, staysOpen: true))
+            return ManualTimeRules.CheckInOutsideDay;
+        var now = DateTime.UtcNow;
+        var lastClose = ManualTimeRules.LastScanCloseUtc(record.AttendanceDate, checkIn, now, _timeZone);
+        if (lastClose < now.AddHours(-AttendanceController.OfflineTrustWindowHours))
+            return null;
+        return await ManualTimeGuard.CheckAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+            counted ? checkIn : null, counted ? record.CheckOutAtUtc : null, checkIn, null, _timeZone, ct,
+            openUntilUtc: lastClose);
+    }
+
+    /// <summary>
+    /// DAT-001: the refusal for un-voiding this record, or null (the owner's item of 08.12.2026). Restoring puts its hours
+    /// back into the day as surely as typing them would, so it is held to what typed times are — and a voided record
+    /// counted for nothing, so none of what it brings back is «already there»:
+    /// <list type="bullet">
+    /// <item>closed: one stretch of at most <see cref="ManualTimeRules.MaxSpanHours"/> hours, its check-in on its own date,
+    /// over none of the person's other stretches, a day of at most <see cref="ManualTimeRules.MaxDayHours"/> hours with
+    /// them and the day's field visits (<see cref="ManualTimeGuard.RefusalAsync"/>). A 72-hour row voided because it was
+    /// wrong is not paid again by a press of «restore»; nor is a stretch the day has since been given by hand or by scan.
+    /// Its times can be corrected first (the edit takes a voided record) and then restored.</item>
+    /// <item>open: what an undone check-out is held to (<see cref="ReopenRefusalAsync"/>) — the next scan closes it, and a
+    /// scan's check-out judges no length.</item>
+    /// </list>
+    /// What it does not ask is whether the face was the person's: that is the judgement being undone, and whoever undoes it
+    /// answers for it (the audit line names them).
+    /// </summary>
+    private async Task<string?> RestoreRefusalAsync(AttendanceRecord record, CancellationToken ct)
+    {
+        if (record.CheckInAtUtc is null)
+            return null;
+        if (record.CheckOutAtUtc is null)
+            return await ReopenRefusalAsync(record, ct, counted: false);
+        return await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+            null, null, record.CheckInAtUtc, record.CheckOutAtUtc, _timeZone, judgeCheckInDay: true, ct: ct);
+    }
+
+    /// <summary>
+    /// The entity read again from the database, under the person's lock (ManualTimeGuard.LockPersonAsync): whatever another
+    /// write committed while this one waited is what this one judges and changes, never a copy read before the wait. False
+    /// when it has been deleted meanwhile.
+    /// </summary>
+    private async Task<bool> ReloadedAsync(object entity)
+    {
+        var entry = _db.Entry(entity);
+        await entry.ReloadAsync(HttpContext.RequestAborted);
+        return entry.State != EntityState.Detached;
+    }
+
     /// <summary>The 403 for a correction to one's own day, or null when the day is somebody else's. Nobody —
     /// an admin included — corrects the day they are paid for (the owner, 2026-10-15).</summary>
     private IActionResult? OwnDay(Guid employeeId) =>
@@ -1230,8 +1435,10 @@ public class AdminAttendanceController : ControllerBase
             ? StatusCode(StatusCodes.Status403Forbidden, new { error = "OwnAttendance" })
             : null;
 
-    private static string Times(AttendanceRecord r) =>
-        $"{r.CheckInAtUtc:HH:mm}–{(r.CheckOutAtUtc is null ? "—" : r.CheckOutAtUtc.Value.ToString("HH:mm"))} UTC";
+    /// <summary>A record's times as every audit line here spells them: dates included, and how long (DAT-001).</summary>
+    private static string Times(AttendanceRecord r) => Times(r.CheckInAtUtc, r.CheckOutAtUtc);
+
+    private static string Times(DateTime? checkIn, DateTime? checkOut) => SelfCorrection.Times(checkIn, checkOut);
 
     /// <summary>The audit column holds 1000 characters; a long reason is cut, never refused at save time.</summary>
     private static string Cap(string text) => SafeText.Truncate(text, 1000);
