@@ -258,6 +258,111 @@ public class CompanyFeatureFlagsTests
         Assert.Equal(new[] { TenantFeatures.HourlyLeave }, Prop<IReadOnlyList<string>>(ok.Value!, "features"));
     }
 
+    // ---- the check-out's copy of the switches (CompanySwitches; owner's decision 4, 08.12.2026) -------------------
+    //
+    // A check-out used to read the company's switches every time, on a savepoint of its own inside the scan's
+    // transaction, to learn whether «Çıxış selfisi» applies. Now the answer is kept for half a minute per company.
+
+    [Fact]
+    public async Task A_check_out_asks_for_its_companys_switches_once_in_half_a_minute_and_each_company_for_its_own()
+    {
+        using var w = new AccessWorld();
+        await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.ExitFaceCheck);
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var reads = new SwitchReads();
+        using var a = w.Context(AccessWorld.TenantA);
+        using var b = w.Context(AccessWorld.TenantB);
+
+        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.Equal(1, reads.Count);
+
+        // The copy is per company: B, with nothing on, is asked for its own and never handed A's.
+        Assert.Equal("", (await CompanySwitches.EnabledAsync(b, cache, reads.Run)).Enabled);
+        Assert.Equal(2, reads.Count);
+        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+    }
+
+    [Fact]
+    public async Task A_change_made_past_the_console_waits_for_the_copy_to_run_out_the_consoles_is_seen_at_once()
+    {
+        using var w = new AccessWorld();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var reads = new SwitchReads();
+        using var a = w.Context(AccessWorld.TenantA);
+        Assert.Equal("", (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+
+        // Written straight into the database: the copy still says «nothing on» until it runs out (30 s).
+        await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.ExitFaceCheck);
+        Assert.Equal("", (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.Equal(TimeSpan.FromSeconds(30), CompanySwitches.KeptFor);
+
+        // What the console's switch does after its commit: the next check-out reads the list as it now is.
+        CompanySwitches.Forget(cache, AccessWorld.TenantA);
+        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.Equal(2, reads.Count);
+    }
+
+    [Fact]
+    public async Task A_read_that_failed_is_not_kept_nor_one_a_switch_overtook()
+    {
+        using var w = new AccessWorld();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var reads = new SwitchReads();
+        using var a = w.Context(AccessWorld.TenantA);
+
+        // The read failed (the scan's savepoint swallowed it): «nothing on» for this check-out, and nothing kept.
+        var (enabled, failed) = await CompanySwitches.EnabledAsync(a, cache, _ => Task.FromResult<Exception?>(new TimeoutException()));
+        Assert.Equal("", enabled);
+        Assert.IsType<TimeoutException>(failed);
+        await CompanySwitches.EnabledAsync(a, cache, reads.Run);
+        Assert.Equal(1, reads.Count);
+
+        // The console's switch lands while a check-out is reading the list: what that check-out read is not kept.
+        CompanySwitches.Forget(cache, AccessWorld.TenantA);
+        await CompanySwitches.EnabledAsync(a, cache, async read =>
+        {
+            await read();
+            CompanySwitches.Forget(cache, AccessWorld.TenantA);
+            return null;
+        });
+        await CompanySwitches.EnabledAsync(a, cache, reads.Run);
+        Assert.Equal(2, reads.Count);
+    }
+
+    [Fact]
+    public async Task The_operators_switch_is_seen_by_the_next_check_out_not_half_a_minute_later()
+    {
+        using var h = new ConsoleRig();
+        using var customer = h.CustomerContext();
+        var reads = new SwitchReads();
+        Assert.Equal("", (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled);
+
+        Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(true)));
+        Assert.True(TenantFeatures.IsEnabled(null, (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled,
+            TenantFeatures.ExitFaceCheck));
+
+        Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(false)));
+        Assert.False(TenantFeatures.IsEnabled(null, (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled,
+            TenantFeatures.ExitFaceCheck));
+        Assert.Equal(3, reads.Count);
+    }
+
+    /// <summary>The way a check-out makes its read, counted.</summary>
+    private sealed class SwitchReads
+    {
+        public int Count { get; private set; }
+
+        public async Task<Exception?> Run(Func<Task> read)
+        {
+            Count++;
+            await read();
+            return null;
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static TenantContext Tenant(Guid id)
@@ -303,17 +408,21 @@ public class CompanyFeatureFlagsTests
     private sealed class ConsoleRig : IDisposable
     {
         private static readonly Guid OperatorTenantId = Guid.Parse("00000000-0000-0000-0000-0000000000f1");
+        private readonly string _database = $"features-{Guid.NewGuid()}";
         public AppDbContext Db { get; }
         public SuperAdminController Controller { get; }
         public Guid OperatorId { get; } = Guid.NewGuid();
         public Guid CustomerId { get; } = Guid.NewGuid();
+
+        /// <summary>The server's one cache, as the console and the scan share it.</summary>
+        public IMemoryCache Cache { get; } = new MemoryCache(new MemoryCacheOptions());
 
         public ConsoleRig(OperatorRoleType? role = null, bool notOperator = false)
         {
             var tenant = new TenantContext();
             tenant.Resolve(OperatorTenantId);
             Db = new AppDbContext(
-                new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase($"features-{Guid.NewGuid()}").Options,
+                new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(_database).Options,
                 tenant);
             Db.Tenants.Add(new Tenant { Id = OperatorTenantId, Name = "Operator", Slug = "operator", DisplayName = "Operator", IsActive = true });
             Db.Tenants.Add(new Tenant { Id = CustomerId, Name = "Müştəri", Slug = "musteri", DisplayName = "Müştəri", IsActive = true });
@@ -327,13 +436,22 @@ public class CompanyFeatureFlagsTests
             Db.SaveChanges();
 
             Controller = new SuperAdminController(Db, tenant, new Hasher(), new Jwt(),
-                new AppOptions { SuperAdminEmployeeIds = notOperator ? Guid.NewGuid().ToString() : OperatorId.ToString(), TimeZone = "Asia/Baku" })
+                new AppOptions { SuperAdminEmployeeIds = notOperator ? Guid.NewGuid().ToString() : OperatorId.ToString(), TimeZone = "Asia/Baku" },
+                cache: Cache)
             {
                 ControllerContext = Ctx(OperatorId, "Admin"),
             };
         }
 
         public Tenant Customer() => Db.Tenants.AsNoTracking().Single(t => t.Id == CustomerId);
+
+        /// <summary>A request of the customer company's own — a scan's — on the same database.</summary>
+        public AppDbContext CustomerContext()
+        {
+            var tenant = new TenantContext();
+            tenant.Resolve(CustomerId);
+            return new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(_database).Options, tenant);
+        }
 
         public List<AuditLog> CompanyAudit() =>
             Db.AuditLogs.IgnoreQueryFilters().AsNoTracking()

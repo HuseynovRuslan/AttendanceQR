@@ -1,4 +1,5 @@
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Multitenancy;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
@@ -2072,25 +2073,17 @@ public class AttendanceController : ControllerBase
 
     /// <summary>
     /// What this check-out's exit selfie is: whether the check applies — the company has it on, and the person is not
-    /// exempt from photos — and then either the validated photo or the reason there is none. One read of the company's
-    /// switches, on a savepoint while the scan's transaction is open (LookupGuard): a read that fails costs this one exit
-    /// check, never the check-out.
+    /// exempt from photos — and then either the validated photo or the reason there is none. The company's switches come
+    /// from a 30-second copy (CompanySwitches; the operator's switch drops it at once), so a company without the module
+    /// pays no read of its own on every check-out. When the copy has to be read, the read runs on a savepoint while the
+    /// scan's transaction is open (LookupGuard): a read that fails costs this one exit check, never the check-out.
     /// </summary>
     private async Task<(bool Applies, byte[]? Bytes, string? Missing)> ExitPhotoAsync(Employee employee)
     {
         if (employee.PhotoExempt)
             return (false, null, null);
 
-        string? enabled = null;
-        async Task Read()
-        {
-            enabled = await _db.Tenants.AsNoTracking()
-                .Where(t => t.Id == _db.CurrentTenantId)
-                .Select(t => t.EnabledFeatures)
-                .FirstOrDefaultAsync();
-        }
-        var guard = LookupGuard();
-        var failed = guard is null ? await GuardedAsync(Read) : await guard(Read);
+        var (enabled, failed) = await CompanySwitches.EnabledAsync(_db, _cache, LookupGuard() ?? GuardedAsync);
         if (failed is not null)
         {
             _logger.LogWarning(failed, "Check-out: the company's switches could not be read; no exit face check this time");

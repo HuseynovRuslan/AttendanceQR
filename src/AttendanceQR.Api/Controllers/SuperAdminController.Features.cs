@@ -75,6 +75,10 @@ public partial class SuperAdminController
             $"{label} ({key}): {(wasOn ? "açıq" : "bağlı")} → {(request.Enabled ? "açıq" : "bağlı")}", ct);
         if (tx is not null)
             await tx.CommitAsync(ct);
+        // The check-out keeps the company's switches for 30 s (CompanySwitches): dropped here, after the commit, so the
+        // next check-out reads the list as it now is.
+        if (_cache is not null)
+            CompanySwitches.Forget(_cache, tenant.Id);
 
         return Ok(FeatureState(tenant, key, changed: true));
     }

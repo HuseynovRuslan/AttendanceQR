@@ -129,6 +129,78 @@ public class ExitFaceCheckPgTests
             (await check.Employees.AsNoTracking().SingleAsync(e => e.Id == rig.EmployeeId)).ReferencePhotoKey);
     }
 
+    [PgFact]
+    public async Task A_company_without_the_module_asks_for_its_switches_once_not_on_every_check_out()
+    {
+        // Owner's decision 4 (08.12.2026): a check-out in a company that has not switched «Çıxış selfisi» on read the
+        // company's switches every time — one statement, on a savepoint of its own inside the scan's transaction. Now it
+        // is asked once per half-minute per company (CompanySwitches), and the next check-out sends neither.
+        await using var rig = await CreateAsync();
+        var people = new[] { (Who: rig.EmployeeId, Phone: "device-fp-1"), (Who: rig.OtherEmployeeId, Phone: "device-fp-2") };
+        foreach (var (who, phone) in people)
+        {
+            await using var db = rig.Db();
+            Assert.Equal("CheckIn", Action(await rig.Controller(db, Morning, who).Scan(rig.Scan(Guid.NewGuid(), fingerprint: phone))));
+        }
+
+        // The server's one cache, shared by the two requests as production's singleton is.
+        var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var seen = new List<(int SwitchReads, int Savepoints)>();
+        foreach (var (who, phone) in people)
+        {
+            var reads = new SwitchReadCounter();
+            var savepoints = new SavepointCounter();
+            await using var db = rig.Db(reads, savepoints);
+            var answer = await rig.Controller(db, Evening, who, cache).Scan(rig.Scan(Guid.NewGuid(), fingerprint: phone));
+            Assert.Equal("CheckOut", Action(answer));
+            seen.Add((reads.Count, savepoints.Count));
+        }
+
+        Assert.Equal(1, seen[0].SwitchReads);
+        Assert.Equal(0, seen[1].SwitchReads);
+        Assert.Equal(seen[0].Savepoints - 1, seen[1].Savepoints);
+
+        // And nothing of the module was written by either: the check-outs are what they always were.
+        await using var check = rig.Db();
+        Assert.All(await check.AttendanceRecords.AsNoTracking().ToListAsync(), day =>
+        {
+            Assert.NotNull(day.CheckOutAtUtc);
+            Assert.Null(day.CheckOutFaceMatchStatus);
+            Assert.Null(day.CheckOutPhotoMissing);
+        });
+    }
+
+    /// <summary>Counts the reads of the company's switches (Tenants.EnabledFeatures) a request sends.</summary>
+    private sealed class SwitchReadCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"Tenants\"", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"EnabledFeatures\"", StringComparison.Ordinal))
+                Count++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    /// <summary>Counts the savepoints a request opens — the scan's guarded reads and writes, and EF's own in a save.</summary>
+    private sealed class SavepointCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult> CreatingSavepointAsync(
+            System.Data.Common.DbTransaction transaction, Microsoft.EntityFrameworkCore.Diagnostics.TransactionEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return base.CreatingSavepointAsync(transaction, eventData, result, cancellationToken);
+        }
+    }
+
     /// <summary>The rig's company with the module switched on, and its first employee checked in at 08:00.</summary>
     [PgFact]
     public async Task Resetting_a_persons_attendance_takes_their_waiting_selfies_and_nobody_elses()
