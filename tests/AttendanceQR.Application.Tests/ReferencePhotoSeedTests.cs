@@ -88,7 +88,8 @@ public class ReferencePhotoSeedTests
         };
         var pending = new PendingPhotoUpload
         {
-            TenantId = TenantId, RecordId = record.Id, EmployeeId = s.EmployeeId, Bytes = [1, 2, 3],
+            // A JPEG's leading bytes: something that is not a picture never becomes a reference (SEC-020).
+            TenantId = TenantId, RecordId = record.Id, EmployeeId = s.EmployeeId, Bytes = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3],
             NextAttemptUtc = DateTime.UtcNow.AddSeconds(-1),
         };
         db.AttendanceRecords.Add(record);
