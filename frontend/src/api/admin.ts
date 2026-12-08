@@ -569,6 +569,7 @@ export interface PayrollRow {
   overtimeHours: number
   earlyLeaveHours: number
   earlyArriveHours: number
+  /** The daily rate (salary ÷ the month's norm). 0 when the period spans months whose rates differ — see `months`. */
   perDay: number
   deduction: number
   payable: number
@@ -578,8 +579,75 @@ export interface PayrollRow {
   offlineSuspectDays?: number
   /** Of those, the days whose presence rests on a doubtful offline arrival alone — the only ones that could move money. */
   offlineDoubtfulPresenceDays?: number
-  /** The most the deduction would grow if those days were voided as false. NOT part of `payable`. */
+  /** How much less the line would pay if those days were voided as false (the line priced again). NOT part of `payable`. */
   offlineAtStake?: number
+  // ── Audit DAT-002 / DAT-003 (2026-12). `scheduledDays` above is now the working days the line PAYS for: inside the
+  //    period and inside the employment. Older backends omit everything below. ──
+  /** The person's working days in the WHOLE month(s) — the divisor («Ayda 22 iş günü»). */
+  normDays?: number
+  /** The salary earned for `scheduledDays`: the salary itself for a whole month, its share for a part. */
+  accrued?: number
+  /** Unpaid-leave days that were charged — working days only. `unpaidDays` keeps counting calendar days. */
+  unpaidWorkingDays?: number
+  /** Absences that were charged — those inside the employment. */
+  deductedAbsentDays?: number
+  /** «İşə qəbul» / «İşdən çıxma» as entered (yyyy-MM-dd); null when not. */
+  hireDate?: string | null
+  terminationDate?: string | null
+  /** What to look at before paying — see PAYROLL_NOTE_TEXT. */
+  notes?: PayrollNoteCode[] | null
+  /** Each calendar month of the period, priced on its own; the figures above are their sums. */
+  months?: PayrollMonthLine[] | null
+  // ── Round 2 (2026-12). The money above is what has been EARNED up to today; a period that runs past today carries a
+  //    forecast beside it, never inside it. Older backends omit everything below. ──
+  /** Working days up to today with no day row and nothing on record to explain it: paid, not charged — the tabel
+   *  prints them «Q». See the MissingDayRows note. */
+  missingDayRows?: number
+  /** Working days up to today that a recorded unpaid leave covers but that have no day row (an account switched off,
+   *  say): paid, not charged — the UnpaidLeaveWithoutDays note, with its count. Decision list Q-19. */
+  unpaidLeaveWithoutDayRows?: number
+  /** Set only when the period runs past today: working days after today that the forecast assumes are paid… */
+  forecastDays?: number | null
+  /** …of which an unpaid leave on record already covers these — forecast as not paid. */
+  forecastUnpaidDays?: number | null
+  /** The whole period as it stands if every remaining working day is paid (today's figures plus the rest). A
+   *  forecast, not money earned: never add it to `accrued`/`payable`. Null with no forecast or no salary. */
+  forecastAccrued?: number | null
+  forecastDeduction?: number | null
+  forecastPayable?: number | null
+}
+
+/** The backend's PayrollRow.Notes codes. */
+export type PayrollNoteCode =
+  | 'Prorated'
+  | 'NoHireDate'
+  | 'NoTerminationDate'
+  | 'WorkedOutsideEmployment'
+  | 'AbsentOutsideEmployment'
+  | 'CalendarNorm'
+  | 'AbsentOnNonWorkingDay'
+  | 'DayOffOnWorkingDay'
+  | 'UnpaidLeaveWithoutDays'
+  | 'EmploymentUnknown'
+  | 'MissingDayRows'
+
+/** One calendar month of a payroll line, on its own norm and daily rate. */
+export interface PayrollMonthLine {
+  year: number
+  month: number
+  normDays: number
+  paidDays: number
+  absentDays: number
+  unpaidWorkingDays: number
+  perDay: number
+  accrued: number
+  deduction: number
+  /** As on PayrollRow, for this month's part of the period; set only when the month runs past today. */
+  forecastDays?: number | null
+  forecastUnpaidDays?: number | null
+  forecastAccrued?: number | null
+  forecastDeduction?: number | null
+  forecastPayable?: number | null
 }
 
 export interface PayrollReport {
@@ -593,6 +661,16 @@ export interface PayrollReport {
   /** SEC-003 — see PayrollRow.offlineSuspectDays. Older backends omit. */
   totalOfflineSuspectDays?: number
   totalOfflineAtStake?: number
+  /** Σ accrued — what totalPayable is counted down from. Older backends omit. */
+  totalAccrued?: number
+  /** The last day the figures cover (yyyy-MM-dd): `to`, or the company's today when the period runs past it. Null
+   *  when the whole period is still to come. */
+  actualTo?: string | null
+  /** The forecast's first day when the period runs past today; null otherwise — and then every forecast field is. */
+  forecastFrom?: string | null
+  totalForecastAccrued?: number | null
+  totalForecastDeduction?: number | null
+  totalForecastPayable?: number | null
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */
@@ -839,6 +917,10 @@ export interface AdminEmployee extends AdminEmployeeRow {
   consentAcceptedAtUtc?: string | null
   /** The last time the account was switched off or back on, and by whom; null when none was recorded. */
   activationChange?: ActivationChange | null
+  /** «İşə qəbul tarixi» / «İşdən çıxma tarixi» (yyyy-MM-dd) — what the payroll prorates by. Entered by a person, set
+   *  only through `setEmploymentDates`; never derived from the account being activated or switched off. */
+  hireDate?: string | null
+  terminationDate?: string | null
   createdAtUtc: string
 }
 
@@ -996,6 +1078,41 @@ export function updateEmployee(id: string, payload: EmployeeUpdatePayload) {
     method: 'PUT',
     body: payload,
   })
+}
+
+/** The longest reason the backend accepts for a change of employment dates (EmploymentDatesAudit.MaxReasonLength). */
+export const EMPLOYMENT_DATES_REASON_MAX = 300
+
+/**
+ * PUT /api/admin/employees/{id}/employment-dates — the hire and leaving dates, on their own endpoint so that no
+ * `updateEmployee` caller has to carry them (the update request blanks whatever it is not sent). null = not entered.
+ * The dates move money (the payroll prorates by them), so a change needs a reason, and it is written to the audit log
+ * with both dates before and after and who made it. Saving the same dates again needs no reason and writes nothing.
+ * Errors: ReasonRequired, ReasonTooLong (with `max`), TerminationBeforeHire, DateOutOfRange, EmployeeNotFound.
+ */
+export function setEmploymentDates(id: string, hireDate: string | null, terminationDate: string | null, reason: string) {
+  return apiRequest<
+    { id: string; hireDate: string | null; terminationDate: string | null } | { error: string; max?: number }
+  >(`/api/admin/employees/${id}/employment-dates`, { method: 'PUT', body: { hireDate, terminationDate, reason } })
+}
+
+/** One recorded change of somebody's hire or leaving date, newest first. */
+export interface EmploymentDatesChange {
+  atUtc: string
+  /** Who made it, by name in the company; null when not known. */
+  byName: string | null
+  /** Made by the platform's support inside a support session. */
+  bySupport: boolean
+  hireFrom: string | null
+  hireTo: string | null
+  terminationFrom: string | null
+  terminationTo: string | null
+  reason: string
+}
+
+/** GET /api/admin/employees/{id}/employment-dates/history — every change of the dates, newest first. */
+export function getEmploymentDatesHistory(id: string) {
+  return apiRequest<EmploymentDatesChange[] | { error: string }>(`/api/admin/employees/${id}/employment-dates/history`)
 }
 
 export function deleteEmployee(id: string, force = false) {

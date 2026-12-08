@@ -131,15 +131,6 @@ public enum AuditEventType
     // phone or e-mail. See RoleChangeAudit.
     EmployeeRoleChanged = 44,
 
-    // 46 is taken on the unmerged offline-attendance branch (SEC-003, OfflineScanSuspicious). Written up here, not at the
-    // end, so the two can meet without a conflict.
-
-    // An admin cleared somebody's face-match reference photo — one person, or everyone at once (one row per person, one
-    // batch id). Written against the person, in the same save as the clear. Reason is JSON: who did it (and the operator
-    // behind a support session), the admin's own reason, the result, and the cleared picture's key with how its deletion
-    // from storage went — PhotoCleanupJob retries the ones that failed. See ReferencePhotoAudit.
-    ReferencePhotoReset = 47,
-
     // An account was switched off (deactivated) or back on: Employee.IsActive. Written against the person whose account
     // it is, in the same save as the change. Reason is JSON: which way, who did it (and the operator behind a support
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
@@ -151,5 +142,22 @@ public enum AuditEventType
     // date may have been set back. Written against the employee, in the scan's own commit; the reason is
     // «OfflineSuspicious|Giriş · gün … · telefon … · server … · why» (OfflineScanRules.Describe). Not a refusal: the
     // record stands and counts, and this row puts it on «Problemlər» until somebody checks it or voids it.
-    OfflineScanSuspicious = 46
+    OfflineScanSuspicious = 46,
+
+    // An admin cleared somebody's face-match reference photo — one person, or everyone at once (one row per person, one
+    // batch id). Written against the person, in the same save as the clear. Reason is JSON: who did it (and the operator
+    // behind a support session), the admin's own reason, the result, and the cleared picture's key with how its deletion
+    // from storage went — PhotoCleanupJob retries the ones that failed. See ReferencePhotoAudit.
+    ReferencePhotoReset = 47,
+
+    // Somebody's hire or leaving date («İşə qəbul» / «İşdən çıxma») changed — the dates the payroll prorates the salary
+    // by. Written against the person, in the same save as the change. Reason is JSON: both dates before and after, the
+    // reason the person who changed them gave, who did it (and the operator behind a support session), and the route
+    // and screen it came through. See EmploymentDatesAudit. 48, not the 47 its branch first had: two branches took 47,
+    // and the integration (integration/security-phase-0) gave this one the next free number before either was stored.
+    EmploymentDatesChanged = 48,
+
+    // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
+    // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
+    // pins every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in the audit log.
 }

@@ -248,6 +248,12 @@ public class ReportsController : ControllerBase
     public async Task<IActionResult> Payroll(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] Guid? locationId)
     {
+        // Priced day by day over every month the range touches, so a range is capped at a year (as «İşçi
+        // Statistikaları» is) and a reversed one is refused: an unbounded one was minutes of work for one request,
+        // and a year past 9999 a 500.
+        if (to < from || to.DayNumber - from.DayNumber > 366)
+            return BadRequest(new { error = "InvalidRange" });
+
         var (access, report) = await _reports.GetPayrollAsync(
             from, to, locationId, User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
 
@@ -265,6 +271,12 @@ public class ReportsController : ControllerBase
     public async Task<IActionResult> PayrollExport(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] Guid? locationId)
     {
+        // Priced day by day over every month the range touches, so a range is capped at a year (as «İşçi
+        // Statistikaları» is) and a reversed one is refused: an unbounded one was minutes of work for one request,
+        // and a year past 9999 a 500.
+        if (to < from || to.DayNumber - from.DayNumber > 366)
+            return BadRequest(new { error = "InvalidRange" });
+
         var (access, report) = await _reports.GetPayrollAsync(
             from, to, locationId, User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
 
