@@ -48,8 +48,8 @@ public partial class SuperAdminController : ControllerBase
     /// have to know about object storage; DI always supplies it in the running app.</param>
     /// <param name="email">Only the login invitation needs it. Absent (tests) behaves exactly like a
     /// server with no mail configured: nothing is sent and the console hands the invitation over by hand.</param>
-    /// <param name="cache">Only a feature switch needs it: to drop the check-out's 30-second copy of the company's
-    /// switches (CompanySwitches), so the switch is seen by the next check-out. Absent (tests), the copy runs out.</param>
+    /// <param name="cache">Only a feature switch needs it: to drop this server's 30-second copy of the company's «off»
+    /// (CompanySwitches), so a switch turned on is seen by the next check-out here. Absent (tests), the copy runs out.</param>
     public SuperAdminController(
         AppDbContext db,
         ITenantContext tenant,

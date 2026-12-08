@@ -258,49 +258,66 @@ public class CompanyFeatureFlagsTests
         Assert.Equal(new[] { TenantFeatures.HourlyLeave }, Prop<IReadOnlyList<string>>(ok.Value!, "features"));
     }
 
-    // ---- the check-out's copy of the switches (CompanySwitches; owner's decision 4, 08.12.2026) -------------------
+    // ---- the check-out's copy of the switches (CompanySwitches; owner's decisions 4 and 7, 08.12.2026) ------------
     //
     // A check-out used to read the company's switches every time, on a savepoint of its own inside the scan's
-    // transaction, to learn whether «Çıxış selfisi» applies. Now the answer is kept for half a minute per company.
+    // transaction, to learn whether «Çıxış selfisi» applies. Now a «no» is kept for half a minute per company. A «yes» is
+    // never kept: with more than one server, the operator's switch drops the copy only where it ran, and a «yes» kept on
+    // another server would go on taking exit selfies for up to half a minute after the module was switched off.
 
     [Fact]
-    public async Task A_check_out_asks_for_its_companys_switches_once_in_half_a_minute_and_each_company_for_its_own()
+    public async Task A_company_without_the_module_is_asked_once_in_half_a_minute_one_with_it_on_every_check_out()
     {
         using var w = new AccessWorld();
         await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.ExitFaceCheck);
+        // B has another module on, not this one: its «no» to the exit selfie is kept all the same.
+        await SetEnabledAsync(w, AccessWorld.TenantB, TenantFeatures.HourlyLeave);
         var cache = new MemoryCache(new MemoryCacheOptions());
         var reads = new SwitchReads();
         using var a = w.Context(AccessWorld.TenantA);
         using var b = w.Context(AccessWorld.TenantB);
 
-        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
-        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.False((await CompanySwitches.IsOnAsync(b, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.False((await CompanySwitches.IsOnAsync(b, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
         Assert.Equal(1, reads.Count);
 
-        // The copy is per company: B, with nothing on, is asked for its own and never handed A's.
-        Assert.Equal("", (await CompanySwitches.EnabledAsync(b, cache, reads.Run)).Enabled);
-        Assert.Equal(2, reads.Count);
-        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        // A, with the module on, is asked on every check-out — and the copy is per company: A is never handed B's «no».
+        Assert.True((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.True((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.Equal(3, reads.Count);
+
+        // And per switch: B's kept «no» to the exit selfie says nothing about B's own module, which is read as it is.
+        Assert.True((await CompanySwitches.IsOnAsync(b, cache, TenantFeatures.HourlyLeave, reads.Run)).On);
+        Assert.Equal(4, reads.Count);
+
+        // Only the enabled list is read, which cannot answer for an opt-OUT feature: asking for one is a mistake.
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            CompanySwitches.IsOnAsync(a, cache, TenantFeatures.Payroll, reads.Run));
     }
 
     [Fact]
-    public async Task A_change_made_past_the_console_waits_for_the_copy_to_run_out_the_consoles_is_seen_at_once()
+    public async Task A_switch_off_made_anywhere_is_obeyed_at_once_a_switch_on_past_the_console_within_half_a_minute()
     {
         using var w = new AccessWorld();
         var cache = new MemoryCache(new MemoryCacheOptions());
         var reads = new SwitchReads();
         using var a = w.Context(AccessWorld.TenantA);
-        Assert.Equal("", (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.False((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
 
-        // Written straight into the database: the copy still says «nothing on» until it runs out (30 s).
+        // Switched on straight in the database, past the console: the kept «no» stands until it runs out (30 s). The
+        // module starts late, never early.
         await SetEnabledAsync(w, AccessWorld.TenantA, TenantFeatures.ExitFaceCheck);
-        Assert.Equal("", (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
+        Assert.False((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
         Assert.Equal(TimeSpan.FromSeconds(30), CompanySwitches.KeptFor);
 
         // What the console's switch does after its commit: the next check-out reads the list as it now is.
         CompanySwitches.Forget(cache, AccessWorld.TenantA);
-        Assert.Equal(TenantFeatures.ExitFaceCheck, (await CompanySwitches.EnabledAsync(a, cache, reads.Run)).Enabled);
-        Assert.Equal(2, reads.Count);
+        Assert.True((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+
+        // Switched off straight in the database, with nothing forgotten anywhere: the very next check-out obeys it.
+        await SetEnabledAsync(w, AccessWorld.TenantA);
+        Assert.False((await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.Equal(3, reads.Count);
     }
 
     [Fact]
@@ -311,22 +328,23 @@ public class CompanyFeatureFlagsTests
         var reads = new SwitchReads();
         using var a = w.Context(AccessWorld.TenantA);
 
-        // The read failed (the scan's savepoint swallowed it): «nothing on» for this check-out, and nothing kept.
-        var (enabled, failed) = await CompanySwitches.EnabledAsync(a, cache, _ => Task.FromResult<Exception?>(new TimeoutException()));
-        Assert.Equal("", enabled);
+        // The read failed (the scan's savepoint swallowed it): «off» for this check-out, and nothing kept.
+        var (on, failed) = await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck,
+            _ => Task.FromResult<Exception?>(new TimeoutException()));
+        Assert.False(on);
         Assert.IsType<TimeoutException>(failed);
-        await CompanySwitches.EnabledAsync(a, cache, reads.Run);
+        await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run);
         Assert.Equal(1, reads.Count);
 
-        // The console's switch lands while a check-out is reading the list: what that check-out read is not kept.
+        // The console's switch lands while a check-out is reading the list: the «no» that check-out read is not kept.
         CompanySwitches.Forget(cache, AccessWorld.TenantA);
-        await CompanySwitches.EnabledAsync(a, cache, async read =>
+        await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, async read =>
         {
             await read();
             CompanySwitches.Forget(cache, AccessWorld.TenantA);
             return null;
         });
-        await CompanySwitches.EnabledAsync(a, cache, reads.Run);
+        await CompanySwitches.IsOnAsync(a, cache, TenantFeatures.ExitFaceCheck, reads.Run);
         Assert.Equal(2, reads.Count);
     }
 
@@ -336,18 +354,63 @@ public class CompanyFeatureFlagsTests
         using var h = new ConsoleRig();
         using var customer = h.CustomerContext();
         var reads = new SwitchReads();
-        Assert.Equal("", (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled);
+        Assert.False((await CompanySwitches.IsOnAsync(customer, h.Cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
 
         Assert.IsType<OkObjectResult>(
             await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(true)));
-        Assert.True(TenantFeatures.IsEnabled(null, (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled,
-            TenantFeatures.ExitFaceCheck));
+        Assert.True((await CompanySwitches.IsOnAsync(customer, h.Cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
 
         Assert.IsType<OkObjectResult>(
             await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(false)));
-        Assert.False(TenantFeatures.IsEnabled(null, (await CompanySwitches.EnabledAsync(customer, h.Cache, reads.Run)).Enabled,
-            TenantFeatures.ExitFaceCheck));
+        Assert.False((await CompanySwitches.IsOnAsync(customer, h.Cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
         Assert.Equal(3, reads.Count);
+    }
+
+    // ---- more than one server (owner's decision 7, 08.12.2026) ------------------------------------------------------
+    //
+    // Each server has a memory of its own over the one database. The console's switch runs on one of them, and drops
+    // only that one's copy.
+
+    [Fact]
+    public async Task Two_servers_a_switch_off_on_one_is_obeyed_by_the_others_very_next_check_out()
+    {
+        using var h = new ConsoleRig();                                     // server A: the console runs here (h.Cache)
+        using var customer = h.CustomerContext();
+        var serverB = new MemoryCache(new MemoryCacheOptions());           // server B: its own memory, the same database
+        var reads = new SwitchReads();
+
+        Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(true)));
+        // B's check-outs take exit selfies, each of them asking the database.
+        Assert.True((await CompanySwitches.IsOnAsync(customer, serverB, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.True((await CompanySwitches.IsOnAsync(customer, serverB, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+
+        // Switched off on A. A's Forget never reaches B's memory, and B's next check-out takes no selfie all the same.
+        Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(false)));
+        Assert.False((await CompanySwitches.IsOnAsync(customer, serverB, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.Equal(3, reads.Count);
+    }
+
+    [Fact]
+    public async Task Two_servers_a_switch_on_reaches_the_other_within_half_a_minute()
+    {
+        using var h = new ConsoleRig();
+        using var customer = h.CustomerContext();
+        var serverB = new MemoryCache(new MemoryCacheOptions());
+        var reads = new SwitchReads();
+
+        // B has answered «no», and keeps it.
+        Assert.False((await CompanySwitches.IsOnAsync(customer, serverB, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+
+        // Switched on at A: A's next check-out sees it at once. B's kept «no» stands until it runs out, so the module starts
+        // on B up to 30 s late — and nothing runs there that the company has not allowed.
+        Assert.IsType<OkObjectResult>(
+            await h.Controller.SetFeature(h.CustomerId, TenantFeatures.ExitFaceCheck, new TenantFeatureRequest(true)));
+        Assert.True((await CompanySwitches.IsOnAsync(customer, h.Cache, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.False((await CompanySwitches.IsOnAsync(customer, serverB, TenantFeatures.ExitFaceCheck, reads.Run)).On);
+        Assert.Equal(2, reads.Count);
+        Assert.Equal(TimeSpan.FromSeconds(30), CompanySwitches.KeptFor);
     }
 
     /// <summary>The way a check-out makes its read, counted.</summary>

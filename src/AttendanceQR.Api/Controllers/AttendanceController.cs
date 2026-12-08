@@ -2073,23 +2073,25 @@ public class AttendanceController : ControllerBase
 
     /// <summary>
     /// What this check-out's exit selfie is: whether the check applies — the company has it on, and the person is not
-    /// exempt from photos — and then either the validated photo or the reason there is none. The company's switches come
-    /// from a 30-second copy (CompanySwitches; the operator's switch drops it at once), so a company without the module
-    /// pays no read of its own on every check-out. When the copy has to be read, the read runs on a savepoint while the
-    /// scan's transaction is open (LookupGuard): a read that fails costs this one exit check, never the check-out.
+    /// exempt from photos — and then either the validated photo or the reason there is none. Whether the company has the
+    /// module comes from CompanySwitches: a «no» is kept for 30 seconds, so a company without the module pays no read of its
+    /// own on every check-out; a «yes» is read every time, so a module switched off is obeyed by the next check-out on every
+    /// server, not only the one the operator's switch ran on. The read runs on a savepoint while the scan's transaction is
+    /// open (LookupGuard): a read that fails costs this one exit check, never the check-out.
     /// </summary>
     private async Task<(bool Applies, byte[]? Bytes, string? Missing)> ExitPhotoAsync(Employee employee)
     {
         if (employee.PhotoExempt)
             return (false, null, null);
 
-        var (enabled, failed) = await CompanySwitches.EnabledAsync(_db, _cache, LookupGuard() ?? GuardedAsync);
+        var (on, failed) = await CompanySwitches.IsOnAsync(
+            _db, _cache, TenantFeatures.ExitFaceCheck, LookupGuard() ?? GuardedAsync);
         if (failed is not null)
         {
             _logger.LogWarning(failed, "Check-out: the company's switches could not be read; no exit face check this time");
             return (false, null, null);
         }
-        if (!TenantFeatures.IsEnabled(null, enabled, TenantFeatures.ExitFaceCheck))
+        if (!on)
             return (false, null, null);
 
         if (string.IsNullOrWhiteSpace(_exitAsk.Photo))

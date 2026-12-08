@@ -170,6 +170,56 @@ public class ExitFaceCheckPgTests
         });
     }
 
+    [PgFact]
+    public async Task Two_servers_a_module_switched_off_on_one_takes_no_selfie_at_the_others_next_check_out()
+    {
+        // Owner's decision 7 (08.12.2026): with more than one server each keeps its own copy, and the operator's switch can
+        // drop only the copy of the server it ran on. Had B kept the «on» it last read, its next check-out would have
+        // queued an exit selfie up to half a minute after the company switched the module off. Nothing keeps an «on».
+        await using var rig = await CheckedInWithTheModuleOnAsync();
+        var serverA = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        var serverB = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+
+        // B has been answering this company's check-outs with the module on.
+        await using (var db = rig.Db())
+            Assert.True((await AttendanceQR.Api.Multitenancy.CompanySwitches.IsOnAsync(
+                db, serverB, TenantFeatures.ExitFaceCheck, ReadNow)).On);
+
+        // The operator switches it off on A: the list written, A's copy dropped. B's memory is out of A's reach.
+        await using (var db = rig.Db())
+        {
+            (await db.Tenants.SingleAsync(t => t.Id == TenantId)).EnabledFeatures = null;
+            await db.SaveChangesAsync();
+        }
+        AttendanceQR.Api.Multitenancy.CompanySwitches.Forget(serverA, TenantId);
+
+        // B's very next check-out, with a selfie: the phone still had the module on in its own copy.
+        var reads = new SwitchReadCounter();
+        await using (var db = rig.Db(reads))
+        {
+            var answer = await rig.Controller(db, Evening, cache: serverB)
+                .Scan(rig.Scan(Guid.NewGuid(), photoBase64: Convert.ToBase64String(Selfie)));
+            Assert.Equal("CheckOut", Action(answer));
+            Assert.Null(Field(answer, "exitPhotoStored"));
+        }
+        Assert.Equal(1, reads.Count);
+
+        // The check-out is recorded as it always was; of the selfie nothing is kept, queued or compared.
+        await using var check = rig.Db();
+        var day = await check.AttendanceRecords.AsNoTracking().SingleAsync();
+        Assert.NotNull(day.CheckOutAtUtc);
+        Assert.Null(day.CheckOutFaceMatchStatus);
+        Assert.Null(day.CheckOutPhotoMissing);
+        Assert.Null(day.CheckOutPhotoKey);
+        Assert.Empty(await check.PendingCheckOutPhotos.AsNoTracking().ToListAsync());
+
+        static async Task<Exception?> ReadNow(Func<Task> read)
+        {
+            await read();
+            return null;
+        }
+    }
+
     /// <summary>Counts the reads of the company's switches (Tenants.EnabledFeatures) a request sends.</summary>
     private sealed class SwitchReadCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
     {

@@ -75,8 +75,9 @@ public partial class SuperAdminController
             $"{label} ({key}): {(wasOn ? "açıq" : "bağlı")} → {(request.Enabled ? "açıq" : "bağlı")}", ct);
         if (tx is not null)
             await tx.CommitAsync(ct);
-        // The check-out keeps the company's switches for 30 s (CompanySwitches): dropped here, after the commit, so the
-        // next check-out reads the list as it now is.
+        // The check-out keeps a company's «off» for 30 s, never an «on» (CompanySwitches): dropped here, after the commit,
+        // so a switch turned on is seen by this server's next check-out. Another server's kept «off» runs out within the
+        // 30 s; a switch turned off needs nothing dropped anywhere — no server keeps the «on» it would have to forget.
         if (_cache is not null)
             CompanySwitches.Forget(_cache, tenant.Id);
 
