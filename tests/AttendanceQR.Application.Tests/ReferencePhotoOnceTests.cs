@@ -417,7 +417,7 @@ public class ReferencePhotoOnceTests
         Assert.IsType<OkObjectResult>(await w.Attendance().SetMyReferencePhoto(new ReferencePhotoRequest(Jpeg)));
         var first = w.Row().ReferencePhotoKey!;
 
-        Assert.IsType<OkObjectResult>(await w.Admin().ResetReferencePhoto(w.EmployeeId));
+        Assert.IsType<OkObjectResult>(await w.Admin().ResetReferencePhoto(w.EmployeeId, new ReferenceResetRequest("Səhv üz")));
 
         Assert.Null(w.Row().ReferencePhotoKey);
         Assert.Contains(first, w.Store.Deleted);         // no face nobody uses stays in the bucket
@@ -433,7 +433,8 @@ public class ReferencePhotoOnceTests
         Assert.IsType<OkObjectResult>(await w.Attendance().SetMyReferencePhoto(new ReferencePhotoRequest(Jpeg)));
         var key = w.Row().ReferencePhotoKey!;
 
-        Assert.IsType<OkObjectResult>(await w.Admin().ResetAllReferencePhotos());
+        Assert.IsType<OkObjectResult>(
+            await w.Admin().ResetAllReferencePhotos(new ReferenceResetAllRequest("Quraşdırmada admin üzü", ExpectedCount: 1)));
 
         Assert.Null(w.Row().ReferencePhotoKey);
         Assert.Contains(key, w.Store.Deleted);

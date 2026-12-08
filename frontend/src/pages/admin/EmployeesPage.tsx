@@ -20,6 +20,7 @@ import {
   getEmployees,
   getEmployeeSelection,
   getEmployeeStats,
+  getReferencePhotoSummary,
   getSchedules,
   invite,
   reinviteEmployee,
@@ -69,6 +70,8 @@ import { employeeHistoryPrompt, employeeReferencedText, type EmployeeHistory, ty
 import { roleOptionName } from '../../lib/roleNames'
 import { useRoleLabels } from '../../lib/useRoleLabels'
 import { FREE_MODE, shiftOptionLabel } from '../../lib/shiftLabel'
+import { resetRefusalText } from '../../lib/referenceReset'
+import { ReferenceResetDialog } from './ReferenceResetDialog'
 import {
   IconAlert, IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconColumns,
   IconKey, IconMapPin, IconPhone, IconRefresh, IconSearch, IconSend, IconTrash, IconUserX, IconUsers, IconX,
@@ -425,6 +428,13 @@ export function EmployeesPage() {
   /** A manager's «Deaktiv et» / «Aktiv et» on one row, in flight. */
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [refBusy, setRefBusy] = useState(false)
+  // «Referansı sıfırla» dialog: one person (employee), or everyone (employee null, count from the server).
+  const [refDialog, setRefDialog] = useState<{
+    employee: AdminEmployeeRow | null
+    count: number
+    error: string | null
+    notice: string | null
+  } | null>(null)
   const [link, setLink] = useState<{ name: string; result: InviteResult } | null>(null)
   const [copied, setCopied] = useState(false)
   const [pinReset, setPinReset] = useState<{ name: string; pin: string } | null>(null)
@@ -996,26 +1006,68 @@ export function EmployeesPage() {
     }
   }
 
-  async function onResetReference(e: AdminEmployeeRow) {
-    // The cleared picture is deleted for good (AdminController.ResetReferencePhoto) — said here, before the tap.
-    if (!window.confirm(`"${e.fullName}" üçün referans şəkli sıfırlansın? Köhnə şəkil birdəfəlik silinir. İşçi növbəti dəfə öz telefonu ilə giriş edəndə yeni referans avtomatik yaranacaq.`)) return
-    setRefBusy(true)
+  // The cleared picture is deleted for good and the reset is written to the audit log with a reason
+  // (AdminController.ResetReferencePhoto, ReferencePhotoAudit) — so it is a dialog that asks for one, not a browser confirm.
+  function onResetReference(e: AdminEmployeeRow) {
     setError(null)
-    const { status } = await resetReferencePhoto(e.id)
-    setRefBusy(false)
-    if (status === 200) setOk(`"${e.fullName}" üçün referans sıfırlandı — növbəti girişdə yenilənəcək.`)
-    else setError('Referans sıfırlanmadı')
+    setRefDialog({ employee: e, count: 1, error: null, notice: null })
   }
 
+  // Everyone: the dialog shows how many people it touches, and the admin types that number back. The number goes to the
+  // server with the reset, which refuses a stale one (409 CountChanged) — then the dialog shows the new number to confirm.
   async function onResetAllReferences() {
-    if (!window.confirm('BÜTÜN işçilərin referans şəkli sıfırlansın? Köhnə şəkillər birdəfəlik silinir və geri qaytarılmır. Hər kəs növbəti dəfə öz telefonu ilə giriş edəndə referans avtomatik düzgün üzlə yenilənəcək.')) return
-    setRefBusy(true)
     setError(null)
-    const { status, data } = await resetAllReferencePhotos()
+    setRefBusy(true)
+    const { status, data } = await getReferencePhotoSummary()
     setRefBusy(false)
-    if (status === 200 && data && 'reset' in data)
+    if (status !== 200 || !data) {
+      setError('Referansı olan işçilərin sayı alınmadı')
+      return
+    }
+    if (data.withReference === 0) {
+      setOk('Referans şəkli olan işçi yoxdur — sıfırlanacaq heç nə yoxdur.')
+      return
+    }
+    setRefDialog({ employee: null, count: data.withReference, error: null, notice: null })
+  }
+
+  async function confirmReferenceReset(reason: string) {
+    if (!refDialog) return
+    setRefBusy(true)
+    if (refDialog.employee) {
+      const e = refDialog.employee
+      const { status, data } = await resetReferencePhoto(e.id, reason)
+      setRefBusy(false)
+      if (status === 200) {
+        setRefDialog(null)
+        setOk(`"${e.fullName}" üçün referans sıfırlandı — növbəti girişdə yenilənəcək.`)
+      } else {
+        setRefDialog({ ...refDialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
+      }
+      return
+    }
+    const { status, data } = await resetAllReferencePhotos(reason, refDialog.count)
+    setRefBusy(false)
+    if (status === 200 && data && 'reset' in data) {
+      setRefDialog(null)
       setOk(`${data.reset} işçinin referansı sıfırlandı — hərə növbəti girişdə yenilənəcək.`)
-    else setError('Referanslar sıfırlanmadı')
+      return
+    }
+    if (status === 409 && data && 'count' in data && typeof data.count === 'number') {
+      if (data.count === 0) {
+        setRefDialog(null)
+        setOk('Artıq referans şəkli olan işçi qalmayıb — heç nə sıfırlanmadı.')
+        return
+      }
+      setRefDialog({
+        ...refDialog,
+        count: data.count,
+        error: null,
+        notice: `İşçi sayı dəyişib: indi ${data.count} nəfərdir. Heç nə sıfırlanmadı — yeni sayı yazıb yenidən təsdiqləyin.`,
+      })
+      return
+    }
+    setRefDialog({ ...refDialog, error: resetRefusalText(data && 'error' in data ? data.error : undefined) })
   }
 
   async function openAttendance(e: AdminEmployeeRow) {
@@ -2078,6 +2130,18 @@ ${back}`,
             </button>
           </div>
         </form>
+      )}
+
+      {refDialog && (
+        <ReferenceResetDialog
+          name={refDialog.employee?.fullName ?? null}
+          count={refDialog.count}
+          busy={refBusy}
+          error={refDialog.error}
+          notice={refDialog.notice}
+          onCancel={() => setRefDialog(null)}
+          onConfirm={confirmReferenceReset}
+        />
       )}
 
       {/* attendance view/correction panel */}

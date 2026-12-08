@@ -1170,18 +1170,28 @@ export function resetEmployeeAttendance(id: string) {
   )
 }
 
-/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. */
-export function resetReferencePhoto(id: string) {
-  return apiRequest<{ id: string } | { error: string }>(`/api/admin/employees/${id}/reset-reference-photo`, {
+/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. The old picture is deleted,
+ *  and the reset is written to the audit log with the admin's `reason` (required, ≤ 300 characters). */
+export function resetReferencePhoto(id: string, reason: string) {
+  return apiRequest<{ id: string } | { error: string; max?: number }>(`/api/admin/employees/${id}/reset-reference-photo`, {
     method: 'POST',
+    body: { reason },
   })
 }
 
-/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). */
-export function resetAllReferencePhotos() {
-  return apiRequest<{ reset: number } | { error: string }>('/api/admin/employees/reset-all-reference-photos', {
-    method: 'POST',
-  })
+/** How many people a «reset everyone» would touch — shown to the admin, who types it back to confirm. */
+export function getReferencePhotoSummary() {
+  return apiRequest<{ withReference: number }>('/api/admin/employees/reference-photos/summary')
+}
+
+/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). `expectedCount` is the
+ *  number the admin confirmed; when it no longer matches, nothing is cleared and the answer is 409 `CountChanged` with
+ *  the current `count`. */
+export function resetAllReferencePhotos(reason: string, expectedCount: number) {
+  return apiRequest<{ reset: number } | { error: string; count?: number; max?: number }>(
+    '/api/admin/employees/reset-all-reference-photos',
+    { method: 'POST', body: { reason, expectedCount } },
+  )
 }
 
 // --- device changes --------------------------------------------------------

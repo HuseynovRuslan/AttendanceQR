@@ -156,11 +156,27 @@ public sealed class MinioPhotoStorageService : IPhotoStorageService
         // there is nothing to remove and calling S3 would only throw.
         if (keys.Count == 0 || string.IsNullOrWhiteSpace(_options.Endpoint))
             return 0;
+        var distinct = keys.Distinct(StringComparer.Ordinal).ToList();
+        var failed = await DeleteAsync(distinct, ct);
+        return distinct.Count - failed.Count;
+    }
 
-        var deleted = 0;
+    public async Task<IReadOnlyCollection<string>> DeleteObjectsReportingFailuresAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        // No endpoint configured: nothing was ever uploaded, so nothing is left behind either.
+        if (keys.Count == 0 || string.IsNullOrWhiteSpace(_options.Endpoint))
+            return Array.Empty<string>();
+        return await DeleteAsync(keys.Distinct(StringComparer.Ordinal).ToList(), ct);
+    }
+
+    /// <summary>Deletes <paramref name="keys"/> (already distinct); answers the ones the store refused.</summary>
+    private async Task<List<string>> DeleteAsync(IReadOnlyList<string> keys, CancellationToken ct)
+    {
+        var failed = new List<string>();
         // DeleteObjects takes at most 1000 keys per call. An employee with two years of daily
         // check-in selfies is past that on their own.
-        foreach (var batch in keys.Distinct(StringComparer.Ordinal).Chunk(1000))
+        foreach (var batch in keys.Chunk(1000))
         {
             var response = await _s3.DeleteObjectsAsync(new DeleteObjectsRequest
             {
@@ -169,15 +185,17 @@ public sealed class MinioPhotoStorageService : IPhotoStorageService
                 // Errors are what we want back; a list of every key that succeeded is noise.
                 Quiet = true
             }, ct);
-            deleted += batch.Length - (response.DeleteErrors?.Count ?? 0);
 
             foreach (var error in response.DeleteErrors ?? new List<DeleteError>())
+            {
                 _logger.LogWarning("PhotoStorage: could not delete '{Key}' — {Code} {Message}",
                     error.Key, error.Code, error.Message);
+                failed.Add(error.Key);
+            }
         }
 
-        _logger.LogInformation("PhotoStorage: deleted {Deleted}/{Total} requested objects", deleted, keys.Count);
-        return deleted;
+        _logger.LogInformation("PhotoStorage: deleted {Deleted}/{Total} requested objects", keys.Count - failed.Count, keys.Count);
+        return failed;
     }
 
     private async Task PutAsync(string key, byte[] bytes, CancellationToken ct)

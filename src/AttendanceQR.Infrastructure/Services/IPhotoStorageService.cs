@@ -55,4 +55,23 @@ public interface IPhotoStorageService
     /// half of these objects may already have aged out of the retention window.
     /// </summary>
     Task<int> DeleteObjectsAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the named objects and answers which of them could NOT be deleted — empty when every one is gone. A key
+    /// that was already gone counts as deleted (S3 answers a delete of a missing key with success), so a retry of a
+    /// delete that half-happened is harmless. Throws, like <see cref="DeleteObjectsAsync"/>, when the storage could not
+    /// be asked at all. Used where a failure must be written down and retried (ReferencePhotoAudit).
+    ///
+    /// The default can only read <see cref="DeleteObjectsAsync"/>'s count, so it says «all» or «not all»;
+    /// MinioPhotoStorageService names the keys.
+    /// </summary>
+    async Task<IReadOnlyCollection<string>> DeleteObjectsReportingFailuresAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        var distinct = keys.Distinct(StringComparer.Ordinal).ToList();
+        if (distinct.Count == 0)
+            return Array.Empty<string>();
+        var deleted = await DeleteObjectsAsync(distinct, ct);
+        return deleted >= distinct.Count ? Array.Empty<string>() : distinct;
+    }
 }

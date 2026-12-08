@@ -441,56 +441,94 @@ public class AdminController : ControllerBase
     // The cleared picture is deleted too. It used to be overwritten in place by the next seed; every
     // reference is an object of its own now (SEC-020, ReferencePhoto), so nothing would ever replace it,
     // and a face nobody uses must not stay in the bucket — the account-deletion page promises it goes.
-    // Best-effort and after the row is saved: a storage hiccup never undoes the reset.
+    //
+    // On the record (owner's decision of 07.12.2026): the admin gives a reason, and the reset writes an audit row in
+    // the same save as the clear — who, whose, when, why, and how the picture's deletion went (ReferencePhotoAudit).
+    // The deletion is after the commit and never undoes the reset; one that fails is retried nightly (PhotoCleanupJob).
     [Permission(AccessPermissions.EmployeesReferencePhoto)]
     [HttpPost("{id:guid}/reset-reference-photo")]
-    public async Task<IActionResult> ResetReferencePhoto(Guid id)
+    public async Task<IActionResult> ResetReferencePhoto(Guid id, [FromBody] ReferenceResetRequest? request)
     {
+        if (ReferenceResetReasonRefusal(request?.Reason, out var why) is { } refusal)
+            return refusal;
+
         var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == id, HttpContext.RequestAborted);
         if (employee is null)
             return NotFound(new { error = "EmployeeNotFound" });
 
         var cleared = employee.ReferencePhotoKey;
+        var hadReference = !string.IsNullOrEmpty(cleared) || employee.ReferencePhotoTakenAtUtc is not null;
         employee.ReferencePhotoKey = null;
         employee.ReferencePhotoTakenAtUtc = null;
+        var row = ReferencePhotoAudit.Add(_db, User, ClientIp(), employee.TenantId, employee.Id, cleared, hadReference, why,
+            ReferencePhotoAudit.Via.AdminReset, ReferencePhotoAudit.Actions.Reset, batch: null, count: 1);
+        // The clear and its row: one save, one transaction.
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
-        if (!string.IsNullOrEmpty(cleared))
-            await DeleteClearedReferencesAsync([cleared]);
+        await ReferencePhotoAudit.DeleteClearedAsync(_db, _photoStorage, [row], _logger, DateTime.UtcNow);
         return Ok(new { id = employee.Id });
     }
 
-    private async Task DeleteClearedReferencesAsync(IReadOnlyCollection<string> keys)
+    // GET /api/admin/employees/reference-photos/summary — how many people a «reset everyone» would touch: the number the
+    // admin is shown, types back, and sends with the reset (ResetAllReferencePhotos refuses a stale one).
+    [Permission(AccessPermissions.EmployeesReferencePhoto, AtCompany = true)]
+    [HttpGet("reference-photos/summary")]
+    public async Task<IActionResult> ReferencePhotoSummary()
     {
-        try
-        {
-            await _photoStorage.DeleteObjectsAsync(keys, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Reference reset: {Count} cleared picture(s) could not be deleted", keys.Count);
-        }
+        var withReference = await _db.Employees.CountAsync(e => e.ReferencePhotoKey != null, HttpContext.RequestAborted);
+        return Ok(new { withReference });
     }
 
     // Bulk version — clears every employee's reference selfie in one shot (e.g. all references were
     // seeded from the admin's face during setup). Each re-seeds on that employee's next check-in.
-    [Permission(AccessPermissions.EmployeesReferencePhoto)]
+    //
+    // Confirmed twice: the admin is shown how many people it touches and must send that number back; if it changed in
+    // between (a reference seeded or cleared meanwhile), nothing is cleared and the answer carries the new number to
+    // confirm again. Then the same record as ResetReferencePhoto, one row per person with one batch id, all in one save.
+    [Permission(AccessPermissions.EmployeesReferencePhoto, AtCompany = true)]
     [HttpPost("reset-all-reference-photos")]
-    public async Task<IActionResult> ResetAllReferencePhotos()
+    public async Task<IActionResult> ResetAllReferencePhotos([FromBody] ReferenceResetAllRequest? request)
     {
+        if (ReferenceResetReasonRefusal(request?.Reason, out var why) is { } refusal)
+            return refusal;
+        if (request?.ExpectedCount is not int expected || expected < 0)
+            return BadRequest(new { error = "ExpectedCountRequired" });
+
         var employees = await _db.Employees
             .Where(e => e.ReferencePhotoKey != null)
             .ToListAsync(HttpContext.RequestAborted);
-        var cleared = employees.Select(e => e.ReferencePhotoKey!).Where(k => k.Length > 0).ToList();
+        if (employees.Count != expected)
+            return Conflict(new { error = "CountChanged", count = employees.Count });
+        if (employees.Count == 0)
+            return Ok(new { reset = 0 });
+
+        var batch = Guid.NewGuid();
+        var ip = ClientIp();
+        var rows = new List<AuditLog>(employees.Count);
         foreach (var e in employees)
         {
+            var cleared = e.ReferencePhotoKey;
             e.ReferencePhotoKey = null;
             e.ReferencePhotoTakenAtUtc = null;
+            rows.Add(ReferencePhotoAudit.Add(_db, User, ip, e.TenantId, e.Id, cleared, hadReference: true, why,
+                ReferencePhotoAudit.Via.AdminResetAll, ReferencePhotoAudit.Actions.ResetAll, batch, employees.Count));
         }
+        // Every clear and every row: one save, one transaction.
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
         // Deleted as well — see ResetReferencePhoto.
-        if (cleared.Count > 0)
-            await DeleteClearedReferencesAsync(cleared);
+        await ReferencePhotoAudit.DeleteClearedAsync(_db, _photoStorage, rows, _logger, DateTime.UtcNow);
         return Ok(new { reset = employees.Count });
+    }
+
+    /// <summary>The admin's reason for a reference reset, cleaned (ReferencePhotoAudit.CleanReason) — or the refusal when
+    /// there is none, or it is longer than the audit row keeps.</summary>
+    private IActionResult? ReferenceResetReasonRefusal(string? reason, out string why)
+    {
+        why = ReferencePhotoAudit.CleanReason(reason) ?? "";
+        if (why.Length == 0)
+            return BadRequest(new { error = "ReasonRequired" });
+        if (why.Length > ReferencePhotoAudit.MaxReasonLength)
+            return BadRequest(new { error = "ReasonTooLong", max = ReferencePhotoAudit.MaxReasonLength });
+        return null;
     }
 
     [Permission(AccessPermissions.EmployeesCreate, AtCompany = true)]
