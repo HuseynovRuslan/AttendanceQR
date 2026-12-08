@@ -180,10 +180,11 @@ Qeydin bu cür kənara qoyulmasının səbəbləri və şərtləri:
   Bu, daha geniş dəyişiklikdir.
 - **Niyə axşam vaxtı ilə bağlanmır:** bu, qaydanın düzəltmək üçün yazıldığı xətanın özüdür (yatılan saatlar ödənərdi).
 - **Gecənin girişi eyni skanda açılmalıdır.** Bu gün silmədən sonra olduğu kimi, `CheckInAsync` birbaşa çağırılmalıdır.
-  `MayOpenNightAfterMorningBlock` qaydasına güvənmək olmaz: o, ikinci bloku yalnız 12:00-dan əvvəl bağlanmış səhər
-  blokundan sonra açır. 12:00-dan sonra bağlanmış səhər bloku axşam gəlişini `AlreadyCompleted` ilə rədd etdirir. Bu
-  bugünkü davranış testlə bağlanıb:
-  `…What_a_fix_has_to_reckon_with_a_morning_closed_after_noon_turns_the_evening_arrival_away`.
+  O vaxtkı `MayOpenNightAfterMorningBlock` qaydası ikinci bloku yalnız 12:00-dan əvvəl bağlanmış səhər blokundan sonra
+  açırdı, 12:00-dan sonra bağlanmış səhər bloku isə axşam gəlişini `AlreadyCompleted` ilə rədd etdirirdi. *(08.12.2026, 2-ci
+  tur: sahibin göstərişi ilə düzəldildi — `MayOpenNightAfterMorningBlocks` bağlanma saatına baxmır, günün bütün blokları səhər
+  başlayıb bağlanıbsa, gecəni açır; `/me/today` da eyni qaydanı soruşur. Test:
+  `…A_morning_closed_after_noon_no_longer_turns_the_evening_arrival_away`.)*
 - **Gözləyən «çıxışı unutdum» təsdiqlənə bilməlidir.** Bu gün `AdminMissedCheckoutController.Approve` çıxışı yalnız açıq
   qeydə yazır. Kənara qoyulmuş qeydi də qəbul etməli və tələb olunan vaxtı DAT-001 qoruyucusu ilə yazmalıdır.
 

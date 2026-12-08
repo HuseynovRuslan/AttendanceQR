@@ -246,6 +246,48 @@ export function openAfterQueuedExit(day: TodayState, flexible: boolean, now: Dat
   return day.night === true && companyHour(now) >= NIGHT_MORNING_BEFORE
 }
 
+/** How long before a shift its arrival is taken — the server's SplitShiftRules.EarlyToleranceHours, in minutes. */
+const EARLY_TOLERANCE_MIN = 2 * 60
+
+/** Minutes since midnight in company time. */
+function companyMinutes(now: Date): number {
+  minuteFormat ??= new Intl.DateTimeFormat('en-GB', { timeZone: COMPANY_TZ, hour: 'numeric', minute: 'numeric', hour12: false })
+  const parts = minuteFormat.formatToParts(now)
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24
+  return hour * 60 + Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+}
+let minuteFormat: Intl.DateTimeFormat | null = null
+
+/** "HH:mm" or "HH:mm:ss" as minutes since midnight; NaN when it is not one. */
+function hmMinutes(hm: string): number {
+  const [h, m] = hm.split(':').map(Number)
+  return h! * 60 + (m ?? 0)
+}
+
+/**
+ * The server's NightScanRules.MayOpenNightAfterMorningBlocks, read on the phone (08.12.2026, round 2 — the independent
+ * review's re-check): a night worker's day whose stretches all BEGAN before noon and are all closed takes tonight's
+ * arrival from the shift's early tolerance on (two hours before it, never before noon). /me/today says so when it is
+ * asked — but its answer holds for the moment it was given: heard at 13:00, or replaced by the phone's own close of the
+ * 17:51 exit, it read «finished» at 18:10 with no signal, the camera stayed shut and tonight was never scanned, not even
+ * into the queue. Read with the person's own hours (the profile's): where today's plan says otherwise the server judges
+ * the scan anyway — and keeps it for a person when it cannot open a stretch — so a wrong guess here costs a scan kept,
+ * never a scan lost.
+ */
+export function nightMayOpenNow(facts: DayFacts | null, now: Date = new Date()): boolean {
+  if (!facts?.shiftStart || !facts.shiftEnd || facts.isFlexible) return false
+  // "HH:mm" compares correctly as text — the server's own test: End < Start is a night.
+  if (!(facts.shiftEnd < facts.shiftStart)) return false
+  const start = hmMinutes(facts.shiftStart)
+  if (!Number.isFinite(start) || start < NIGHT_MORNING_BEFORE * 60) return false
+  const nowMin = companyMinutes(now)
+  if (nowMin < NIGHT_MORNING_BEFORE * 60 || nowMin < start - EARLY_TOLERANCE_MIN) return false
+  const today = companyDate(now)
+  const rows = facts.records.filter((r) => r.attendanceDate === today && !r.isFieldDay && r.checkInAtUtc)
+  return rows.length > 0
+    && rows.every((r) => !!r.checkOutAtUtc && companyHour(new Date(r.checkInAtUtc!)) < NIGHT_MORNING_BEFORE)
+}
+
 /** How queued taps are read — the facts beyond today's own state that decide what the server will make of them. */
 export interface PendingRules {
   /** Last night's stretch as of a moment (nightShiftState / flexibleSessionState asked about that moment). Without

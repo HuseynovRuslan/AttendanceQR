@@ -16,7 +16,7 @@ export function keptWhy(r: KeptScanRow): string {
     case 'AfterNightClosed':
       return 'Gecə növbəsi bu səhər artıq bağlanmışdı — bu, ondan sonrakı səhər skanıdır.'
     case 'OutOfOrder':
-      return 'Oflayn skan qeyddəki girişdən ƏVVƏL edilib — çox vaxt əsl gəliş budur.'
+      return 'Oflayn skan qeyddəki girişdən ƏVVƏL edilib — bu, ya həmin qeydin əsl gəlişidir, ya da ondan əvvəlki ayrıca blok.'
     case 'EarlyExitUnconfirmed':
       return 'Girişdən az sonra oflayn skan; işçi «çıxıram» təsdiqləməyib. Qeyd açıq qalıb — real çıxış idisə, «Çıxış et».'
     case 'LongSessionUnanswered':

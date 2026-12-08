@@ -1833,8 +1833,9 @@ public class AttendanceController : ControllerBase
     /// session's reach:
     ///   • inside the cool-off of one's arrival or exit — the double tap of that event, which is on the books;
     ///   • inside a closed session — kept for a person (InsideDay);
-    ///   • a session beginning after it — kept for a person (OutOfOrder): most often this is that session's earlier
-    ///     arrival, and a person makes it so with one decision.
+    ///   • a session beginning after it the same day — kept for a person (OutOfOrder): that session's earlier arrival, or a
+    ///     stretch of its own before it; a person decides. A session on the next day does not hold it back (a queued
+    ///     night is closed by its own queued exit).
     /// </summary>
     private async Task<IActionResult?> FlexibleQueuedScanClashAsync(Employee employee, DateOnly today, DateTime nowUtc, string? ip)
     {
@@ -1863,7 +1864,10 @@ public class AttendanceController : ControllerBase
         }
 
         var around = near.FirstOrDefault(r => r.CheckInAtUtc <= nowUtc && r.CheckOutAtUtc >= nowUtc);
-        var later = near.FirstOrDefault(r => r.CheckInAtUtc > nowUtc);
+        // A session recorded LATER THE SAME DAY is what the new one would be closed over. One on the next day is not: a
+        // queued night (22:00 → 06:00, sent after the next morning's live session) is closed by its own queued exit, as it
+        // always was — keeping it would leave a whole night for a person to write by hand (re-review, round 2).
+        var later = near.FirstOrDefault(r => r.CheckInAtUtc > nowUtc && r.AttendanceDate == today);
         var related = around ?? later;
         if (related is null)
             return null;

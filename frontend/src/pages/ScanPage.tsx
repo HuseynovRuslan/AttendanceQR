@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 // html5-qrcode itself is imported dynamically (see loadScanner) so its ~150 kB (gzipped) of QR-decoder
 // code stays OUT of the eager bundle every employee downloads to reach Login/Home. It is prefetched
@@ -25,7 +25,7 @@ import { enqueueScan, isServerUnavailable, scansFor, type QueuedScan } from '../
 import { mayPassOutsideFence, qrlessRoute, recallFence, recallFreeHours, recallQrless, rememberFence, rememberFreeHours, rememberQrless } from '../lib/qrless'
 import { decodeJwt } from '../lib/jwt'
 import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
-import { companyDate, dayRules, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
+import { companyDate, dayRules, nightMayOpenNow, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
 import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '../lib/chunkLoad'
@@ -429,7 +429,14 @@ export function ScanPage() {
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const [result, setResult] = useState<Card | null>(null)
-  const [today, setToday] = useState<TodayInfo>({ kind: 'loading' })
+  const [today, setTodayState] = useState<TodayInfo>({ kind: 'loading' })
+  // «Yenə skan et» on a finished day (08.12.2026, round 2 — no real scan lost in silence): the person says they came back,
+  // the scan goes to the server, which opens a stretch by its rules or keeps the scan for a person. Once asked for, a
+  // later answer that the day is finished must not shut the camera under them.
+  const scanAnywayRef = useRef(false)
+  const setToday = useCallback((info: TodayInfo) => {
+    setTodayState(scanAnywayRef.current && info.kind === 'completed' ? { kind: 'none', again: true } : info)
+  }, [])
   // Read by the scan itself: the camera callback is created once per camera session, and the day it
   // decides by must be the current one, not the one it was born with.
   const todayRef = useRef<TodayInfo>(today)
@@ -1009,7 +1016,14 @@ export function ScanPage() {
    * when it gave one, now or earlier today; undefined when there is none to be had.
    */
   function withQueued(info: TodayInfo, queued: QueuedScan[], answer?: AttendanceRecord | null): TodayInfo {
-    if (info.kind === 'loading' || info.kind === 'completed') return info
+    if (info.kind === 'loading') return info
+    if (info.kind === 'completed') {
+      // «Finished» by an answer heard earlier — or by the phone's own close of this evening's exit — while a night worker's
+      // day takes tonight's arrival from now on (lib/att, nightMayOpenNow: the server's rule). Read as finished, the camera
+      // stayed shut and tonight was not scanned at all with no signal (round 2, the independent review's re-check).
+      if (nightMayOpenNow(dayFacts(answer))) return { kind: 'none', again: true }
+      return info
+    }
     // The home card's reading of the queue and of last night — the same facts, read by the same rules (dayRules) — so
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against
     // today alone: a 02:00 exit kept on the phone became «Giriş: 02:00 (📴 telefonda) — hələ çıxış etməmisiniz», and on
@@ -2161,6 +2175,26 @@ export function ScanPage() {
               {' · '}
               <span className="text-blue-400 font-bold">{formatDuration(minutesBetween(today.checkInAtUtc, today.checkOutAtUtc))}</span>
             </p>
+            {/* Somebody back at work after the day was finished — or whose shift this screen does not know — is never left
+                without a way to record it (08.12.2026, round 2): the scan goes to the server, which opens a stretch by its
+                rules or keeps the scan for the manager. Not offered over a check-out still waiting on the phone. */}
+            {!today.pending && (
+              <button
+                type="button"
+                onClick={() => {
+                  scanAnywayRef.current = true
+                  setToday({ kind: 'none', again: true })
+                }}
+                className="mt-4 w-full rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-2.5 text-sm font-semibold text-slate-200 transition active:scale-[0.98]"
+              >
+                İşə qayıtmısınız? Yenə skan edin
+              </button>
+            )}
+            {!today.pending && (
+              <p className="mt-2 text-xs text-slate-400">
+                Skan itməyəcək: sistem onu ya özü yazacaq, ya da saxlayıb rəhbərinizə göstərəcək.
+              </p>
+            )}
           </div>
         )}
 

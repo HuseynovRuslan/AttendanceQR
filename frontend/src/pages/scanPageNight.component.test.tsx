@@ -647,6 +647,55 @@ describe('a scan the server keeps for a person — CheckOutDeferred (08.12.2026,
   })
 })
 
+describe('tonight after a finished morning, with no signal (08.12.2026, round 2 — the independent review\'s re-check)', () => {
+  // The day 07:46 → 17:51 is remembered as the server last said it: finished. Shift 20:00–06:00, so tonight's arrival is
+  // taken from 18:00 on. The phone used to read the remembered «finished» as the last word for the whole day: no camera,
+  // no button, nothing even queued — and tonight went unrecorded.
+  const DAY_IN = '2026-12-05T03:46:00.000Z'   // 07:46
+  const DAY_OUT = '2026-12-05T13:51:00.000Z'  // 17:51
+
+  function rememberedFinishedDay() {
+    rememberShift(SUB, NIGHT_WORKER)
+    const day = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: DAY_OUT } as never
+    rememberRecords(SUB, [day], 'all')
+    rememberToday(SUB, day)
+    world.today = 'offline'
+    world.line = 'down'
+  }
+
+  it('from the early tolerance on, the phone offers tonight\'s arrival and keeps it in the queue', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:30:00Z')) // 18:30
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberedFinishedDay()
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Bu gün tamamlandı')).toBeNull()
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+
+  it('before it, the day reads finished — and «Yenə skan edin» still lets the person scan, the server to decide', async () => {
+    vi.setSystemTime(new Date('2026-12-05T12:30:00Z')) // 16:30
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberedFinishedDay()
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText('Bu gün tamamlandı')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'İşə qayıtmısınız? Yenə skan edin' }))
+    await steps(1500)
+    expect(screen.queryByText('Bu gün tamamlandı')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+})
+
 describe('a scan the server could not decide and KEPT for a person (08.12.2026, round 2 — no real scan lost in silence)', () => {
   // The server answers with the code an older phone reads, and kept = true beside it. This phone must say the scan was
   // kept — never the refusal it used to be read as, never an error — and must not keep it to send again.

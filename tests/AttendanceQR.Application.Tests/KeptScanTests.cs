@@ -437,6 +437,25 @@ public class KeptScanTests
     }
 
     [Fact]
+    public async Task A_flexible_queued_night_sent_after_the_next_mornings_live_session_is_still_recorded_whole()
+    {
+        // Re-review, round 2: the next morning's 08:00–12:00 was recorded live first (the queue lost its race), then the
+        // queue sends the night: 22:00 and 06:00. A session on the NEXT day does not hold the night back — its own queued
+        // exit closes it, as before — and nothing overlaps.
+        using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 8)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 12)).Scan(h.Poster())));
+
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D, 22)))));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 12, 30)).Scan(h.Poster(takenUtc: Utc(D1, 6)))));
+
+        var sessions = h.Records();
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal((Utc(D, 22), (DateTime?)Utc(D1, 6)), (sessions[0].CheckInAtUtc!.Value, sessions[0].CheckOutAtUtc));
+        Assert.Empty(h.Kept());
+    }
+
+    [Fact]
     public async Task A_flexible_queued_tap_inside_the_cool_off_of_a_recorded_exit_is_its_double_tap()
     {
         using var h = new Harness(new TimeOnly(0, 0), new TimeOnly(23, 59), flexible: true);
