@@ -481,7 +481,9 @@ using (var scope = app.Services.CreateScope())
     {
         try
         {
-            db.Database.Migrate();
+            // Every migration may wait at most 5 s for a lock, then gives up whole and is retried below — so a migration
+            // queued behind a long report or the nightly dump never holds the scans up behind it (StartupMigrations).
+            StartupMigrations.Migrate(db);
             break;
         }
         catch (Exception ex) when (attempt < 10)

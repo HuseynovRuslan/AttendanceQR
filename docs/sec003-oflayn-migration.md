@@ -7,7 +7,9 @@ Miqrasiya: `20261207123615_OfflineScanTimes`. Sxemi yalnız genişləndirir (add
   - `IX_ProcessedScans_Employee_ProcessedAt`;
   - qismən indeks `IX_AttendanceRecords_OfflineToReview`.
 
-Əlavə olaraq `SET LOCAL lock_timeout = '5s'` qoyulub. Miqrasiya kilid üçün ən çox 5 saniyə gözləyir. Kilidi ala bilməsə, bütövlükdə imtina edir və heç nə yarımçıq qalmır.
+Miqrasiya kilid üçün ən çox 5 saniyə gözləyir. Kilidi ala bilməsə, bütövlükdə imtina edir və heç nə yarımçıq qalmır.
+
+Bu hədd əvvəlcə miqrasiyanın içində `migrationBuilder.Sql("SET LOCAL lock_timeout = '5s'")` sətri ilə qoyulmuşdu. Release köməkçisi (`ops/prod-release.sh`) xam SQL-i haqlı olaraq «additiv deyil» sayır və avtomatik buraxılışı dayandırardı. İnteqrasiyada hədd açılışda miqrasiyanı işlədən yerə köçürüldü (`StartupMigrations`, bütün miqrasiyalar üçün 5 saniyə). Miqrasiya faylı indi yalnız `AddColumn` və `CreateIndex`-dən ibarətdir. Köməkçinin yoxlaması dəyişməyib və onu qəbul edir.
 
 ## Nə kilidlənir
 

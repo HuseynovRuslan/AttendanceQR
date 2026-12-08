@@ -174,7 +174,8 @@ alter_db='protected override void Up(MigrationBuilder migrationBuilder)
 expect_eq "$(unsafe_migration_ops <<<"$alter_db")" "AlterDatabase" "AlterDatabase is named"
 
 # The migrations the next release brings today must all pass as additive.
-for name in 20261015083814_AddStructures 20261015090651_AddAccessRoles 20261016073130_AddAttendanceSelfCorrections; do
+for name in 20261015083814_AddStructures 20261015090651_AddAccessRoles 20261016073130_AddAttendanceSelfCorrections \
+  20261207123615_OfflineScanTimes 20261207134714_AddEmploymentDates; do
   file="$here/../src/AttendanceQR.Infrastructure/Persistence/Migrations/$name.cs"
   [[ -f "$file" ]] || continue
   expect_eq "$(unsafe_migration_ops <"$file")" "" "$name is additive"

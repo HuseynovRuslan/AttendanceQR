@@ -13,10 +13,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
         {
             // Deploy safety (docs/sec003-oflayn-migration.md). The ALTERs take ACCESS EXCLUSIVE on AttendanceRecords and
             // hold it to COMMIT; while they WAIT for it (behind a long report, a pg_dump) every later query on the table
-            // queues behind them. Measured on 18 MB / 50k rows: the whole migration holds its locks ~0.1 s. So it waits
-            // at most 5 s for them, then fails whole — nothing half-applied — and the startup loop tries again.
-            migrationBuilder.Sql("SET LOCAL lock_timeout = '5s';");
-
+            // queues behind them. Measured on 18 MB / 50k rows: the whole migration holds its locks ~0.1 s. The wait is
+            // bounded by the start-up runner, for every migration (StartupMigrations: 5 s, then the whole migration fails
+            // and is retried) — not by a SQL line here, which the release helper rightly reads as a non-additive operation.
             migrationBuilder.AddColumn<int>(
                 name: "CheckInOfflineFlags",
                 table: "AttendanceRecords",
@@ -70,6 +69,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Kept here: a rollback is run by hand from `dotnet ef migrations script` (docs/sec003-oflayn-migration.md),
+            // outside the start-up runner that bounds the wait on the way up — so the script bounds its own. The release
+            // helper reads Up() only; Down() legitimately does what a rollback has to.
             migrationBuilder.Sql("SET LOCAL lock_timeout = '5s';");
 
             migrationBuilder.DropIndex(
