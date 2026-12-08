@@ -569,14 +569,21 @@ log_counts() {
   DK_OUT=$(limited "$DOCKER_SLOW" docker logs --since 15m "$BACKEND" 2>&1 | awk '
     /FAILED PERMANENTLY/ { photo++ }
     /An unhandled exception has occurred while executing the request/ { server++ }
-    END { print photo + 0, server + 0 }') || rc=$?
+    /PHOTO STORAGE DISABLED/ { storage++ }
+    END { print photo + 0, server + 0, storage + 0 }') || rc=$?
   note_timeout "$rc" "$DOCKER_SLOW" logs
   return "$rc"
 }
 # The log-based face count's alarm, if one was ever raised, can no longer be cleared by anything.
 rm -f "$STATE_DIR/face-match" || true
 if log_counts; then
-  read -r PHOTO_FAILS SERVER_ERRORS <<<"$DK_OUT" || true
+  read -r PHOTO_FAILS SERVER_ERRORS STORAGE_OFF <<<"$DK_OUT" || true
+  # The backend repeats this line every 10 minutes for as long as photo storage is switched off (PhotoStorageStatusReporter).
+  if [ "${STORAGE_OFF:-0}" -ge 1 ]; then
+    problem photo-storage-off "photo storage is SWITCHED OFF (Storage:Minio settings incomplete or invalid) — selfies are not stored, check-ins still are — docker logs $BACKEND | grep 'PHOTO STORAGE DISABLED' — needs a human"
+  else
+    resolved photo-storage-off "photo storage configured again"
+  fi
   if [ "${PHOTO_FAILS:-0}" -ge 1 ]; then
     problem photo-perm "${PHOTO_FAILS} selfie(s) PERMANENTLY failed to upload in 15m — R2 down >5h or misconfigured"
   else
