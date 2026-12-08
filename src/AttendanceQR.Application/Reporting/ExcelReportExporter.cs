@@ -313,10 +313,28 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         "AbsentOnNonWorkingDay" => "Qrafikə görə iş günü olmayan gündə «Qayıb» var — çıxılıb, yoxlayın",
         "DayOffOnWorkingDay" => "İstirahət kimi yazılmış gün hazırkı qrafikə görə iş günüdür (qrafik sonradan dəyişib?) — " +
                                 "norma hazırkı qrafiklə hesablanıb, yoxlayın",
-        "UnpaidLeaveWithoutDays" => "Ödənişsiz məzuniyyətin gün qeydi olmayan iş günləri var (gələcək günlər və ya " +
-                                    "deaktiv hesab) — çıxılmayıb, yoxlayın",
+        "UnpaidLeaveWithoutDays" => "Keçmiş iş günlərində ödənişsiz məzuniyyət var, amma gün qeydi yoxdur (məs. deaktiv " +
+                                    "hesab) — çıxılmayıb, yoxlayın",
+        "EmploymentUnknown" => "İşə qəbul tarixi yazılmayıb — əmək müddəti məlum deyil; maaş dövrün əvvəlindən işləmiş " +
+                               "kimi hesablanıb (tarix təxmin edilmir)",
+        "MissingDayRows" => "Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə " +
+                            "bilər), yoxlayın",
         _ => code,
     };
+
+    /// <summary>The words for one line's note, with the line's own count where the note has one.</summary>
+    public static string PayrollNoteText(string code, PayrollRow row) => code switch
+    {
+        "MissingDayRows" when row.MissingDayRows > 0 =>
+            $"{row.MissingDayRows} iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» " +
+            "görünə bilər), yoxlayın",
+        _ => PayrollNoteText(code),
+    };
+
+    /// <summary>The notes that say the person's employment period is not known — nothing entered where it matters.</summary>
+    public static bool IsEmploymentUnknown(string code) => code is "NoHireDate" or "EmploymentUnknown" or "NoTerminationDate";
+
+    private static string Day(DateOnly d) => d.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture);
 
     public byte[] BuildPayroll(PayrollReport report)
     {
@@ -386,7 +404,7 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             }
             if (row.Notes is { Count: > 0 } notes)
             {
-                ws.Cell(r, 25).Value = string.Join("; ", notes.Select(PayrollNoteText));
+                ws.Cell(r, 25).Value = string.Join("; ", notes.Select(n => PayrollNoteText(n, row)));
                 // The lines to read before paying: the whole salary paid with nothing entered, or attendance outside the
                 // entered dates. A prorated line is the system doing what it was told, and is not coloured.
                 if (notes.Any(n => n != "Prorated"))
@@ -436,17 +454,124 @@ public sealed class ExcelReportExporter : IExcelReportExporter
 
         ws.Columns().AdjustToContents();
 
+        // What the money covers, above the table. A period running past today is counted only up to today — the rest
+        // is a forecast, on a sheet of its own, so nobody pays a month-to-date figure as a month or a forecast as money
+        // earned. (Written after the columns are sized, like the formula below, so column A keeps its width.)
+        if (report.ForecastFrom is not null)
+        {
+            ws.Cell(3, 1).Value = $"Dövr: {report.From:yyyy-MM-dd} — {report.To:yyyy-MM-dd}" + (report.ActualTo is { } actualTo
+                ? $". Faktiki hesablama: {Day(report.From)} — {Day(actualTo)} (bu günə qədər). Qalan günlər bu cədvələ " +
+                  "daxil deyil — proqnoz «Proqnoz» vərəqindədir."
+                : ". Dövr hələ başlamayıb — faktiki hesablama yoxdur; proqnoz «Proqnoz» vərəqindədir.");
+            ws.Cell(3, 1).Style.Font.Bold = true;
+        }
+        // Said at the top, not only in the «Qeyd» column: lines whose employment period nobody entered are paid on an
+        // assumption, and the dates are never guessed.
+        var unknown = report.Rows.Count(x => x.Notes?.Any(IsEmploymentUnknown) == true);
+        if (unknown > 0)
+        {
+            ws.Cell(4, 1).Value = $"Diqqət: {unknown} işçinin əmək müddəti məlum deyil (işə qəbul tarixi yazılmayıb və ya " +
+                                  "deaktiv hesabın işdən çıxma tarixi yoxdur). Tarixlər avtomatik təxmin edilmir — «Qeyd» " +
+                                  "sütununa baxın və tarixləri işçi profilində daxil edin.";
+            ws.Cell(4, 1).Style.Font.Bold = true;
+            ws.Cell(4, 1).Style.Font.FontColor = XLColor.DarkRed;
+        }
+
         // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
         // AFTER the columns are sized, or the first column would be stretched to the length of this sentence.
-        ws.Cell(r + 2, 1).Value = "Ödəniləcək = Hesablanan − Çıxılan, hər ay üçün ayrıca və sıfırdan aşağı düşmədən. Hesablanan = " +
-                                  "aylıq maaş × (dövrdəki iş günü ÷ ayın iş günü norması); tam ay üçün aylıq maaşın özü. Çıxılan = " +
-                                  "Günlük × (Qayıb (çıxılan gün) + Ödənişsiz (tutulan iş günü)). Günlük = aylıq maaş ÷ norma. Bir " +
-                                  "neçə ay hər biri öz norması ilə hesablanıb toplanır.";
+        ws.Cell(r + 2, 1).Value = "Ödəniləcək = Hesablanan − Çıxılan, hər ay üçün ayrıca; Çıxılan həmin ayın Hesablananından çox " +
+                                  "olmur, Ödəniləcək sıfırdan aşağı düşmür. Hesablanan = aylıq maaş × ödənilən iş günü ÷ ayın iş " +
+                                  "günü norması; tam ay üçün aylıq maaşın özü. Çıxılan = aylıq maaş × (Qayıb (çıxılan gün) + " +
+                                  "Ödənişsiz (tutulan iş günü)) ÷ norma. Hər məbləğ ayın 1-dən yığılan günlər üzrə bir dəfə qəpiyə " +
+                                  "yuvarlaqlaşdırılır, ona görə ayın hissələri ayın özünə bərabər toplanır. Günlük = aylıq maaş ÷ " +
+                                  "norma, məlumat üçündür: «Günlük × gün» yuvarlaqlaşdırmaya görə 1–2 qəpik fərqlənə bilər. Yalnız " +
+                                  "bu günə qədər olan günlər hesablanır. Bir neçə ay hər biri öz norması ilə hesablanıb toplanır.";
         ws.Cell(r + 2, 1).Style.Font.Italic = true;
+
+        if (report.ForecastFrom is { } forecastFrom)
+            AddPayrollForecastSheet(workbook, report, forecastFrom);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
         return stream.ToArray();
+    }
+
+    /// <summary>
+    /// The forecast, on a sheet of its own and titled as one: what each line comes to over the whole period if every
+    /// remaining working day is paid. The «Maaş» sheet never carries it — that sheet is what has been earned.
+    /// </summary>
+    private static void AddPayrollForecastSheet(XLWorkbook workbook, PayrollReport report, DateOnly forecastFrom)
+    {
+        string[] headers =
+        {
+            "İşçi", "Filial", "Aylıq maaş", "Faktiki hesablanan (bu günə qədər)", "Faktiki ödəniləcək (bu günə qədər)",
+            "Qalan iş günü", "o cümlədən ödənişsiz məzuniyyət", "Proqnoz: hesablanan", "Proqnoz: çıxılan",
+            "Proqnoz: ödəniləcək", "Qeyd",
+        };
+        var ws = workbook.Worksheets.Add("Proqnoz");
+        var title = ws.Range(1, 1, 1, headers.Length).Merge();
+        title.Value = "Maaş proqnozu — faktiki hesablama deyil";
+        title.Style.Font.Bold = true;
+        title.Style.Font.FontSize = 14;
+        ws.Cell(2, 1).Value = $"Əhatə: {report.ScopeLabel}";
+
+        const int headerRow = 5;
+        for (var c = 0; c < headers.Length; c++)
+        {
+            var cell = ws.Cell(headerRow, c + 1);
+            cell.Value = headers[c];
+            cell.Style.Font.Bold = true;
+            cell.Style.Fill.BackgroundColor = XLColor.LightGray;
+            cell.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        }
+
+        var r = headerRow + 1;
+        foreach (var row in report.Rows)
+        {
+            ws.Cell(r, 1).Value = row.EmployeeName;
+            ws.Cell(r, 2).Value = row.LocationName;
+            if (row.MonthlySalary is { } salary)
+            {
+                ws.Cell(r, 3).Value = salary;
+                ws.Cell(r, 4).Value = row.Accrued;
+                ws.Cell(r, 5).Value = row.Payable;
+                if (row.ForecastAccrued is { } fa) ws.Cell(r, 8).Value = fa;
+                if (row.ForecastDeduction is { } fd) ws.Cell(r, 9).Value = fd;
+                if (row.ForecastPayable is { } fp) ws.Cell(r, 10).Value = fp;
+            }
+            ws.Cell(r, 6).Value = row.ForecastDays ?? 0;
+            ws.Cell(r, 7).Value = row.ForecastUnpaidDays ?? 0;
+            if (row.Notes is { Count: > 0 } notes)
+                ws.Cell(r, 11).Value = string.Join("; ", notes.Select(n => PayrollNoteText(n, row)));
+            foreach (var col in new[] { 3, 4, 5, 8, 9, 10 })
+                ws.Cell(r, col).Style.NumberFormat.Format = Money;
+            for (var c = 1; c <= headers.Length; c++)
+                ws.Cell(r, c).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            r++;
+        }
+
+        ws.Cell(r, 1).Value = "CƏMİ";
+        ws.Cell(r, 3).Value = report.TotalMonthlySalary;
+        ws.Cell(r, 4).Value = report.TotalAccrued;
+        ws.Cell(r, 5).Value = report.TotalPayable;
+        ws.Cell(r, 8).Value = report.TotalForecastAccrued ?? 0m;
+        ws.Cell(r, 9).Value = report.TotalForecastDeduction ?? 0m;
+        ws.Cell(r, 10).Value = report.TotalForecastPayable ?? 0m;
+        foreach (var col in new[] { 3, 4, 5, 8, 9, 10 })
+            ws.Cell(r, col).Style.NumberFormat.Format = Money;
+        var totalRange = ws.Range(r, 1, r, headers.Length);
+        totalRange.Style.Font.Bold = true;
+        totalRange.Style.Fill.BackgroundColor = XLColor.LightYellow;
+        totalRange.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+
+        ws.Columns().AdjustToContents();
+        // After the sizing, like the «Maaş» sheet's long lines.
+        ws.Cell(3, 1).Value = $"Dövr: {Day(report.From)} — {Day(report.To)}. " + (report.ActualTo is { } actualTo
+            ? $"Faktiki: {Day(report.From)} — {Day(actualTo)}; proqnoz: {Day(forecastFrom)} — {Day(report.To)}."
+            : $"Dövrün hamısı proqnozdur: {Day(forecastFrom)} — {Day(report.To)}.");
+        ws.Cell(4, 1).Value = "Fərziyyə: qalan iş günlərinin hamısı işlənəcək və ödəniləcək; qeydə alınmış ödənişsiz məzuniyyət " +
+                              "çıxılır. Gələcək qayıb, xəstəlik, yeni məzuniyyət və qrafik dəyişikliyi nəzərə alınmayıb.";
+        ws.Cell(4, 1).Style.Font.Italic = true;
     }
 
     private static readonly string[] AzMonths =

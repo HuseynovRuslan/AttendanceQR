@@ -142,15 +142,34 @@ public class PayrollMathTests
     }
 
     [Fact]
-    public void Payable_never_goes_below_zero()
+    public void An_all_absent_month_charges_exactly_its_salary()
     {
-        // The negative case comes from ROUNDING: 100 / 7 rounds up to 14.29, and seven absences deduct 7 × 14.29 =
-        // 100.03 — three qəpik more than the salary. An absence ledger must never turn into a debt the worker owes.
+        // Round 2 of the fix (qəpik errors). The first version charged rate × days, and the rate is itself rounded:
+        // 100 / 7 = 14.29, seven absences 7 × 14.29 = 100.03 — three qəpik more than the month earned. Now the deduction
+        // is salary × days ÷ norm, rounded once: exactly the salary.
         var p = PayrollMath.ComputePeriod(100m, [Month(norm: 7, paid: 7, absent: 7)]);
 
-        Assert.Equal(14.29m, p.PerDay);
-        Assert.Equal(100.03m, p.Deduction);
+        Assert.Equal(14.29m, p.PerDay);        // printed for information
+        Assert.Equal(100m, p.Deduction);
         Assert.Equal(0m, p.Payable);
+
+        // …and the other way: 640 / 22 = 29.09, and 22 × 29.09 = 639.98 paid a month absent throughout 0.02 ₼.
+        var q = PayrollMath.ComputePeriod(640m, [Month(norm: 22, paid: 22, absent: 22)]);
+        Assert.Equal(640m, q.Deduction);
+        Assert.Equal(0m, q.Payable);
+    }
+
+    [Fact]
+    public void Payable_never_goes_below_zero_and_the_deduction_never_exceeds_the_accrual()
+    {
+        // A «Qayıb» written on a Saturday: four paid days (120 ₼) against five charged. The month pays nothing; it does
+        // not turn into a debt — and the deduction shown is what was actually withheld, so the line still reads
+        // Accrued − Deduction = Payable.
+        var m = PayrollMath.ComputeMonth(660m, Month(norm: 22, paid: 4, absent: 5));
+
+        Assert.Equal(120m, m.Accrued);
+        Assert.Equal(120m, m.Deduction);
+        Assert.Equal(0m, m.Payable);
     }
 
     [Fact]
@@ -166,21 +185,23 @@ public class PayrollMathTests
         Assert.Equal(660m, p.Months[0].Payable);
         Assert.Equal(0m, p.Months[1].Payable);
         Assert.Equal(660m, p.Payable);
-        // The sums beside it are still the plain sums: what was earned and what was charged.
+        // December's deduction is capped at what December earned, so the sums beside it still subtract to the payable.
         Assert.Equal(780m, p.Accrued);
-        Assert.Equal(150m, p.Deduction);
+        Assert.Equal(120m, p.Deduction);
+        Assert.Equal(p.Accrued - p.Deduction, p.Payable);
     }
 
     [Fact]
-    public void A_rounding_residue_stays_in_its_own_month()
+    public void A_month_absent_throughout_does_not_reach_into_another()
     {
-        // 650 ₼ ÷ 22 = 29.55 a day; a December absent throughout charges 22 × 29.55 = 650.10. Beside a whole November
-        // the line is 650.00, not 649.90.
+        // 650 ₼: a December absent throughout charges exactly 650 (it used to be 22 × 29.55 = 650.10, a residue the
+        // per-month floor had to swallow). Beside a whole November the line is 650.
         var p = PayrollMath.ComputePeriod(650m, [
             Month(norm: 21, paid: 21, year: 2026, month: 11),
             Month(norm: 22, paid: 22, absent: 22)]);
 
-        Assert.Equal(650.10m, p.Months[1].Deduction);
+        Assert.Equal(650m, p.Months[1].Deduction);
+        Assert.Equal(0m, p.Months[1].Payable);
         Assert.Equal(650m, p.Payable);
     }
 
@@ -211,12 +232,114 @@ public class PayrollMathTests
     }
 
     [Fact]
-    public void The_deduction_is_the_printed_rate_times_the_days()
+    public void The_deduction_is_rounded_once_not_rate_times_days()
     {
-        // What the sheet says is what it charges: 3 × 22.73 = 68.19, not 3 × 22.7272… = 68.18.
+        // 500 / 22 = 22.7272… → 22.73 a day. Three absences: 500 × 3 ÷ 22 = 68.1818… → 68.18. The first version charged
+        // 3 × 22.73 = 68.19, and across a month that error grows by up to half a qəpik a day (22 × 29.55 = 650.10 on a
+        // 650 ₼ salary). «Günlük» is printed for reading; the money is the salary's share, rounded once.
         var m = PayrollMath.ComputeMonth(500m, Month(norm: 22, paid: 22, absent: 3));
 
         Assert.Equal(22.73m, m.PerDay);
-        Assert.Equal(68.19m, m.Deduction);
+        Assert.Equal(68.18m, m.Deduction);
+        Assert.Equal(431.82m, m.Payable);
+    }
+
+    // ─── Round 2 (2026-12): a running count from the 1st, and the forecast kept apart. ───────────────────────────
+
+    [Fact]
+    public void Two_halves_of_a_month_add_back_up_to_the_salary_even_at_a_half_qepik_tie()
+    {
+        // 645.15 ₼ over 22 days: eleven days are 322.575 — a tie. Each half rounded on its own came to 322.58 + 322.58
+        // = 645.16. On the month's running count the second half is «the month» less «the first half»: 322.57.
+        var first = PayrollMath.ComputeMonth(645.15m, Month(norm: 22, paid: 11));
+        var second = PayrollMath.ComputeMonth(645.15m, Month(norm: 22, paid: 11) with { PaidBefore = 11 });
+
+        Assert.Equal(322.58m, first.Accrued);
+        Assert.Equal(322.57m, second.Accrued);
+        Assert.Equal(645.15m, first.Accrued + second.Accrued);
+    }
+
+    [Fact]
+    public void Deductions_in_two_halves_add_up_to_the_months()
+    {
+        // 650 ₼ over 22 days; one absence in each half. The month charges 650 × 2 ÷ 22 = 59.09 — not 2 × 29.55 = 59.10.
+        var month = PayrollMath.ComputeMonth(650m, Month(norm: 22, paid: 22, absent: 2));
+        var first = PayrollMath.ComputeMonth(650m, Month(norm: 22, paid: 11, absent: 1));
+        var second = PayrollMath.ComputeMonth(650m, Month(norm: 22, paid: 11, absent: 1) with { PaidBefore = 11, ChargedBefore = 1 });
+
+        Assert.Equal(59.09m, month.Deduction);
+        Assert.Equal(month.Deduction, first.Deduction + second.Deduction);
+        Assert.Equal(month.Payable, first.Payable + second.Payable);
+    }
+
+    [Fact]
+    public void A_stretch_in_which_every_paid_day_was_charged_pays_nothing()
+    {
+        // 650 ₼ over 22: worked the 1st, absent the 2nd, and the report is for the 3rd — absent too. On the running
+        // count the 3rd earns 29.55 while one more charged day is 29.54; the stretch still pays nothing, not 0.01 ₼.
+        var m = PayrollMath.ComputeMonth(650m, Month(norm: 22, paid: 1, absent: 1) with { PaidBefore = 2, ChargedBefore = 1 });
+
+        Assert.Equal(29.55m, m.Accrued);
+        Assert.Equal(29.55m, m.Deduction);
+        Assert.Equal(0m, m.Payable);
+    }
+
+    [Fact]
+    public void Without_a_forecast_nothing_is_forecast()
+    {
+        var p = PayrollMath.ComputePeriod(660m, [Month(norm: 22, paid: 22)]);
+
+        Assert.Null(p.Months[0].Forecast);
+        Assert.Null(p.Forecast);
+    }
+
+    [Fact]
+    public void The_forecast_sits_beside_the_months_figures_and_never_in_them()
+    {
+        // 660 ₼, 22 working days; on 8 December six have passed (one of them absent) and sixteen are to come, two of
+        // them covered by an unpaid leave already on record. Earned so far: 6 days = 180 ₼, less one absence = 150 ₼.
+        // The forecast: the whole month (660) less three charged days (one absence, two unpaid) = 570 ₼.
+        var m = PayrollMath.ComputeMonth(660m, Month(norm: 22, paid: 6, absent: 1) with
+        {
+            Forecast = true, ForecastPaidDays = 16, ForecastUnpaidDays = 2,
+        });
+
+        Assert.Equal(180m, m.Accrued);
+        Assert.Equal(30m, m.Deduction);
+        Assert.Equal(150m, m.Payable);
+        Assert.NotNull(m.Forecast);
+        Assert.Equal(16, m.Forecast!.RemainingDays);
+        Assert.Equal(2, m.Forecast.RemainingUnpaidDays);
+        Assert.Equal(660m, m.Forecast.Accrued);
+        Assert.Equal(90m, m.Forecast.Deduction);
+        Assert.Equal(570m, m.Forecast.Payable);
+    }
+
+    [Fact]
+    public void Today_and_the_remaining_days_add_up_to_the_month_to_the_qepik()
+    {
+        // 650 ₼ over 22: six days so far are 177.27; the whole month is 650 — so the remaining sixteen are 472.73, and
+        // nothing is lost or made between the month-to-date figure and the forecast.
+        var m = PayrollMath.ComputeMonth(650m, Month(norm: 22, paid: 6) with { Forecast = true, ForecastPaidDays = 16 });
+
+        Assert.Equal(177.27m, m.Accrued);
+        Assert.Equal(650m, m.Forecast!.Accrued);
+        Assert.Equal(650m, m.Forecast.Payable);
+    }
+
+    [Fact]
+    public void A_period_forecast_counts_a_finished_month_at_its_own_figures()
+    {
+        // 16 November – 15 December, asked on 8 December: November is over (its own figures), December runs on.
+        var p = PayrollMath.ComputePeriod(1000m, [
+            Month(norm: 20, paid: 10, absent: 1, year: 2026, month: 11),
+            Month(norm: 23, paid: 5, year: 2026, month: 12) with { Forecast = true, ForecastPaidDays = 6 }]);
+
+        Assert.Equal(500m + 217.39m, p.Accrued);      // 1000 × 10 ÷ 20 + 1000 × 5 ÷ 23
+        Assert.NotNull(p.Forecast);
+        Assert.Equal(6, p.Forecast!.RemainingDays);
+        Assert.Equal(500m + 478.26m, p.Forecast.Accrued);   // + 1000 × 11 ÷ 23
+        Assert.Equal(50m, p.Forecast.Deduction);
+        Assert.Equal(928.26m, p.Forecast.Payable);
     }
 }

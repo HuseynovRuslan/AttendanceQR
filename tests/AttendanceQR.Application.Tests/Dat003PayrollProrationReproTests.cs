@@ -46,9 +46,10 @@ public class Dat003PayrollProrationReproTests
     [Fact]
     public async Task A_leaver_on_the_9th_is_paid_the_seven_days_up_to_and_including_it()
     {
-        // 1–4 and 7–9 December: seven working days, the leaving date inclusive.
+        // 1–4 and 7–9 December: seven working days, the leaving date inclusive. Hired long before — the employment is
+        // known at both ends, so the only note is the proration.
         using var h = InMemory();
-        var p = h.Person("Gedən İşçi", leave: Wed9, active: false);
+        var p = h.Person("Gedən İşçi", hire: new DateOnly(2024, 3, 1), leave: Wed9, active: false);
         h.Days(p, Dec1, Wed9);
 
         var line = await h.LineAsync(p);
@@ -110,7 +111,8 @@ public class Dat003PayrollProrationReproTests
         Assert.Equal(30m, line.Deduction);
         Assert.Equal(150m, line.Accrued);            // five days earned
         Assert.Equal(120m, line.Payable);
-        Assert.Null(line.Notes);                     // employed throughout: nothing prorated by a date
+        // Nothing prorated by a date — only the employment period nobody entered, said rather than assumed in silence.
+        Assert.Equal(new[] { "EmploymentUnknown" }, line.Notes);
     }
 
     [Fact]
@@ -236,7 +238,15 @@ public class Dat003PayrollProrationReproTests
         Assert.Equal(660m, line.Accrued);
         Assert.Equal(30m, line.Deduction);
         Assert.Equal(630m, line.Payable);
-        Assert.Null(line.Notes);
+        // Nothing entered: the money is as before, and the line says the employment period is an assumption (round 2,
+        // 2026-12: an employment nobody entered is shown as unknown, never guessed). With a hire date, no note at all.
+        Assert.Equal(new[] { "EmploymentUnknown" }, line.Notes);
+
+        var known = h.Person("Tarixli Adi Ay", hire: new DateOnly(2023, 5, 15));
+        h.Days(known, Dec1, Dec31, d => d == new DateOnly(2026, 12, 10) ? DailySummaryStatus.Absent : Routine(d));
+        var knownLine = await h.LineAsync(known);
+        Assert.Equal(630m, knownLine.Payable);
+        Assert.Null(knownLine.Notes);
     }
 
     [Fact]

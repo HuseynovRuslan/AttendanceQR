@@ -175,17 +175,22 @@ internal sealed class PayrollReproHarness : IDisposable
         Days(employee, from, to, _ => type == LeaveType.Rest ? DailySummaryStatus.DayOff : DailySummaryStatus.OnLeave);
     }
 
-    public ReportQueryService Reports() => ReportsOn(Db);
+    public ReportQueryService Reports(DateTimeOffset? now = null) => ReportsOn(Db, now);
+
+    /// <summary>The clock the reports read unless a test says otherwise: mid-January, so all of December is over.</summary>
+    public static readonly DateTimeOffset January15 = new(2027, 1, 15, 8, 0, 0, TimeSpan.Zero);
 
     /// <summary>The report service over any context — a fresh one reads what another request would.</summary>
-    public static ReportQueryService ReportsOn(AppDbContext db) =>
-        new(db, new AppOptions(), new FixedClock(new DateTimeOffset(2027, 1, 15, 8, 0, 0, TimeSpan.Zero)));
+    public static ReportQueryService ReportsOn(AppDbContext db, DateTimeOffset? now = null) =>
+        new(db, new AppOptions(), new FixedClock(now ?? January15));
 
-    public Task<PayrollReport> PayrollAsync(DateOnly from, DateOnly to) => ReadPayrollAsync(Db, AdminId, from, to);
+    public Task<PayrollReport> PayrollAsync(DateOnly from, DateOnly to, DateTimeOffset? now = null)
+        => ReadPayrollAsync(Db, AdminId, from, to, now);
 
-    public static async Task<PayrollReport> ReadPayrollAsync(AppDbContext db, Guid adminId, DateOnly from, DateOnly to)
+    public static async Task<PayrollReport> ReadPayrollAsync(
+        AppDbContext db, Guid adminId, DateOnly from, DateOnly to, DateTimeOffset? now = null)
     {
-        var (access, report) = await ReportsOn(db).GetPayrollAsync(from, to, null, adminId, EmployeeRole.Admin);
+        var (access, report) = await ReportsOn(db, now).GetPayrollAsync(from, to, null, adminId, EmployeeRole.Admin);
         Assert.Equal(ReportAccess.Allowed, access);
         return report!;
     }
@@ -193,18 +198,18 @@ internal sealed class PayrollReproHarness : IDisposable
     public async Task<PayrollRow> LineAsync(Guid employee, DateOnly? from = null, DateOnly? to = null)
         => (await PayrollAsync(from ?? Dec1, to ?? Dec31)).Rows.Single(r => r.EmployeeId == employee);
 
-    public async Task<TabelRow> TabelAsync(Guid employee)
+    public async Task<TabelRow> TabelAsync(Guid employee, DateTimeOffset? now = null)
     {
-        var (access, report) = await Reports().GetTabelAsync(2026, 12, null, AdminId, EmployeeRole.Admin);
+        var (access, report) = await Reports(now).GetTabelAsync(2026, 12, null, AdminId, EmployeeRole.Admin);
         Assert.Equal(ReportAccess.Allowed, access);
         return report!.Rows.Single(r => r.EmployeeId == employee);
     }
 
     /// <summary>The payroll as the accountant receives it: the sheet's cells under each heading, by employee name.</summary>
-    public static Dictionary<string, Dictionary<string, XLCellValue>> Sheet(PayrollReport report)
+    public static Dictionary<string, Dictionary<string, XLCellValue>> Sheet(PayrollReport report, string sheet = "Maaş")
     {
         using var book = new XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report)));
-        var ws = book.Worksheet("Maaş");
+        var ws = book.Worksheet(sheet);
         const int headerRow = 5;
         var headers = ws.Row(headerRow).CellsUsed().ToDictionary(c => c.GetString(), c => c.Address.ColumnNumber);
         var lines = new Dictionary<string, Dictionary<string, XLCellValue>>();

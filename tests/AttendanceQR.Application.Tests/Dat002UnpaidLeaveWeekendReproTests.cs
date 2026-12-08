@@ -89,7 +89,7 @@ public class Dat002UnpaidLeaveWeekendReproTests
         Assert.Equal(26, line.NormDays);
         Assert.Equal(25.38m, line.PerDay);
         Assert.Equal(6, line.UnpaidWorkingDays);
-        Assert.Equal(152.28m, line.Deduction);       // 6 × 25.38
+        Assert.Equal(152.31m, line.Deduction);       // 660 × 6 ÷ 26 = 152.307…, rounded once (6 × 25.38 would be 152.28)
     }
 
     [Fact]

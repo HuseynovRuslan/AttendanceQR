@@ -140,15 +140,17 @@ public class PayrollReviewRegressionTests
     }
 
     [Fact]
-    public async Task Somebody_who_started_before_the_period_carries_no_hire_date_note()
+    public async Task Somebody_who_started_before_the_period_carries_no_hire_date_warning_only_the_unknown_period()
     {
+        // Nothing suggests a start inside December, so no «NoHireDate» warning — but no date is entered either, and the
+        // line says the employment period is unknown rather than staying silent about an assumption.
         using var h = InMemory();
         var p = h.Person("Köhnə İşçi", activatedUtc: Utc(2026, 1, 1));
         h.Days(p, Nov1, Dec31);
 
         var line = await h.LineAsync(p);
 
-        Assert.Null(line.Notes);
+        Assert.Equal(new[] { "EmploymentUnknown" }, line.Notes);
     }
 
     [Theory]

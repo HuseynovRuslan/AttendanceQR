@@ -2,14 +2,15 @@ namespace AttendanceQR.Application.Reporting;
 
 /// <summary>
 /// Counts what <see cref="PayrollMath"/> prices: for each calendar month a report period touches, the person's norm
-/// (working days in the whole month), the norm days that were paid for (inside the period and inside the employment),
-/// and the days to deduct. Pure — the caller answers «was this a working day for this person» and hands over the
-/// period's day rows — so every edge (a weekend inside an unpaid leave, a hire on the 20th, a report across New Year)
-/// is a unit test rather than a database.
+/// (working days in the whole month), the norm days that were paid for (inside the period, inside the employment, and
+/// up to today), the days to deduct, and — when the period runs past today — the days a forecast assumes. Pure — the
+/// caller answers «was this a working day for this person» and hands over the day rows — so every edge (a weekend
+/// inside an unpaid leave, a hire on the 20th, a report across New Year, a month half over) is a unit test rather than
+/// a database.
 /// </summary>
 public static class PayrollCalendar
 {
-    /// <summary>One day of the report period, as the stored or live day row has it.</summary>
+    /// <summary>One day, as the stored or live day row has it.</summary>
     /// <param name="Absent">«Qayıb», and not «Gözlənilir» — the only absence that costs money.</param>
     /// <param name="Unpaid">On «Ödənişsiz məzuniyyət» that day (an OnLeave day whose leave is of the Unpaid type).</param>
     /// <param name="Worked">Turned up: on time, late, or still without a check-out.</param>
@@ -25,23 +26,33 @@ public static class PayrollCalendar
     /// (before the hire date or after the leaving date). Not paid by this line — said on it, because either the date
     /// or the attendance is wrong, and only a person can tell which.</param>
     /// <param name="AbsentOutside">Absences outside the employment, likewise left out of the deduction.</param>
-    /// <param name="PeriodNormDays">Norm days inside the period, employment aside. More than the months' PaidDays
-    /// exactly when the entered hire or leaving date cut the period short — the line is paid for part of it.</param>
+    /// <param name="PeriodNormDays">Norm days inside the period, employment aside — today's and the forecast's alike.
+    /// More than the months' paid and forecast days together exactly when the entered hire or leaving date cut the
+    /// period short — the line is paid for part of it.</param>
     /// <param name="AbsentOffNorm">Charged absences on days that are not norm days — a «Qayıb yaz» on a day off, or a
     /// day judged by a schedule that has changed since. Charged as before; said on the line.</param>
     /// <param name="DayOffOnNorm">Days recorded as a day off that the schedule, as it is configured NOW, calls working
     /// days: the branch's week, the person's rotation or their shift changed after the day was written. The norm is
     /// built from today's settings (only a shift's own edits and the plan keep their history), so such a line may be
     /// priced on a norm the tabel does not show.</param>
-    /// <param name="UnpaidWithoutDays">Norm days inside the period and the employment covered by an unpaid leave but
-    /// with no day row at all — days still to come, or an account that is switched off. Not charged: the money is read
-    /// from the day rows.</param>
+    /// <param name="UnpaidWithoutDays">Norm days up to today inside the period and the employment covered by an unpaid
+    /// leave but with no day row at all — an account that was switched off, say. Not charged: the money is read from
+    /// the day rows. (Days still to come are the forecast's, which does count them.)</param>
+    /// <param name="MissingDayRows">Norm days up to today inside the period and the employment with no day row at
+    /// all, and neither an unpaid leave (above) nor an account still being set up (no row is written for those, on
+    /// purpose) to explain it: a switched-off account, a person whose days were written under another branch than
+    /// the one asked about, a night the job did not run. They are PAID — the norm counts them — and nothing is charged
+    /// for them, while the tabel prints such a day as «Q» from the calendar. Said on the line.</param>
     public sealed record Result(
         IReadOnlyList<PayrollMath.MonthInput> Months, int CalendarNormMonths, int WorkedOutside, int AbsentOutside,
-        int PeriodNormDays = 0, int AbsentOffNorm = 0, int DayOffOnNorm = 0, int UnpaidWithoutDays = 0)
+        int PeriodNormDays = 0, int AbsentOffNorm = 0, int DayOffOnNorm = 0, int UnpaidWithoutDays = 0,
+        int MissingDayRows = 0)
     {
         /// <summary>The employment covers fewer of the period's working days than the period holds.</summary>
-        public bool Prorated => Months.Sum(m => m.PaidDays) < PeriodNormDays;
+        public bool Prorated => Months.Sum(m => m.PaidDays + m.ForecastPaidDays) < PeriodNormDays;
+
+        /// <summary>Some month of the period runs past today: the line has a forecast beside its own figures.</summary>
+        public bool HasForecast => Months.Any(m => m.Forecast);
     }
 
     /// <summary>Whether a date lies inside [hire, termination], either end open when not entered.</summary>
@@ -51,12 +62,21 @@ public static class PayrollCalendar
     /// <param name="isNormDay">Was this date one of the person's working days — their shift, rotation or plan, less
     /// holidays and granted rest days. Asked for every day of every month the period touches, including days outside
     /// it: the norm is the WHOLE month's.</param>
-    /// <param name="days">The person's day rows inside [<paramref name="from"/>, <paramref name="to"/>].</param>
+    /// <param name="days">The person's day rows from the 1st of <paramref name="from"/>'s month up to
+    /// <paramref name="to"/>. The rows before <paramref name="from"/> are only the running count the rounding is taken
+    /// on (<see cref="PayrollMath.MonthInput.ChargedBefore"/>) — nothing in them is charged on this line.</param>
     /// <param name="unpaidLeaveOn">Whether an unpaid leave on record covers the date — asked only for norm days that
-    /// have no row, to say so on the line (<see cref="Result.UnpaidWithoutDays"/>). Never charged from here.</param>
+    /// have no row: to say so on the line (<see cref="Result.UnpaidWithoutDays"/>) for a day that has passed, and to
+    /// forecast it as not paid for a day still to come. Never charged from here.</param>
+    /// <param name="today">The company's today. Days after it have not happened: they are neither paid nor charged,
+    /// only forecast. Null: every day counts as passed (a pure calendar question).</param>
+    /// <param name="onboardingOn">Whether the account was still being set up on the date (AttendanceCalculator
+    /// .IsStillOnboarding) — the nightly job writes no row for such a day on purpose, so its missing row is not
+    /// worth a note.</param>
     public static Result Build(
         DateOnly from, DateOnly to, DateOnly? hireDate, DateOnly? terminationDate,
-        Func<DateOnly, bool> isNormDay, IReadOnlyCollection<Day> days, Func<DateOnly, bool>? unpaidLeaveOn = null)
+        Func<DateOnly, bool> isNormDay, IReadOnlyCollection<Day> days, Func<DateOnly, bool>? unpaidLeaveOn = null,
+        DateOnly? today = null, Func<DateOnly, bool>? onboardingOn = null)
     {
         var months = new List<PayrollMath.MonthInput>();
         var calendarMonths = 0;
@@ -64,9 +84,16 @@ public static class PayrollCalendar
         var absentOffNorm = 0;
         var dayOffOnNorm = 0;
         var unpaidWithoutDays = 0;
-        var rowDates = days.Select(x => x.Date).ToHashSet();
-        bool InPeriod(DateOnly d) => d >= from && d <= to;
+        var missingDayRows = 0;
+        var workedOutside = 0;
+        var absentOutside = 0;
+        // One row per day: a duplicate must not count twice.
+        var rows = new Dictionary<DateOnly, Day>();
+        foreach (var d in days)
+            rows.TryAdd(d.Date, d);
+        bool Happened(DateOnly d) => today is null || d <= today.Value;
         bool Employed(DateOnly d) => PayrollCalendar.Employed(d, hireDate, terminationDate);
+        bool UnpaidLeave(DateOnly d) => unpaidLeaveOn?.Invoke(d) == true;
 
         for (var month = new DateOnly(from.Year, from.Month, 1); month <= to; month = month.AddMonths(1))
         {
@@ -88,34 +115,83 @@ public static class PayrollCalendar
                     norm.Add(d);
             }
 
-            periodNorm += norm.Count(InPeriod);
-            var paid = norm.Count(d => InPeriod(d) && Employed(d));
-            var inMonth = days.Where(x => x.Date >= month && x.Date <= last && InPeriod(x.Date) && Employed(x.Date)).ToList();
-            months.Add(new PayrollMath.MonthInput(
-                month.Year, month.Month, norm.Count, paid,
-                // Every absence inside the employment, as before — including one written on a day off, which the
-                // owner has not ruled on (it is counted below, so the line says so).
-                AbsentDays: inMonth.Count(x => x.Absent),
-                // DAT-002: only an unpaid day that was a WORKING day costs a day's pay. The Saturday, Sunday or bayram
-                // inside a fortnight of unpaid leave was never going to be paid for — the norm does not hold it — and
-                // charging it was 210 ₼ for a five-working-day leave instead of 150 ₼.
-                UnpaidDays: inMonth.Count(x => x.Unpaid && norm.Contains(x.Date))));
+            int paidBefore = 0, chargedBefore = 0, paid = 0, absent = 0, unpaid = 0, forecastPaid = 0, forecastUnpaid = 0;
+            var forecast = false;
+            for (var d = month; d <= last && d <= to; d = d.AddDays(1))
+            {
+                var isNorm = norm.Contains(d);
+                var employed = Employed(d);
+                var hasRow = rows.TryGetValue(d, out var row);
 
-            absentOffNorm += inMonth.Count(x => x.Absent && !norm.Contains(x.Date));
-            // Against the schedule itself, not the calendar fallback: in a month with no scheduled day every day off is
-            // what the schedule says, and the line already says the norm was calendar days.
-            dayOffOnNorm += inMonth.Count(x => x.DayOff && scheduled.Contains(x.Date));
-            if (unpaidLeaveOn is not null)
-                unpaidWithoutDays += norm.Count(d => InPeriod(d) && Employed(d) && !rowDates.Contains(d) && unpaidLeaveOn(d));
+                if (d < from)
+                {
+                    // Before the period, in its first month: only the running count the rounding is taken on — what
+                    // the same person's line for the 1st up to here paid and charged (its forecast, for days to come).
+                    if (isNorm && employed) paidBefore++;
+                    if (Happened(d)
+                            ? hasRow && employed && (row.Absent || (row.Unpaid && isNorm))
+                            : isNorm && employed && UnpaidLeave(d))
+                        chargedBefore++;
+                    continue;
+                }
+
+                if (isNorm) periodNorm++;
+
+                if (!Happened(d))
+                {
+                    // Still to come: no row, nothing paid or charged — only the forecast, beside the figures.
+                    forecast = true;
+                    if (isNorm && employed)
+                    {
+                        forecastPaid++;
+                        if (UnpaidLeave(d)) forecastUnpaid++;
+                    }
+                    continue;
+                }
+
+                if (!employed)
+                {
+                    if (hasRow && row.Worked) workedOutside++;
+                    if (hasRow && row.Absent) absentOutside++;
+                    continue;
+                }
+
+                if (isNorm) paid++;
+                if (hasRow)
+                {
+                    // Every absence inside the employment, as before — including one written on a day off, which the
+                    // owner has not ruled on (counted, so the line says so).
+                    if (row.Absent) absent++;
+                    if (row.Absent && !isNorm) absentOffNorm++;
+                    // DAT-002: only an unpaid day that was a WORKING day costs a day's pay. The Saturday, Sunday or
+                    // bayram inside a fortnight of unpaid leave was never going to be paid for — the norm does not hold
+                    // it — and charging it was 210 ₼ for a five-working-day leave instead of 150 ₼.
+                    if (row.Unpaid && isNorm) unpaid++;
+                    // Against the schedule itself, not the calendar fallback: in a month with no scheduled day every
+                    // day off is what the schedule says, and the line already says the norm was calendar days.
+                    if (row.DayOff && scheduled.Contains(d)) dayOffOnNorm++;
+                }
+                else if (isNorm)
+                {
+                    if (UnpaidLeave(d)) unpaidWithoutDays++;
+                    else if (onboardingOn?.Invoke(d) != true) missingDayRows++;
+                }
+            }
+
+            months.Add(new PayrollMath.MonthInput(
+                month.Year, month.Month, norm.Count, paid, absent, unpaid,
+                PaidBefore: paidBefore, ChargedBefore: chargedBefore,
+                Forecast: forecast, ForecastPaidDays: forecastPaid, ForecastUnpaidDays: forecastUnpaid));
         }
 
         return new Result(
             months, calendarMonths,
-            WorkedOutside: days.Count(x => x.Worked && InPeriod(x.Date) && !Employed(x.Date)),
-            AbsentOutside: days.Count(x => x.Absent && InPeriod(x.Date) && !Employed(x.Date)),
+            WorkedOutside: workedOutside,
+            AbsentOutside: absentOutside,
             PeriodNormDays: periodNorm,
             AbsentOffNorm: absentOffNorm,
             DayOffOnNorm: dayOffOnNorm,
-            UnpaidWithoutDays: unpaidWithoutDays);
+            UnpaidWithoutDays: unpaidWithoutDays,
+            MissingDayRows: missingDayRows);
     }
 }

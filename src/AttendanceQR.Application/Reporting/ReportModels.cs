@@ -179,7 +179,8 @@ public sealed record PayrollRow(
     /// <summary>The person's working days in the WHOLE month(s) the period touches — the divisor («Ayda 22 iş günü»).</summary>
     int NormDays = 0,
     /// <summary>The salary earned for <see cref="ScheduledDays"/>: the monthly salary itself for a whole month, its
-    /// share for a part — «660 × 7 ÷ 22 = 210». <see cref="Payable"/> is this less <see cref="Deduction"/>.</summary>
+    /// share for a part — «660 × 7 ÷ 22 = 210». <see cref="Payable"/> is this less <see cref="Deduction"/>. Only days
+    /// up to today: a day still to come is never in it (see the Forecast fields).</summary>
     decimal Accrued = 0m,
     /// <summary>The unpaid-leave days that were charged: only those that were working days. <see cref="UnpaidDays"/>
     /// keeps counting calendar days, the way the tabel prints «ÖM» — a Sunday inside the leave is still part of it,
@@ -197,6 +198,8 @@ public sealed record PayrollRow(
     /// <item><c>Prorated</c> — the employment covers only part of the period's months: the salary is paid for part.</item>
     /// <item><c>NoHireDate</c> — the account came alive, or the person first turned up, inside the period and no hire
     /// date is entered: the salary is counted from the period's start. Neither is taken for a hire date.</item>
+    /// <item><c>EmploymentUnknown</c> — no hire date is entered (and nothing in the period suggests a start inside it,
+    /// which would be <c>NoHireDate</c>): the line assumes the person was employed before the period. Never guessed.</item>
     /// <item><c>NoTerminationDate</c> — the account is switched off and no leaving date is entered: the salary is
     /// counted to the period's end. Switching an account off is NOT taken for leaving.</item>
     /// <item><c>WorkedOutsideEmployment</c> / <c>AbsentOutsideEmployment</c> — attendance on days outside the entered
@@ -206,19 +209,39 @@ public sealed record PayrollRow(
     /// or a schedule changed since). Charged as before.</item>
     /// <item><c>DayOffOnWorkingDay</c> — a day recorded as a day off that today's schedule calls a working day: the
     /// branch's week, the rotation or the assigned shift changed after it was recorded, and the norm is today's.</item>
-    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over working days that have no day row (still to
-    /// come, or an account switched off): not charged.</item>
+    /// <item><c>UnpaidLeaveWithoutDays</c> — unpaid leave on record over working days that have passed with no day
+    /// row (an account switched off, say): not charged. Unpaid leave still to come is the forecast's.</item>
+    /// <item><c>MissingDayRows</c> — <see cref="MissingDayRows"/> working days up to today with no day row at all:
+    /// paid, not charged, and printed «Q» by the tabel's calendar fallback. See docs/maas-tabel-uygunsuzlugu.md.</item>
     /// </list>
     /// </summary>
     IReadOnlyList<string>? Notes = null,
     /// <summary>Each calendar month of the period, priced on its own — the figures above are their sums.</summary>
-    IReadOnlyList<PayrollMonthLine>? Months = null);
+    IReadOnlyList<PayrollMonthLine>? Months = null,
+    // ── Round 2 of the DAT-002 / DAT-003 fix (2026-12). ──
+    /// <summary>Working days up to today, inside the period and the employment, with no day row and nothing on
+    /// record to explain it (an unpaid leave, an account still being set up). Paid, never charged — see the
+    /// <c>MissingDayRows</c> note.</summary>
+    int MissingDayRows = 0,
+    // The forecast — set only when the period runs past today, and never part of the figures above. The money fields
+    // are what the WHOLE period comes to if every remaining working day is paid (today's figures plus the remaining
+    // days), less unpaid leave already on record for them; null with no forecast or no salary.
+    /// <summary>Working days after today inside the period and the employment: what the forecast assumes is paid.</summary>
+    int? ForecastDays = null,
+    /// <summary>Of <see cref="ForecastDays"/>, the days an unpaid leave on record covers — forecast as not paid.</summary>
+    int? ForecastUnpaidDays = null,
+    decimal? ForecastAccrued = null,
+    decimal? ForecastDeduction = null,
+    decimal? ForecastPayable = null);
 
 /// <summary>One calendar month of a payroll line. A period across two months is two of these, each on its own norm
-/// and daily rate.</summary>
+/// and daily rate. The forecast fields mean what they mean on <see cref="PayrollRow"/>, for this month's part of the
+/// period: set only when the month runs past today.</summary>
 public sealed record PayrollMonthLine(
     int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidWorkingDays,
-    decimal PerDay, decimal Accrued, decimal Deduction);
+    decimal PerDay, decimal Accrued, decimal Deduction,
+    int? ForecastDays = null, int? ForecastUnpaidDays = null,
+    decimal? ForecastAccrued = null, decimal? ForecastDeduction = null, decimal? ForecastPayable = null);
 
 /// <summary>The payroll report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record PayrollReport(
@@ -231,7 +254,17 @@ public sealed record PayrollReport(
     decimal TotalPayable,
     /// <summary>Σ <see cref="PayrollRow.Accrued"/> — what TotalPayable is counted down from. It equals
     /// TotalMonthlySalary only when every line is a whole month of somebody employed throughout.</summary>
-    decimal TotalAccrued = 0m);
+    decimal TotalAccrued = 0m,
+    /// <summary>The last day the figures cover: <see cref="To"/>, or the company's today when the period runs past
+    /// it. Null when the whole period is still to come.</summary>
+    DateOnly? ActualTo = null,
+    /// <summary>The first day of the forecast when the period runs past today — the day after today, or the period's
+    /// first day when all of it is still to come; else null, and every Forecast field of the report is null too.</summary>
+    DateOnly? ForecastFrom = null,
+    /// <summary>Σ of the lines' forecasts (lines with no salary count nothing). Null with no forecast.</summary>
+    decimal? TotalForecastAccrued = null,
+    decimal? TotalForecastDeduction = null,
+    decimal? TotalForecastPayable = null);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(

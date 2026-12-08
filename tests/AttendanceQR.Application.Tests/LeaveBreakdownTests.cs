@@ -82,12 +82,12 @@ public class LeaveBreakdownTests
     public void Unpaid_leave_is_not_paid()
     {
         // «Ödənişsiz məzuniyyət» means unpaid, and it was once paid at full salary (23 such days at one company).
-        // 23 working days, five of them unpaid: 1000 / 23 = 43.48 a day; five unpaid days cost 217.40.
+        // 23 working days, five of them unpaid: 1000 × 5 ÷ 23 = 217.39 (rounded once — not 5 × 43.48 = 217.40).
         var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 23, unpaid: 5)]);
 
         Assert.Equal(43.48m, pay.PerDay);
-        Assert.Equal(217.40m, pay.Deduction);
-        Assert.Equal(782.60m, pay.Payable);
+        Assert.Equal(217.39m, pay.Deduction);
+        Assert.Equal(782.61m, pay.Payable);
     }
 
     [Fact]
@@ -140,7 +140,7 @@ public class LeaveBreakdownTests
         var pay = PayrollMath.ComputePeriod(1000m, [Month(norm: 22, absent: 2)]);
 
         Assert.Equal(45.45m, pay.PerDay);
-        Assert.Equal(90.90m, pay.Deduction);
+        Assert.Equal(90.91m, pay.Deduction);   // 1000 × 2 ÷ 22 = 90.909…, rounded once
     }
 
     [Fact]
