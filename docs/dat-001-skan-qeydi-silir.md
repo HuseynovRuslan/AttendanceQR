@@ -56,8 +56,8 @@ tutmadığı səhərlərə düşür (5-ci bölmə).
 | # | Hal | Sübut |
 |---|---|---|
 | A | **Həqiqi səhər işi açıq qalıb.** Gecə işçisi plan sətri olmadan gündüz növbəsini əvəz edib: 09:00-da giriş vurub, 17:00-da çıxışı unudub. 20:05-də gecəyə gələndə 09:00 qeydi silinir. Nəticədə 09:00–17:00 nə ödənilir, nə də «çıxışı unutdum» ilə tələb edilə bilir. | `Dat001ScanDeletesEarlierRecordFindingTests.Known_issue_a_real_morning_arrival_left_open_is_deleted_by_the_evening_arrival_and_its_hours_are_lost` (real Scan endpoint-i ilə) |
-| B | **Admin əl ilə yazdığı səhəri itirir.** Admin «telefonu xarab idi, 09:00-da gəlib» deyə açıq səhər yazıb (`ManualByEmployeeId` dolu). Axşam skanı onu silir və kimin yazdığı heç yerdə qalmır. | `…Known_issue_a_morning_an_admin_wrote_by_hand_is_deleted_by_the_evening_arrival` |
-| C | **İşçinin gözləyən «çıxışı unutdum» sorğusu da silinir.** `MissedCheckoutRequests` cədvəlinin qeydə xarici açarı `ON DELETE CASCADE`-dir (`MissedCheckoutRequestConfiguration`). Səhəri ödəyə biləcək yeganə sorğu admin onu görmədən yox olur. | `Postgres/Dat001ScanDeletesEarlierRecordPgTests.Known_issue_the_waiting_forgotten_check_out_of_the_deleted_morning_is_deleted_with_it` (real PostgreSQL) |
+| B | **Admin əl ilə yazdığı səhəri itirir.** Admin «telefonu xarab idi, 09:00-da gəlib» deyə açıq səhər yazıb (`ManualByEmployeeId` dolu). Axşam skanı onu silir. Adminin öz audit sətri («By …, record …: created …») qalır, yəni kimin nə yazdığı bilinir. Lakin silinmə sətri qeydin id-sini çəkmir, ona görə bu iki sətri yalnız əl ilə, işçiyə və tarixə görə uyğunlaşdırmaq olar (6-cı bölmə). | `…Known_issue_a_morning_an_admin_wrote_by_hand_is_deleted_by_the_evening_arrival` |
+| C | **İşçinin gözləyən «çıxışı unutdum» sorğusu da silinir.** `MissedCheckoutRequests` cədvəlinin qeydə xarici açarı `ON DELETE CASCADE`-dir (`MissedCheckoutRequestConfiguration`). Bu, yalnız axşam skanı serverə gecikmə ilə çatanda baş verir: sorğu yalnız keçmiş gün üçün qəbul olunur (`NotPastDay`), canlı axşam skanı isə səhəri həmin gün, hər hansı sorğudan əvvəl silir. Ardıcıllıq belədir: 20:05 skanı oflayn edilib və telefonun növbəsində qalıb (məsələn, skan bir neçə işçinin növbə ilə istifadə etdiyi briqada telefonundadır). Ertəsi gün işçi səhər üçün sorğunu öz telefonundan göndərir. Sonra növbədəki skan serverə çatır. Server onu telefonun vaxtı ilə həmin günə yazır (30 günə qədər geriyə etibar edir), səhəri silir və sorğu onunla birlikdə yox olur. Səhəri ödəyə biləcək yeganə sorğu admin onu görmədən itir. | `Postgres/Dat001ScanDeletesEarlierRecordPgTests.Known_issue_the_waiting_forgotten_check_out_of_the_deleted_morning_is_deleted_with_it` (real PostgreSQL; sorğu real endpoint ilə ertəsi gün, axşam skanı oflayn təkrar kimi ondan sonra) |
 | D | **Admin səhərin çıxışını silib** («Çıxışı sil»). Qeyd yenidən açıq olur və B halındakı kimi silinir. | Kodun oxunuşundan, ayrıca test edilməyib |
 | E | **Gecənin girişi heç yazılmayıb.** Səhər çıxış skanı yeni gün kimi açılıb. Axşam həmin qeyd silinir və gecənin çıxışının davamiyyətdəki yeganə izi itir (audit sətirləri qalır). | Kodun oxunuşundan, ayrıca test edilməyib |
 
@@ -68,8 +68,10 @@ bağlanıbsa, qeyd qalır və axşam gecəsi onun yanında açılır. Bu sərhə
 ## 6. İzlənə bilmə
 
 - Audit sətri sadəcə `CheckInSuccess / "StrayMorningReplaced"`-dir. Orada qeydin id-si, tarixi və vaxtları yoxdur,
-  yəni silinən qeydin məzmunu heç yerdə saxlanmır. Müqayisə üçün: adminin silməsi
-  `"Deleted by …: tarix, vaxtlar"` yazır.
+  yəni bu sətirdən hansı qeydin silindiyini bilmək olmur. Qeydin öz izləri başqa sətirlərdə qalır, amma heç biri
+  silinmə ilə əlaqələndirilmir: əl ilə yazılmış səhər üçün adminin «By …, record …: created …» sətri, skanla yazılmış
+  səhər üçün aşağıdakı iki bənd. Onları silinmə sətri ilə yalnız əl ilə, işçiyə və tarixə görə uyğunlaşdırmaq olar.
+  Müqayisə üçün: adminin silməsi `"Deleted by …: tarix, vaxtlar"` yazır.
 - Səhər skanının öz `CheckInSuccess` sətri auditdə qalır. Lakin onun vaxtı serverin sorğunu emal etdiyi andır:
   oflayn skanda bu, skanın özünün vaxtı deyil, sinxronizasiya vaxtıdır.
 - Son 31 gün üçün `ProcessedScans` (skanların təkrar emal kitabı) silinmiş qeydin id-sini və giriş vaxtını

@@ -18,7 +18,7 @@ Skanın öz çıxışı isə uzunluğu yoxlamır. Skanın sayılan (ləğv edilm
 |---|---|---|
 | **Gecə bağlama qolu.** Səhər skanı (12:00-dan əvvəl), bu gün üçün qeyd yoxdur və **dünənki** növbə səhərə keçir (`CrossesIntoNextMorningOn`). Skan dünənki açıq qeydi `CheckOutAsync` ilə bağlayır | ~36 saat (dünən 00:00 giriş → bu gün 11:59) | **Əsas mənbə.** Məsələn, dünən 02:30-da açılmış və bağlanmamış qeyd bu gün 07:00-da 28,5 saatla bağlanır |
 | **Gündüz yolu.** Bugünkü açıq qeydi bu günün skanı bağlayır | < 24 saat | Skanın açdığı qeydin girişi həmişə həmin tarixdədir. Yalnız köhnə və ya əl ilə yazılmış, girişi əvvəlki gündə olan açıq qeyd bunu aşa bilər. DAT-001 belə yeni açıq qeydləri artıq rədd edir, köhnələri `ops/sql/dat-001-implausible-attendance.sql`-in B bölməsi tapır |
-| **Elastik qrafik** | ≤ 16 saat | `FlexibleScanRules.MaxSessionHours`. Əvvəlki gündən 16 saatdan uzun açıq sessiyanı skan **bağlamır**, açıq saxlayır və yeni sessiya açır. Bu, aşağıdakı həll üçün mövcud presedentdir |
+| **Elastik qrafik** | < 24 saat | `FlexibleScanRules`. Əvvəlki gündən açılmış sessiyanı skan yalnız 16 saata qədər bağlayır (`MaxSessionHours`). Daha uzununu **bağlamır**, açıq saxlayır və yeni sessiya açır. Bu, aşağıdakı həll üçün mövcud presedentdir. Həmin gün açılmış sessiya üçün isə 12 saatdan sonra işçidən soruşulur. O «bağla» cavabını verərsə, sessiya uzunluğundan asılı olmayaraq bağlanır, amma gün daxilində qaldığı üçün 24 saatdan qısadır. Oflayn təkrar cavab verə bilmir və rədd edilir |
 | **İşçinin sahə çıxışı** poster gününü bağlayır | ≤ 28 saat | DAT-001 (`FieldVisitController.TryCloseOpenAttendanceAsync`): daha uzundursa, gün açıq qalır |
 | **Oflayn skan** | yuxarıdakılarla eyni | Telefonun öz vaxtı ilə, 30 günədək geriyə (`OfflineTrustWindowHours`) eyni qollardan keçir. Uzunluğa əlavə risk yoxdur. Telefon saatı səhvdirsə, skan yanlış günə düşə bilər. Bu mövzu #93-ün (SEC-003) sahəsidir |
 
@@ -72,8 +72,8 @@ saxlaması və DAT-001-in sahə çıxışında 28 saatdan uzun günü açıq sax
 
 1. **Miqrasiya:** yalnız əlavə, nullable sütunlar və ya yeni yoxlama cədvəli. Miqrasiya açılışda özü tətbiq olunur,
    ona görə yayım pik saatlardan kənarda olmalıdır.
-2. **Server — bir nöqtədə:** `CheckOutAsync`. Gecə qolu və gündüz yolu oradan keçir, elastik yol isə 16 saata qədər
-   artıq məhduddur. Hədd `ManualTimeRules.MaxSpan`, yəni eyni sabitdir.
+2. **Server — bir nöqtədə:** `CheckOutAsync`. Gecə qolu və gündüz yolu oradan keçir. Elastik yol 28 saata çatmır:
+   əvvəlki gündən sessiyanı 16 saata qədər bağlayır, həmin günün sessiyası isə 24 saatdan qısadır. Hədd `ManualTimeRules.MaxSpan`, yəni eyni sabitdir.
 3. **Ledger və idempotentlik:** `ProcessedScans.RecordedAction = "CheckOutDeferred"`. Oflayn təkrar eyni cavabı alır.
 4. **Frontend əvvəl çıxmalıdır.** Bu gün canlı skan ekranı (`ScanPage.tsx`) yalnız `CheckIn`, `CheckOut` və
    `AlreadyRecorded` cavablarını tanıyır. Naməlum 200 cavabı xəta kartına düşür. Oflayn növbə (`offlineSync.ts`) isə

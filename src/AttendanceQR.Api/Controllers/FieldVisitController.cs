@@ -350,8 +350,22 @@ public class FieldVisitController : ControllerBase
 
         // Close the poster day they can no longer come back to. Wrapped, because step 1 has already
         // been committed and nothing below it is allowed to take the departure away again.
-        try { await TryCloseOpenAttendanceAsync(visit, ct); }
-        catch { /* the field check-out stands; an admin can still close the day by hand */ }
+        try
+        {
+            // DAT-001 (review of 08.12.2026): under the person's lock, like every other write of their day — the scan's and
+            // each hand-written one — with the day read under it. Without it, an admin's close committed while this
+            // check-out was on its way was overwritten with the departure time, and the admin's audit line then named a
+            // time the day no longer held. A wait past the lock's limit leaves the day open, as any failure here always has.
+            await using var work = await ManualTimeGuard.LockPersonAsync(_db, visit.EmployeeId, ct);
+            await TryCloseOpenAttendanceAsync(visit, ct);
+            await work.CommitAsync();
+        }
+        catch
+        {
+            // The field check-out stands; an admin can still close the day by hand. What the failed close left unsaved
+            // is dropped, so that the ticks' save below cannot write it after all, outside the lock.
+            DiscardUnsaved();
+        }
 
         // 2. Ticks — advisory, and wrapped so they can never undo step 1. The body carries the ABSOLUTE
         //    set of done ids, so this also reconciles ticks whose own POST never reached the server,
@@ -841,7 +855,14 @@ public class FieldVisitController : ControllerBase
             closedDay = await TryCloseOpenAttendanceAsync(visit, ct, byHandReason: reason);
             await work.CommitAsync();
         }
-        catch { closedDay = false; /* the visit is closed; the day can still be closed by hand */ }
+        catch
+        {
+            // The visit is closed; the day can still be closed by hand. What the failed close left unsaved (the day's new
+            // end, its audit line) is dropped: the summary rebuild below saves on this same context, and would otherwise
+            // write the close it reports as not made — outside the lock.
+            closedDay = false;
+            DiscardUnsaved();
+        }
 
         // Rebuild that day's stored summary. Without it the correction is invisible: a PAST day is
         // read from DailySummaries, not computed, so a visit fixed today would still report the
@@ -852,6 +873,26 @@ public class FieldVisitController : ControllerBase
         return Ok(new { id = visit.Id, status = visit.Status.ToString(), closedAttendanceDay = closedDay });
     }
 
+
+    /// <summary>
+    /// Drops every change this request has not saved — after a poster-day close that failed (TryCloseOpenAttendanceAsync):
+    /// its transaction is rolled back, but the context still holds the day's new end and its audit line, and the next
+    /// SaveChanges on it would write them. Everything before that close was saved, so nothing else is lost.
+    /// </summary>
+    private void DiscardUnsaved()
+    {
+        foreach (var entry in _db.ChangeTracker.Entries()
+                     .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList())
+        {
+            if (entry.State == EntityState.Added)
+            {
+                entry.State = EntityState.Detached;
+                continue;
+            }
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+        }
+    }
 
     /// <summary>
     /// Closes the employee's own poster check-in for the same day, at the moment they left the site.

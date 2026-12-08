@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Xunit;
@@ -92,12 +93,12 @@ public class Dat001AdminEditUnboundedSpanReproTests
         private readonly Guid _flexShift = Guid.NewGuid();
         private readonly Guid _dutyShift = Guid.NewGuid();
 
-        public World()
+        public World(params IInterceptor[] interceptors)
         {
             var tenant = new TenantContext();
             tenant.Resolve(TenantId);
             Db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-                .UseInMemoryDatabase($"dat001-{Guid.NewGuid()}").Options, tenant);
+                .UseInMemoryDatabase($"dat001-{Guid.NewGuid()}").AddInterceptors(interceptors).Options, tenant);
 
             Db.Tenants.Add(new Tenant { Id = TenantId, Name = "T", Slug = "t", DisplayName = "T", IsActive = true });
             Db.Locations.Add(new Location
@@ -209,6 +210,11 @@ public class Dat001AdminEditUnboundedSpanReproTests
         public FieldVisitController FieldDesk() =>
             new(Db, new NoPhotos(), new NoPush(), Options, new NoSummary(), NullLogger<FieldVisitController>.Instance)
             { ControllerContext = As(AdminId, EmployeeRole.Admin) };
+
+        /// <summary>The worker's own app, checking out of their field visit.</summary>
+        public FieldVisitController WorkersOwnField() =>
+            new(Db, new NoPhotos(), new NoPush(), Options, new NoSummary(), NullLogger<FieldVisitController>.Instance)
+            { ControllerContext = As(WorkerId, EmployeeRole.Employee) };
 
         /// <summary>The stored row, read past the change tracker so a refused write cannot look applied.</summary>
         public AttendanceRecord Row(Guid id) => Db.AttendanceRecords.AsNoTracking().Single(r => r.Id == id);
@@ -1012,6 +1018,77 @@ public class Dat001AdminEditUnboundedSpanReproTests
         Assert.False(Prop<bool>(ok, "closedAttendanceDay"));
         Assert.Null(w.Row(poster.Id).CheckOutAtUtc);
         Assert.DoesNotContain(w.Audit(), a => a.Reason!.Contains($"record {poster.Id}"));
+    }
+
+    /// <summary>
+    /// The first save that would close a poster day fails — as a dropped connection, or a row lock held past the wait,
+    /// fails it on PostgreSQL. Nothing is written; the change tracker still holds the close.
+    /// </summary>
+    private sealed class FailingDayClose : SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Armed && eventData.Context!.ChangeTracker.Entries<AttendanceRecord>()
+                    .Any(e => e.State == EntityState.Modified && e.Property(r => r.CheckOutAtUtc).IsModified))
+            {
+                Armed = false;
+                throw new DbUpdateException("The day's close did not reach the database.");
+            }
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task A_field_check_out_whose_day_close_fails_does_not_save_that_close_with_its_ticks()
+    {
+        // The review of 08.12.2026 (nit 9): the worker's field check-out closes the poster day under the person's lock,
+        // and a close that fails leaves the day open. Left in the change tracker, it was written after all by the ticks'
+        // save right after it — outside the lock, never judged under it. It is dropped instead; the departure and the
+        // ticks stand.
+        var failing = new FailingDayClose();
+        using var w = new World(failing);
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, Baku));
+        var poster = w.Record(w.WorkerId, today, now.AddHours(-5), null);
+        var visit = w.Visit(w.WorkerId, today, now.AddHours(-4));
+        var tick = new FieldVisitChecklistItem { TenantId = TenantId, FieldVisitId = visit.Id, Label = "Ərazi təmizləndi", SortOrder = 1 };
+        w.Db.FieldVisitChecklistItems.Add(tick);
+        await w.Db.SaveChangesAsync();
+
+        failing.Armed = true;
+        Assert.IsType<OkObjectResult>(await w.WorkersOwnField()
+            .CheckOut(visit.Id, new FieldCheckOutRequest(40.4093, 49.8671, DoneItemIds: [tick.Id])));
+
+        Assert.False(failing.Armed); // the close was tried, and failed
+        var day = w.Row(poster.Id);
+        Assert.Equal((null, null), (day.CheckOutAtUtc, day.ClosedByFieldVisitId));
+        Assert.Equal(FieldVisitStatus.Completed, w.Db.FieldVisits.AsNoTracking().Single(v => v.Id == visit.Id).Status);
+        Assert.True(w.Db.FieldVisitChecklistItems.AsNoTracking().Single(i => i.Id == tick.Id).IsDone);
+    }
+
+    [Fact]
+    public async Task A_force_checkout_whose_day_close_fails_does_not_save_that_close_with_the_rebuild()
+    {
+        // The same for the admin's force-checkout: the summary rebuild after it saves on this same context (on PostgreSQL
+        // the summary service does; here, the rebuild note's removal), and wrote the failed close and its audit line.
+        var failing = new FailingDayClose();
+        using var w = new World(failing);
+        var poster = w.Record(w.WorkerId, D, Local(D, 9), null);
+        var visit = w.Visit(w.WorkerId, D, Local(D, 10));
+
+        failing.Armed = true;
+        var ok = Assert.IsType<OkObjectResult>(await w.FieldDesk()
+            .ForceCheckOut(visit.Id, new ForceCheckOutRequest(Local(D, 17), Why))).Value!;
+
+        Assert.False(failing.Armed);
+        Assert.False(Prop<bool>(ok, "closedAttendanceDay"));
+        Assert.Null(w.Row(poster.Id).CheckOutAtUtc);
+        Assert.DoesNotContain(w.Audit(), a => a.Reason!.Contains($"record {poster.Id}"));
+        var stored = w.Db.FieldVisits.AsNoTracking().Single(v => v.Id == visit.Id);
+        Assert.Equal((FieldVisitStatus.Completed, (DateTime?)Local(D, 17)), (stored.Status, stored.CheckOutAtUtc));
     }
 
     // ─────────────────────────── the day written between 00:00 and 04:00 in Baku (08.12.2026) ───────────────────────────

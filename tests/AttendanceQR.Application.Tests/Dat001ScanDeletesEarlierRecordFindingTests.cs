@@ -179,8 +179,9 @@ public class Dat001ScanDeletesEarlierRecordFindingTests
     [Fact]
     public async Task What_a_fix_has_to_reckon_with_a_morning_closed_after_noon_turns_the_evening_arrival_away()
     {
-        // Not the finding — the rule beside it that any fix must keep in mind (docs/dat-001-skan-qeydi-silir.md, «Həll
-        // təklifi»): one arrival opens one day, and a second block opens only after a MORNING block closed before noon.
+        // Not the finding — the rule beside it that any fix must keep in mind (docs/dat-001-skan-qeydi-silir.md, «9.
+        // Düzəlişin istiqaməti»): one arrival opens one day, and a second block opens only after a MORNING block closed
+        // before noon.
         // Had the scan closed the open 09:00 morning instead of deleting it, the night arriving at 20:05 would be refused
         // here — «AlreadyCompleted» — and the night would have no check-in. Pinned as it is today; nothing here changes it.
         using var post = new NightPost();

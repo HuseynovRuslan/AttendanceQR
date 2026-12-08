@@ -91,6 +91,66 @@ public class ManualTimePgTests
         public AdminMissedCheckoutController MissedDesk(AppDbContext db) =>
             new(db, new NoSummary(), new AppOptions { TimeZone = "Asia/Baku" }) { ControllerContext = AsAdmin() };
 
+        /// <summary>Field visits: the admin's force-checkout, or — <paramref name="asWorker"/> — the worker's own app.</summary>
+        public FieldVisitController Field(AppDbContext db, bool asWorker = false) =>
+            new(db, new NoPhotos(), new NoPush(), new AppOptions { TimeZone = "Asia/Baku" }, new NoSummary(),
+                NullLogger<FieldVisitController>.Instance)
+            { ControllerContext = asWorker ? AsWorker() : AsAdmin() };
+
+        private ControllerContext AsWorker() => new()
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                {
+                    new Claim("sub", WorkerId.ToString()),
+                    new Claim("role", nameof(EmployeeRole.Employee)),
+                }, "test")),
+            },
+        };
+
+        /// <summary>The worker on a field visit since <paramref name="checkIn"/>, not checked out.</summary>
+        public async Task<Guid> OpenVisitAsync(DateOnly date, DateTime checkIn)
+        {
+            await using var db = Db();
+            var visit = new FieldVisit
+            {
+                TenantId = TenantId, EmployeeId = WorkerId, VisitDate = date, Status = FieldVisitStatus.CheckedIn,
+                CheckInAtUtc = checkIn, TargetLabel = "Obyekt",
+            };
+            db.FieldVisits.Add(visit);
+            await db.SaveChangesAsync();
+            return visit.Id;
+        }
+
+        /// <summary>
+        /// A write of the person's that closes <paramref name="recordId"/> at <paramref name="checkOut"/> — their own scan,
+        /// or another admin's — under the person's lock, and not committed until the caller commits it: whatever else
+        /// writes the person's days meanwhile has to wait for it.
+        /// </summary>
+        public async Task<ScanUnitOfWork> ClosingAsync(AppDbContext db, Guid recordId, DateTime checkOut)
+        {
+            var work = await ScanUnitOfWork.BeginAsync(db, WorkerId, CancellationToken.None);
+            var row = await db.AttendanceRecords.SingleAsync(r => r.Id == recordId);
+            row.CheckOutAtUtc = checkOut;
+            row.Status = AttendanceStatus.OnTime;
+            await db.SaveChangesAsync();
+            return work;
+        }
+
+        /// <summary>Like <see cref="ClosingAsync"/>, a write of the person's not yet committed: a new stretch of theirs.</summary>
+        public async Task<ScanUnitOfWork> WritingAsync(AppDbContext db, DateOnly date, DateTime checkIn, DateTime checkOut)
+        {
+            var work = await ScanUnitOfWork.BeginAsync(db, WorkerId, CancellationToken.None);
+            db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                TenantId = TenantId, EmployeeId = WorkerId, LocationId = LocationId, AttendanceDate = date,
+                CheckInAtUtc = checkIn, CheckOutAtUtc = checkOut, Status = AttendanceStatus.OnTime,
+            });
+            await db.SaveChangesAsync();
+            return work;
+        }
+
         private ControllerContext AsAdmin() => new()
         {
             HttpContext = new DefaultHttpContext
@@ -547,6 +607,168 @@ public class ManualTimePgTests
         Assert.Equal((Local(day, 9), (DateTime?)Local(day, 18)), await rig.TimesAsync(busyDay));
     }
 
+    // The review of 08.12.2026 (SF3): every path that now takes the person's lock has a race of its own here. Each starts
+    // while another write of the person's is uncommitted, checks in PostgreSQL itself that it queued behind the lock
+    // (UntilWaitingForThePersonAsync — a path that does not wait fails there), and is then judged on what that write
+    // committed.
+
+    [PgFact]
+    public async Task An_edit_typed_while_the_persons_scan_closes_the_day_is_written_on_the_closed_day()
+    {
+        // The edit screen showed the day open (in at 08:00), and the admin corrected the arrival to 07:30 — while the
+        // person's own scan was closing the day at 17:30. Read before the scan committed, the edit judged an open day and
+        // wrote its audit line about one. Under the lock it waits, and is judged, written and audited on the closed day.
+        await using var rig = await Rig.CreateAsync();
+        var day = await rig.RecordAsync(D, Local(D, 8), null);
+
+        await using var scanDb = rig.Db();
+        await using var scan = await rig.ClosingAsync(scanDb, day, Local(D, 17, 30));
+        await using var deskDb = rig.Db();
+        var editing = Task.Run(() => rig.Desk(deskDb).Update(day, new AdminAttendanceUpdateRequest(Local(D, 7, 30), null, Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(editing.IsCompleted);
+        await scan.CommitAsync();
+
+        Assert.IsType<OkObjectResult>(await editing);
+        Assert.Equal((Local(D, 7, 30), (DateTime?)Local(D, 17, 30)), await rig.TimesAsync(day));
+        var line = Assert.Single(await rig.AuditAsync());
+        Assert.Contains($"{Stamp(Local(D, 8))}–{Stamp(Local(D, 17, 30))} UTC (9:30 saat) → "
+                        + $"{Stamp(Local(D, 7, 30))}–{Stamp(Local(D, 17, 30))} UTC (10:00 saat)", line.Reason);
+    }
+
+    [PgFact]
+    public async Task An_undo_pressed_while_the_next_morning_is_being_written_waits_for_it_and_is_refused()
+    {
+        // One admin undoes the day's check-out (08:00–17:00) while another is writing the next morning, 07:00–11:00. The
+        // reopened day would be closed by the next scan right over that morning; judged before the morning committed, the
+        // undo saw nothing in the way. Under the lock it waits, sees the morning, and is refused — the day stays closed.
+        await using var rig = await Rig.CreateAsync();
+        var day = await rig.RecordAsync(D, Local(D, 8), Local(D, 17));
+
+        await using var otherDb = rig.Db();
+        await using var other = await rig.WritingAsync(otherDb, D.AddDays(1), Local(D.AddDays(1), 7), Local(D.AddDays(1), 11));
+        await using var deskDb = rig.Db();
+        var undoing = Task.Run(() => rig.Desk(deskDb).ClearCheckOut(day, new AttendanceCorrectionRequest(Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(undoing.IsCompleted);
+        await other.CommitAsync();
+
+        Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await undoing));
+        Assert.Equal((Local(D, 8), (DateTime?)Local(D, 17)), await rig.TimesAsync(day));
+        Assert.Empty(await rig.AuditAsync());
+    }
+
+    [PgFact]
+    public async Task A_restore_pressed_while_the_real_day_is_being_written_waits_for_it_and_is_refused()
+    {
+        // A voided 09:00–18:00 is restored while another admin is typing the day's real hours, 10:00–12:00. Judged before
+        // they committed, the restore put 09:00–18:00 back over them: the same hours twice. Under the lock it is refused.
+        await using var rig = await Rig.CreateAsync();
+        var voided = await rig.VoidedAsync(D, Local(D, 9), Local(D, 18));
+
+        await using var otherDb = rig.Db();
+        await using var other = await rig.WritingAsync(otherDb, D, Local(D, 10), Local(D, 12));
+        await using var deskDb = rig.Db();
+        var restoring = Task.Run(() => rig.Desk(deskDb).Unvoid(voided, new AttendanceCorrectionRequest(Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(restoring.IsCompleted);
+        await other.CommitAsync();
+
+        Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, Error(await restoring));
+        await using (var db = rig.Db())
+            Assert.NotNull((await db.AttendanceRecords.AsNoTracking().SingleAsync(r => r.Id == voided)).VoidedAtUtc);
+        Assert.Empty(await rig.AuditAsync());
+    }
+
+    [PgFact]
+    public async Task A_self_correction_approved_while_the_persons_scan_closes_the_day_is_not_applied_over_it()
+    {
+        // The person asked to have the arrival made 07:30 on a day still open; while an approver approves it, the person's
+        // own scan closes the day at 17:30. Read before the scan committed, the approval found the day as it was asked
+        // about and applied the request over the scan. Under the lock it finds the day changed and applies nothing.
+        await using var rig = await Rig.CreateAsync();
+        var day = await rig.RecordAsync(D, Local(D, 8), null);
+        Guid request;
+        await using (var db = rig.Db())
+        {
+            request = SelfCorrection.Record(db, rig.WorkerId, day, D, SelfCorrection.Update, Local(D, 8), null,
+                Local(D, 7, 30), null, "Saat 07:30-da gəlmişəm", awaitsApproval: true, ip: null).Id;
+            await db.SaveChangesAsync();
+        }
+        var lines = (await rig.AuditAsync()).Count;
+
+        await using var scanDb = rig.Db();
+        await using var scan = await rig.ClosingAsync(scanDb, day, Local(D, 17, 30));
+        await using var deskDb = rig.Db();
+        var deciding = Task.Run(() => rig.Desk(deskDb).DecideSelfCorrection(request, new SelfCorrectionDecisionRequest(true, Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(deciding.IsCompleted);
+        await scan.CommitAsync();
+
+        Assert.Equal("RecordChanged", Error(await deciding));
+        Assert.Equal((Local(D, 8), (DateTime?)Local(D, 17, 30)), await rig.TimesAsync(day));
+        Assert.Equal(lines, (await rig.AuditAsync()).Count);
+        await using (var db = rig.Db())
+            Assert.False(await db.AttendanceSelfCorrections.AnyAsync(c => c.DecisionForId == request));
+    }
+
+    [PgFact]
+    public async Task A_field_visit_closed_by_an_admin_while_the_persons_scan_closes_the_day_leaves_the_scans_time()
+    {
+        // The admin force-closes a field visit at 17:00, which closes the poster day too — while the person's own scan is
+        // closing that day at 16:30. Read before the scan committed, the day was closed over it at 17:00. Under the lock
+        // the visit is closed and the day, found closed, is left with the scan's time.
+        await using var rig = await Rig.CreateAsync();
+        var day = await rig.RecordAsync(D, Local(D, 9), null);
+        var visit = await rig.OpenVisitAsync(D, Local(D, 10));
+
+        await using var scanDb = rig.Db();
+        await using var scan = await rig.ClosingAsync(scanDb, day, Local(D, 16, 30));
+        await using var deskDb = rig.Db();
+        var closing = Task.Run(() => rig.Field(deskDb).ForceCheckOut(visit, new ForceCheckOutRequest(Local(D, 17), Why)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(closing.IsCompleted);
+        await scan.CommitAsync();
+
+        Assert.False(Prop<bool>(Assert.IsType<OkObjectResult>(await closing).Value!, "closedAttendanceDay"));
+        Assert.Equal((Local(D, 9), (DateTime?)Local(D, 16, 30)), await rig.TimesAsync(day));
+        await using var db = rig.Db();
+        var closed = await db.FieldVisits.AsNoTracking().SingleAsync(v => v.Id == visit);
+        Assert.Equal((FieldVisitStatus.Completed, (DateTime?)Local(D, 17)), (closed.Status, closed.CheckOutAtUtc));
+        Assert.DoesNotContain(await rig.AuditAsync(), a => a.Reason!.Contains($"record {day}"));
+    }
+
+    [PgFact]
+    public async Task A_workers_field_check_out_while_an_admin_closes_the_day_leaves_the_admins_time()
+    {
+        // Review SF2: the worker's own field check-out closes their open poster day at the moment they leave — and wrote
+        // it without the lock. An admin closing the same day meanwhile (17:30, with its audit line) was overwritten with
+        // the departure time. Now the check-out waits, finds the day closed and leaves it; its own departure stands.
+        await using var rig = await Rig.CreateAsync();
+        var now = DateTime.UtcNow;
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)); // PostgreSQL keeps microseconds, not ticks
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, Baku));
+        var day = await rig.RecordAsync(today, now.AddHours(-5), null);
+        var visit = await rig.OpenVisitAsync(today, now.AddHours(-4));
+        var adminsTime = now.AddHours(-1);
+
+        await using var adminDb = rig.Db();
+        await using var admin = await rig.ClosingAsync(adminDb, day, adminsTime);
+        await using var phoneDb = rig.Db();
+        var leaving = Task.Run(() => rig.Field(phoneDb, asWorker: true).CheckOut(visit, new FieldCheckOutRequest(40.4093, 49.8671)));
+        await rig.UntilWaitingForThePersonAsync();
+        Assert.False(leaving.IsCompleted);
+        await admin.CommitAsync();
+
+        Assert.IsType<OkObjectResult>(await leaving);
+        Assert.Equal((now.AddHours(-5), (DateTime?)adminsTime), await rig.TimesAsync(day));
+        await using var db = rig.Db();
+        var left = await db.FieldVisits.AsNoTracking().SingleAsync(v => v.Id == visit);
+        Assert.Equal(FieldVisitStatus.Completed, left.Status);
+        Assert.NotNull(left.CheckOutAtUtc);
+        Assert.Null((await db.AttendanceRecords.AsNoTracking().SingleAsync(r => r.Id == day)).ClosedByFieldVisitId);
+    }
+
     [PgFact]
     public async Task A_forgotten_check_out_approved_and_rejected_at_once_is_decided_once()
     {
@@ -634,6 +856,13 @@ public class ManualTimePgTests
     {
         public void Enqueue(Guid tenantId, Guid recordId) { }
         public ChannelReader<FaceMatchJob> Reader => Channel.CreateUnbounded<FaceMatchJob>().Reader;
+    }
+
+    private sealed class NoPush : IPushNotifier
+    {
+        public Task<int> NotifyEmployeesAsync(
+            IReadOnlyCollection<Guid> employeeIds, string title, string body, string? url, CancellationToken ct = default) =>
+            Task.FromResult(0);
     }
 
     private sealed class NoPhotos : IPhotoStorageService
