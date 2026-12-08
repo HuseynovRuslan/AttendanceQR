@@ -122,3 +122,39 @@ describe('a support session the server no longer accepts', () => {
     expect(localStorage.getItem('attendanceqr.jwt')).toBe('impersonation-token')
   })
 })
+
+describe("the operator console's own session (SEC-005)", () => {
+  let signedOut = 0
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', memoryStorage())
+    vi.stubGlobal('sessionStorage', memoryStorage())
+    signedOut = 0
+    setUnauthorizedHandler(() => { signedOut++ })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('says it ran out when the console sends the operator back to sign in', async () => {
+    // The console's session lasts hours now; the server answers an expired one 401 and the sign-in screen says why.
+    vi.stubGlobal('location', { hostname: 'admin.qrlog.az' })
+    localStorage.setItem('attendanceqr.jwt', 'operator-token')
+    respond(401, { error: 'SessionExpired' })
+
+    await apiRequest('/api/super/tenants')
+
+    expect(signedOut).toBe(1)
+    expect(localStorage.getItem('attendanceqr.jwt')).toBeNull()
+    expect(endedSessionNotice()).toBe('Operator sessiyasının vaxtı bitdi — yenidən daxil olun.')
+  })
+
+  it('says nothing anywhere else', async () => {
+    vi.stubGlobal('location', { hostname: 'app.qrlog.az' })
+    localStorage.setItem('attendanceqr.jwt', 'own-token')
+    respond(401, { error: 'TokenVersionMismatch' })
+
+    await apiRequest('/api/me/profile')
+
+    expect(signedOut).toBe(1)
+    expect(endedSessionNotice()).toBeNull()
+  })
+})

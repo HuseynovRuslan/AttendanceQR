@@ -36,16 +36,21 @@ public partial class SuperAdminController : ControllerBase
     private readonly IPasswordHasher _passwordHasher;
     private readonly IJwtService _jwt;
     private readonly Guid[] _superAdminIds;
+    // The operators the owner named Full in configuration (SEC-032) — Full whatever their profile row says.
+    private readonly Guid[] _namedFullIds;
     private readonly AppOptions _appOptions;
     private readonly IPhotoStorageService? _photoStorage;
     private readonly ILogger<SuperAdminController>? _logger;
     private readonly IEmailSender? _email;
+    private readonly ILoginLockoutStore? _lockout;
 
     /// <param name="photoStorage">Only the tenant delete needs it, and only to clean the bucket after
     /// the rows are gone. Optional so the console's other twenty endpoints — and their tests — do not
     /// have to know about object storage; DI always supplies it in the running app.</param>
     /// <param name="email">Only the login invitation needs it. Absent (tests) behaves exactly like a
     /// server with no mail configured: nothing is sent and the console hands the invitation over by hand.</param>
+    /// <param name="lockout">Only the user PIN reset needs it, to clear the account's sign-in locks with the old PIN.
+    /// DI always supplies it in the running app.</param>
     public SuperAdminController(
         AppDbContext db,
         ITenantContext tenant,
@@ -54,17 +59,20 @@ public partial class SuperAdminController : ControllerBase
         AppOptions options,
         IPhotoStorageService? photoStorage = null,
         ILogger<SuperAdminController>? logger = null,
-        IEmailSender? email = null)
+        IEmailSender? email = null,
+        ILoginLockoutStore? lockout = null)
     {
         _db = db;
         _tenant = tenant;
         _passwordHasher = passwordHasher;
         _jwt = jwt;
         _superAdminIds = options.SuperAdminIdList();
+        _namedFullIds = options.FullOperatorIdList();
         _appOptions = options;
         _photoStorage = photoStorage;
         _logger = logger;
         _email = email;
+        _lockout = lockout;
     }
 
     // An impersonation token carries sub = the impersonated TENANT admin, not the operator. If that admin
@@ -73,19 +81,24 @@ public partial class SuperAdminController : ControllerBase
     // An impersonation session is therefore never an operator session: it may act inside the target
     // tenant (the tenant routes), never against /api/super. This one check breaks the whole escalation
     // chain, since every read gate and CanAsync build on it.
-    private bool IsSuperAdmin => !User.IsImpersonating() && _superAdminIds.Contains(User.EmployeeId());
+    //
+    // And only a session from operator-login (SEC-005): the same person's ordinary sign-in — a company subdomain, the
+    // app — carries a token that lives a century and sits in the account switcher of every device they ever used.
+    // That token is still theirs everywhere else; here it is refused like any non-operator's.
+    private bool IsSuperAdmin =>
+        !User.IsImpersonating() && User.IsOperatorSession() && _superAdminIds.Contains(User.EmployeeId());
 
-    // The current operator's role. An allowlisted operator with NO profile row is Full — so introducing
-    // roles takes no power away from anyone who has access today.
+    // The current operator's role — OperatorAccess.EffectiveRole decides it (SEC-032): a name in
+    // App:FullOperatorEmployeeIds, else their profile row, else the least the console offers. A row-less operator used
+    // to be Full, so whoever was added to the allowlist and not yet given a role held every power in the meantime.
     private async Task<OperatorRoleType> CurrentRoleAsync(CancellationToken ct)
-    {
-        var id = User.EmployeeId();
-        var role = await _db.OperatorProfiles
-            .Where(p => p.EmployeeId == id)
-            .Select(p => (OperatorRoleType?)p.Role)
-            .FirstOrDefaultAsync(ct);
-        return role ?? OperatorRoleType.Full;
-    }
+        => OperatorAccess.EffectiveRole(User.EmployeeId(), await ProfiledRolesAsync(ct), _namedFullIds);
+
+    // Every allowlisted operator's profile row — EffectiveRole needs all of them to tell whether anybody is Full yet.
+    private Task<Dictionary<Guid, OperatorRoleType>> ProfiledRolesAsync(CancellationToken ct)
+        => _db.OperatorProfiles
+            .Where(p => _superAdminIds.Contains(p.EmployeeId))
+            .ToDictionaryAsync(p => p.EmployeeId, p => p.Role, ct);
 
     // True only when the caller is an operator AND their role grants this power. Reads stay open to any
     // operator; every MUTATION gates on one of these.

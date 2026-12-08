@@ -31,16 +31,15 @@ public partial class SuperAdminController
             .Where(t => tenantIds.Contains(t.Id))
             .ToDictionaryAsync(t => t.Id, t => t.DisplayName, ct);
 
-        var roles = await _db.OperatorProfiles
-            .Where(p => ids.Contains(p.EmployeeId))
-            .ToDictionaryAsync(p => p.EmployeeId, p => p.Role, ct);
+        var roles = await ProfiledRolesAsync(ct);
 
         var me = User.EmployeeId();
 
         var rows = ids.Select(id =>
         {
             var emp = employees.FirstOrDefault(e => e.Id == id);
-            var role = roles.GetValueOrDefault(id, OperatorRoleType.Full);
+            // The role they actually act with (SEC-032) — not «Full» for every row-less operator any more.
+            var role = OperatorAccess.EffectiveRole(id, roles, _namedFullIds);
             return new
             {
                 employeeId = id,
@@ -48,6 +47,8 @@ public partial class SuperAdminController
                 phone = emp?.PhoneNumber,
                 tenantName = emp != null ? tenantNames.GetValueOrDefault(emp.TenantId) : null,
                 role = role.ToString(),
+                // Named Full in the server's configuration: the screen cannot change it (SetOperatorRole refuses).
+                roleFromConfig = _namedFullIds.Contains(id),
                 isYou = id == me,
                 resolved = emp != null,
             };
@@ -82,6 +83,11 @@ public partial class SuperAdminController
         if (employeeId == User.EmployeeId())
             return BadRequest(new { error = "CannotChangeOwnRole" });
 
+        // The owner's own designation (App:FullOperatorEmployeeIds, SEC-032) lives in the server's configuration, next to
+        // the allowlist, and wins over any row — so it is not changed from here, where a row would only look as if it had.
+        if (_namedFullIds.Contains(employeeId))
+            return BadRequest(new { error = "RoleSetInConfig" });
+
         if (!Enum.TryParse<OperatorRoleType>(request.Role, ignoreCase: true, out var role) || !Enum.IsDefined(role))
             return BadRequest(new { error = "RoleInvalid" });
 
@@ -93,18 +99,16 @@ public partial class SuperAdminController
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(990515)", ct);
 
-        // Last-Full guard, read AFTER the lock so it sees any concurrent demotion that already committed.
-        // Allowlisted ids with no profile row count as Full (the default), so this must fold the allowlist
-        // over the profiled rows — counting OperatorProfiles alone would miss the default-Full operators.
-        var profiledRoles = await _db.OperatorProfiles
-            .Where(p => _superAdminIds.Contains(p.EmployeeId))
-            .ToDictionaryAsync(p => p.EmployeeId, p => p.Role, ct);
-        if (OperatorAccess.WouldLeaveNoFull(_superAdminIds, profiledRoles, employeeId, role))
+        // Last-Full guard, read AFTER the lock so it sees any concurrent demotion that already committed. Judged by the
+        // roles operators actually act with (OperatorAccess.EffectiveRole): a name in configuration counts as Full, which
+        // counting OperatorProfiles alone would miss.
+        var profiledRoles = await ProfiledRolesAsync(ct);
+        if (OperatorAccess.WouldLeaveNoFull(_superAdminIds, profiledRoles, employeeId, role, _namedFullIds))
             return BadRequest(new { error = "CannotRemoveLastFullOperator" });
 
         var profile = await _db.OperatorProfiles.FirstOrDefaultAsync(p => p.EmployeeId == employeeId, ct);
-        // An allowlisted operator with no profile row is Full (the default) — so that is what they were.
-        var before = profile?.Role ?? OperatorRoleType.Full;
+        // What they acted with until now — for a row-less operator that is the rule's answer, not a row.
+        var before = OperatorAccess.EffectiveRole(employeeId, profiledRoles, _namedFullIds);
         if (profile is null)
         {
             profile = new OperatorProfile { EmployeeId = employeeId };

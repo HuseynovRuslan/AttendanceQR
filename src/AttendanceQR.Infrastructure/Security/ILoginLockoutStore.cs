@@ -25,6 +25,17 @@ public interface ILoginLockoutStore
     /// attempts remain before lockout (0 = this attempt just triggered the lock).</summary>
     int RecordFailure(string key);
 
+    /// <summary>
+    /// <see cref="RecordFailure"/> for a key that stands for an ACCOUNT (audit 06.12.2026, SEC-006): the failure also
+    /// counts toward the account's day — a ceiling on failures in any 24 hours however they are paced, which the
+    /// 15-minute window alone never was. Only accounts carry a day: what somebody TYPED may be any string at all, and
+    /// keeping a day of history for every number a script sprays would cost memory for nothing — an unknown number has
+    /// no account to protect.
+    ///
+    /// The default (test doubles) counts it as an ordinary failure.
+    /// </summary>
+    int RecordAccountFailure(string key) => RecordFailure(key);
+
     /// <summary>Clear any recorded failures — call on a successful login.</summary>
     void RecordSuccess(string key);
 }
