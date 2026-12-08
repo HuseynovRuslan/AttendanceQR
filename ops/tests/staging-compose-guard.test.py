@@ -105,6 +105,15 @@ class Accepts(unittest.TestCase):
             volumes=[{"type": "tmpfs", "target": "/tmp"}], cap_drop=["ALL"]))
         self.assertEqual(problems(cfg), [])
 
+    def test_a_built_service_named_by_its_own_default_image(self):
+        cfg = with_change(lambda c: svc(c, "stg-backend").update(image="qrlog-staging-stg-backend"))
+        self.assertEqual(problems(cfg), [])
+
+    def test_a_pinned_postgres_image(self):
+        for image in ("postgres:16-alpine", "postgres:16.6-alpine", "postgres:16-alpine@sha256:" + "a" * 64):
+            with self.subTest(image=image):
+                self.assertEqual(problems(with_change(lambda c, i=image: svc(c, "stg-db").update(image=i))), [])
+
     def test_ceilings_given_under_deploy(self):
         def change(c):
             s = svc(c, "stg-backend")
@@ -220,6 +229,20 @@ class RefusesProductionData(unittest.TestCase):
     def test_a_container_named_like_production(self):
         self.refused(lambda c: svc(c, "stg-backend").update(container_name="attendanceqr-backend-1"), "qrlog-stg-*")
 
+    def test_the_shared_network_is_known_by_its_name_not_by_external(self):
+        # Without `external`, qrlog-staging_edge would pass for staging's own network, and aliases on it with it.
+        def change(c):
+            c["networks"]["edge"].pop("external")
+            svc(c, "stg-backend")["networks"] = {"default": None, "edge": {"aliases": ["backend"]}}
+        text = self.refused(change, "must be declared external")
+        self.assertIn("shared network", text)
+        self.refused(lambda c: c["networks"].update(mine={"name": "qrlog-staging_edge"}), "must be declared external")
+
+    def test_a_hostname_that_answers_for_production(self):
+        for key in ("hostname", "domainname"):
+            with self.subTest(key=key):
+                self.refused(lambda c, k=key: svc(c, "stg-backend").update({k: "backend"}), key)
+
     def test_a_static_address_on_the_shared_network(self):
         self.refused(lambda c: svc(c, "stg-backend").update(
             networks={"default": None, "edge": {"ipv4_address": "172.30.0.2"}}), "ipv4_address")
@@ -241,6 +264,17 @@ class RefusesProductionData(unittest.TestCase):
 
 class RefusesBuildEscapes(unittest.TestCase):
     refused = RefusesHostAccess.refused
+
+    def test_a_built_service_that_names_another_image(self):
+        # The branch's build would be tagged caddy:2-alpine (or production's own image) on this daemon.
+        for image in ("caddy:2-alpine", "attendanceqr-backend", "postgres:16-alpine", "mcr.microsoft.com/dotnet/sdk:10.0"):
+            with self.subTest(image=image):
+                self.refused(lambda c, i=image: svc(c, "stg-backend").update(image=i), "may not name the image")
+
+    def test_an_image_staging_may_not_run(self):
+        for image in ("caddy:2-alpine", "postgres:17-alpine", "evil/postgres:16-alpine", ""):
+            with self.subTest(image=image):
+                self.refused(lambda c, i=image: svc(c, "stg-db").update(image=i), "is not one staging may run")
 
     def test_build_options_that_reach_the_host(self):
         for key, value in (("network", "host"), ("privileged", True), ("entitlements", ["network.host"]),

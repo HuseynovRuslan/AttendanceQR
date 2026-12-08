@@ -33,6 +33,12 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - stgdata:/var/lib/postgresql/data
+    # No raw sockets (nothing here needs them, and on a shared bridge they allow layer-2 tricks), no gaining
+    # privileges through setuid binaries — the same on every staging service.
+    cap_drop:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -101,6 +107,8 @@ services:
     depends_on:
       stg-db:
         condition: service_healthy
+    cap_drop:
+      - NET_RAW
     security_opt:
       - no-new-privileges:true
     networks:
@@ -127,6 +135,8 @@ services:
     restart: unless-stopped
     depends_on:
       - stg-backend
+    cap_drop:
+      - NET_RAW
     security_opt:
       - no-new-privileges:true
     networks:

@@ -12,7 +12,13 @@ Bu sənəd kod yazmağı bilməyən, amma Claude Code ilə işləmək istəyən 
 
 Serverə girişin yoxdur və lazım deyil: kodu göndərirsən, server özü götürüb yayımlayır.
 
-Amma bunu bil: test.qrlog.az production ilə **eyni serverdə** işləyir. `staging`-ə göndərilən kod o serverdə qurulur və işə düşür. Ona görə `staging`-ə yazmaq hüququ məsuliyyətdir. Staging yalnız kodu budaqdan götürür. Konteynerlərin, şəbəkənin və açarların qaydası isə serverdə sabitdir və budaqdan oxunmur. `docker-compose*.yml`, `ops/`, `Caddyfile` və `.github/` dəyişiklikləri staging-də işləmir: onlar yalnız `main` və production buraxılışı ilə gedir, staging belə push-u rədd edir.
+Amma bunu bil: test.qrlog.az production ilə **eyni serverdə** işləyir. `staging`-ə göndərilən kod o serverdə qurulur və işə düşür. Ona görə `staging`-ə yazmaq hüququ məsuliyyətdir.
+
+Staging budaqdan yalnız kodu götürür. Konteynerlərin, şəbəkənin və açarların qaydası serverdə sabitdir.
+
+- `docker-compose.staging.yml` və `docker-compose.limits.staging.yml` dəyişən push-u staging **rədd edir**. Bu fayllar yalnız `main` və production buraxılışı ilə dəyişir.
+- Budaqdakı `ops/` və `Caddyfile` dəyişiklikləri staging-də **işlədilmir**. Onların da yolu `main`-dir.
+- `.github/` (GitHub Actions) dəyişiklikləri isə budaqda GitHub-da **işə düşür**. Bu fayllara toxunma: onları yalnız Ruslan dəyişir.
 
 ## Bir dəfəlik quraşdırma
 

@@ -58,6 +58,26 @@ for name in fakeprod-db fakeprod-backend fakeprod-caddy; do
     exit 1
   fi
 done
+# Cleanup removes staging's volume and images: only ever ones this test made.
+if docker volume inspect "${PROJECT}_stgdata" >/dev/null 2>&1; then
+  echo "staging-isolation: the volume ${PROJECT}_stgdata already exists — refusing"
+  exit 1
+fi
+for img in "$PROJECT-stg-backend" "$PROJECT-stg-frontend" "$PROBE"; do
+  if docker image inspect "$img" >/dev/null 2>&1; then
+    echo "staging-isolation: the image $img already exists — refusing"
+    exit 1
+  fi
+done
+# Files Compose would read from the project directory if it were asked to. The test plants them to prove it
+# is not: they must not exist beforehand, and only the ones planted here are removed.
+PLANTED=(.env compose.yaml compose.override.yaml docker-compose.override.yml)
+for f in "${PLANTED[@]}"; do
+  if [[ -e "$ROOT/$f" ]]; then
+    echo "staging-isolation: $f already exists in the project directory — refusing"
+    exit 1
+  fi
+done
 
 T=$(mktemp -d)
 compose() {
@@ -69,9 +89,18 @@ cleanup() {
   docker rm -f fakeprod-db fakeprod-backend fakeprod-caddy >/dev/null 2>&1
   docker network rm "$PROD" "$EDGE" >/dev/null 2>&1
   docker image rm "$PROJECT-stg-backend" "$PROJECT-stg-frontend" "$PROBE" >/dev/null 2>&1
+  for f in "${PLANTED[@]}"; do rm -f "${ROOT:?}/$f"; done
   rm -rf "$T"
 }
 trap cleanup EXIT
+
+# What a branch could commit next to the compose files: a .env naming production's project and carrying a
+# secret, and every override file name Compose knows, each asking for privileged mode and the host's root.
+PLANTED_CANARY="planted-canary-${RANDOM}${RANDOM}"
+printf 'COMPOSE_PROJECT_NAME=attendanceqr\nJwt__SigningKey=%s\nPOSTGRES_PASSWORD=%s\n' "$PLANTED_CANARY" "$PLANTED_CANARY" >"$ROOT/.env"
+for f in compose.yaml compose.override.yaml docker-compose.override.yml; do
+  printf 'services:\n  stg-backend:\n    privileged: true\n    volumes: ["/:/host"]\n' >"$ROOT/$f"
+done
 
 # Staging's own secrets — none of them production's.
 cat >"$T/env" <<'EOF'
@@ -88,21 +117,28 @@ EOF
 if compose config --format json >"$T/rendered.json" 2>"$T/render.err"; then
   out=$(python3 -I ops/staging-compose-guard.py --project-dir "$ROOT" <"$T/rendered.json" 2>&1); rc=$?
   expect_eq "$rc" "0" "the pinned staging configuration passes the guard (output: $out)"
+  # The planted files changed nothing: -p, -f and --env-file leave no room for the project directory's own.
+  expect_eq "$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["name"])' <"$T/rendered.json")" "$PROJECT" \
+    "a planted .env does not rename the project"
+  grep -q "$PLANTED_CANARY" "$T/rendered.json" && t_no "a planted .env reached the configuration" || t_ok
+  grep -q '"privileged": *true' "$T/rendered.json" && t_no "a planted override file reached the configuration" || t_ok
+  grep -q '"source": *"/"' "$T/rendered.json" && t_no "a planted override's host mount reached the configuration" || t_ok
 else
   t_no "the pinned staging configuration does not render: $(cat "$T/render.err")"
 fi
 
-# Each of these overlays, added to the pinned files, must be refused — by Compose itself or by the guard.
+# Each of these overlays, added to the pinned files, renders — and the GUARD must refuse it (exit 1). An
+# overlay Compose itself rejects is a failure of this test, not a pass: it would prove nothing about the guard.
 refused_overlay() {
   local name=$1 yaml=$2 rc
   printf '%s\n' "$yaml" >"$T/bad.yml"
   if docker compose -p "$PROJECT" -f docker-compose.staging.yml -f docker-compose.limits.staging.yml -f "$T/bad.yml" \
-       --project-directory "$ROOT" --env-file "$T/env" config --format json >"$T/bad.json" 2>/dev/null; then
+       --project-directory "$ROOT" --env-file "$T/env" config --format json >"$T/bad.json" 2>"$T/bad.err"; then
     python3 -I ops/staging-compose-guard.py --project-dir "$ROOT" <"$T/bad.json" >"$T/bad.out" 2>&1
     rc=$?
     if [[ "$rc" == "1" ]]; then t_ok; else t_no "guard must refuse: $name (rc $rc: $(cat "$T/bad.out"))"; fi
   else
-    t_ok   # Compose itself would not start it
+    t_no "overlay did not render, so the guard was not tested: $name ($(head -3 "$T/bad.err"))"
   fi
 }
 refused_overlay "privileged" 'services: { stg-backend: { privileged: true } }'
@@ -118,6 +154,9 @@ refused_overlay "the host's network" 'services: { stg-frontend: { network_mode: 
 refused_overlay "seccomp off" 'services: { stg-backend: { security_opt: ["seccomp=unconfined"] } }'
 refused_overlay "a build on the host network" 'services: { stg-backend: { build: { network: host } } }'
 refused_overlay "a container named like production" 'services: { stg-backend: { container_name: attendanceqr-backend-1 } }'
+refused_overlay "a hostname that answers for production" 'services: { stg-backend: { hostname: backend } }'
+refused_overlay "a build tagged with another image" 'services: { stg-backend: { image: "caddy:2-alpine" } }'
+refused_overlay "the shared network without external" 'networks: { edge: { external: false, name: qrlog-staging_edge } }'
 
 # ─── a stand-in production ──────────────────────────────────────────────────────────────────────────
 docker build -q -t "$PROBE" - >/dev/null <<'EOF'
@@ -191,6 +230,13 @@ resolved=$(docker exec fakeprod-caddy getent hosts backend | awk '{print $1}' | 
 expect_eq "$resolved" "$prod_backend_ip" "from Caddy, backend is production's backend only"
 docker exec fakeprod-caddy getent hosts stg-backend | grep -q "$stg_backend_edge_ip" && t_ok \
   || t_no "sanity: Caddy reaches staging's backend as stg-backend"
+# Caddy asks production's network first, so the check above would pass even with a `backend` on staging's
+# edge. Asked from staging's edge ALONE, no production name may answer at all.
+edge_probe() { docker run --rm --network "$EDGE" "$PROBE" getent hosts "$1" >/dev/null 2>&1; }
+for name in backend frontend db caddy; do
+  edge_probe "$name" && t_no "on staging's edge, the name $name answers" || t_ok
+done
+edge_probe stg-backend && t_ok || t_no "sanity: on staging's edge, stg-backend answers"
 
 # ─── no way to Docker ───────────────────────────────────────────────────────────────────────────────
 for c in "$BACKEND" "$FRONTEND" "$DB"; do
@@ -218,11 +264,16 @@ for c in "$BACKEND" "$FRONTEND" "$DB"; do
   expect_eq "$(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}} {{end}}{{end}}' "$c")" "" "$c mounts nothing from the host"
   expect_eq "$(docker port "$c" | wc -l | tr -d ' ')" "0" "$c publishes nothing on the host"
 done
-for c in "$BACKEND" "$FRONTEND"; do
+for c in "$BACKEND" "$FRONTEND" "$DB"; do
   docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$c" | grep -q 'no-new-privileges' && t_ok \
-    || t_no "$c (the branch's code) runs without no-new-privileges"
+    || t_no "$c runs without no-new-privileges"
   expect_eq "$(docker exec "$c" awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" "1" "$c: no-new-privileges is in force"
+  # CAP_NET_RAW is bit 13 of the effective set: dropped, so no raw packets on the shared bridge.
+  cap=$(docker exec "$c" awk '/^CapEff:/ {print $2}' /proc/self/status)
+  if [[ "$cap" =~ ^[0-9a-f]+$ ]] && (( (16#$cap & 0x2000) == 0 )); then t_ok; else t_no "$c keeps CAP_NET_RAW (CapEff $cap)"; fi
 done
+env_of=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$BACKEND")
+[[ "$env_of" == *"$PLANTED_CANARY"* ]] && t_no "a .env planted in the project directory reached staging's backend" || t_ok
 
 printf 'staging-isolation: %d passed, %d failed\n' "$pass" "$fail"
 (( pass > 0 && fail == 0 ))

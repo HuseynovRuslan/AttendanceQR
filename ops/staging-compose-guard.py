@@ -36,19 +36,26 @@ import sys
 
 PROJECT = "qrlog-staging"
 PREFIX = PROJECT + "_"
-# The only network staging shares with anything: production's Caddy is attached to it.
+# The only network staging shares with anything: production's Caddy is attached to it. Recognised by its NAME,
+# not by `external: true` — a definition that dropped `external` would otherwise pass for a private network.
 EXTERNAL_NETWORKS = {"qrlog-staging_edge"}
 SERVICE_NAME = re.compile(r"^stg-[a-z0-9][a-z0-9-]*$")
 CONTAINER_NAME = re.compile(r"^qrlog-stg-[a-z0-9][a-z0-9-]*$")
 NO_NEW_PRIVILEGES = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
+# Images a service that is NOT built may run. A service that IS built may name no image but its own default
+# (<project>-<service>): `image:` on a built service makes Compose TAG the branch's build with that name, so
+# `image: caddy:2-alpine` would leave the branch's code under production's image name on this daemon.
+ALLOWED_IMAGES = re.compile(r"^postgres:16(\.\d+)*-alpine(@sha256:[0-9a-f]{64})?$")
 
 TOP_KEYS = {"name", "services", "networks", "volumes"}
+# Not here on purpose: hostname/domainname (a container's hostname becomes a DNS name on the networks it joins —
+# `hostname: backend` would answer for production's backend on the shared network), ports, cap_add, devices, …
 SERVICE_KEYS = {
     "build", "image", "container_name", "environment", "restart", "depends_on", "healthcheck",
     "networks", "volumes", "mem_limit", "mem_reservation", "memswap_limit", "cpus", "cpu_shares",
     "pids_limit", "security_opt", "cap_drop", "command", "entrypoint", "labels", "logging",
     "stop_grace_period", "stop_signal", "init", "read_only", "tmpfs", "user", "working_dir", "expose",
-    "ulimits", "pull_policy", "platform", "hostname", "domainname", "shm_size", "deploy", "privileged",
+    "ulimits", "pull_policy", "platform", "shm_size", "deploy", "privileged",
 }
 BUILD_KEYS = {"context", "dockerfile", "args", "target", "labels", "no_cache", "pull"}
 NETWORK_KEYS = {"name", "external", "ipam", "internal", "labels", "attachable", "enable_ipv6", "driver"}
@@ -114,10 +121,12 @@ def check(cfg, project_dir):
         for k in unknown(net, NETWORK_KEYS):
             bad(where, f"'{k}' is not allowed")
         name = net.get("name") or ""
-        if net.get("external"):
+        if net.get("external") or name in EXTERNAL_NETWORKS:
             shared.add(key)
             if name not in EXTERNAL_NETWORKS:
                 bad(where, f"joins the external network '{name}' — staging shares only qrlog-staging_edge")
+            elif not net.get("external"):
+                bad(where, f"'{name}' is the network staging shares with Caddy: it must be declared external, never staging's own")
         elif not name.startswith(PREFIX):
             bad(where, f"'{name}' is not one of staging's own networks ({PREFIX}*)")
         if net.get("driver") not in (None, "bridge"):
@@ -152,6 +161,12 @@ def check(cfg, project_dir):
             bad(where, f"'{k}' is not allowed in staging")
         if svc.get("privileged"):
             bad(where, "privileged mode")
+        image = svc.get("image")
+        if "build" in svc:
+            if image is not None and image != f"{PROJECT}-{svc_name}":
+                bad(where, f"a service built from the branch may not name the image '{image}' (its build would be tagged with it)")
+        elif not ALLOWED_IMAGES.match(str(image or "")):
+            bad(where, f"image '{image}' is not one staging may run")
 
         attach = svc.get("networks") or {}
         if isinstance(attach, list):

@@ -60,10 +60,17 @@ new_sandbox() {
   cat >"$T/bin/docker" <<EOF
 #!/usr/bin/env bash
 echo "docker \$* (in \$PWD)" >>"$T/events"
+if [ "\$1" = ps ]; then
+  [ -e "$T/inspect-fails" ] && exit 1
+  cat "$T/staging-containers"; exit 0
+fi
 if [ "\$1" = network ]; then
   case "\$2" in
     inspect)
-      if [ "\$3" = "-f" ]; then cat "$T/members-\$5" 2>/dev/null; exit 0; fi
+      if [ "\$3" = "-f" ]; then
+        [ -e "$T/inspect-fails" ] && exit 1
+        cat "$T/members-\$5" 2>/dev/null; exit 0
+      fi
       [ -e "$T/exists-\$3" ] ;;
     create) touch "$T/exists-\$3" ;;
     *) exit 0 ;;
@@ -95,6 +102,8 @@ EOF
   chmod +x "$T/bin/docker" "$T/bin/date" "$T/app/ops/alert.sh"
   cp "$here/staging-compose-guard.py" "$T/app/ops/staging-compose-guard.py"
   touch "$T/exists-qrlog-staging_edge"
+  # What `docker ps --filter label=com.docker.compose.project=qrlog-staging` answers: staging's containers.
+  printf '%s\n' qrlog-stg-backend qrlog-stg-frontend qrlog-staging-stg-db-1 >"$T/staging-containers"
   good_render
 
   sed -e "s#^APP_DIR=/opt/attendanceqr\$#APP_DIR=$T/app#" \
@@ -326,8 +335,10 @@ expect_eq "$(run_deploy)" "0" "09:30 is past the morning peak"
 expect_eq "$(started)" "1" "09:30: deploys"
 
 # ─── the network boundary is re-checked on every run ────────────────────────────────────────────────
+# Staging's containers are the ones Compose labels with the project (staging-containers), not a name pattern.
 new_sandbox
 echo "attendanceqr-caddy-1 qrlog-stg-backend qrlog-stg-frontend " >"$T/members-qrlog-staging_edge"
+echo "qrlog-stg-backend qrlog-stg-frontend qrlog-staging-stg-db-1 " >"$T/members-qrlog-staging_default"
 echo "attendanceqr-db-1 attendanceqr-backend-1 attendanceqr-caddy-1 " >"$T/members-attendanceqr_default"
 run_deploy >/dev/null
 expect_eq "$(alerts)" "0" "Caddy and staging's own containers on the edge: fine"
@@ -345,6 +356,54 @@ grep -q "qrlog-stg-backend@attendanceqr_default" "$T/alerts" && t_ok || t_no "th
 echo "attendanceqr-db-1 " >"$T/members-attendanceqr_default"
 run_deploy >/dev/null
 log_has "isolation restored" && t_ok || t_no "the log says when the boundary holds again"
+# A container named like staging but not in staging's project is no part of staging.
+echo "attendanceqr-caddy-1 qrlog-stg-impostor " >"$T/members-qrlog-staging_edge"
+run_deploy >/dev/null
+grep -q "qrlog-stg-impostor@qrlog-staging_edge" "$T/alerts" && t_ok || t_no "a look-alike name is not staging: $(cat "$T/alerts")"
+echo "attendanceqr-caddy-1 " >"$T/members-qrlog-staging_edge"
+# Something of production's on staging's own network would sit next to the branch's code.
+echo "qrlog-stg-backend attendanceqr-db-1 " >"$T/members-qrlog-staging_default"
+run_deploy >/dev/null
+grep -q "attendanceqr-db-1@qrlog-staging_default" "$T/alerts" && t_ok || t_no "a foreign container on staging's own network: alerted"
+echo "qrlog-stg-backend " >"$T/members-qrlog-staging_default"
+# Docker not answering is not "fine".
+touch "$T/inspect-fails"
+run_deploy >/dev/null
+grep -q "docker-could-not-be-asked" "$T/alerts" && t_ok || t_no "docker not answering: alerted as broken"
+rm "$T/inspect-fails"
+
+# While the boundary is broken, nothing is deployed; once it holds, the same push goes out.
+new_sandbox
+echo "attendanceqr-caddy-1 attendanceqr-backend-1 " >"$T/members-qrlog-staging_edge"
+change app.txt v2; S2=$(commit_push "v2")
+expect_eq "$(run_deploy)" "1" "a push while the boundary is broken: refused"
+expect_eq "$(started)" "0" "broken boundary: nothing is built"
+expect_eq "$(head_of)" "$S1" "broken boundary: the clone stays"
+grep -q "network boundary" "$T/alerts" && t_ok || t_no "broken boundary: the refusal says why: $(cat "$T/alerts")"
+echo "attendanceqr-caddy-1 " >"$T/members-qrlog-staging_edge"
+expect_eq "$(run_deploy)" "0" "boundary restored: the push deploys"
+expect_eq "$(head_of)" "$S2" "boundary restored: the clone moves"
+
+# ─── what the branch writes reaches the log without control characters; the log is root's alone ─────
+new_sandbox
+change app.txt v2
+git -C "$T/work" commit -q -m "$(printf 'title \033[31mred\033]0;owned\007 end')"
+git -C "$T/work" push -q origin staging
+run_deploy >/dev/null
+expect_eq "$(started)" "1" "a commit with escape sequences in its subject still deploys"
+grep -q $'\033' "$T/app/backups/staging-deploy.log" && t_no "no escape character reaches the log" || t_ok
+log_has "title" && t_ok || t_no "the subject itself is still logged"
+expect_eq "$(stat -c %a "$T/app/backups/staging-deploy.log")" "600" "the log the script creates is root's alone"
+# ...while the clone stays readable: Docker copies these modes into the images, and the backend is not root.
+expect_eq "$(stat -c %a "$T/stg/app.txt")" "644" "files git writes into the clone stay world-readable (umask 022)"
+
+# env_file in a quoted spelling is refused too.
+new_sandbox
+pinned='services: { stg-backend: { "env_file": [/opt/attendanceqr/.env] } }'
+echo "$pinned" >"$T/app/docker-compose.staging.yml"
+change docker-compose.staging.yml "$pinned"; commit_push "quoted env_file" >/dev/null
+expect_eq "$(run_deploy)" "1" "a quoted env_file in the pinned compose file: refused"
+expect_eq "$(started)" "0" "quoted env_file: nothing starts"
 
 # ─── one run at a time ──────────────────────────────────────────────────────────────────────────────
 # A build outlasts the cron interval; a second run must leave the first one's clone and commit alone.
