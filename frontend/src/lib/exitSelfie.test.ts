@@ -3,7 +3,8 @@ import { dayFaceFlagged, exitCheckView, exitPhotoMissingText } from './exitSelfi
 
 /**
  * «Çıxış selfisi» on a manager's screen: a missing selfie is never a match, a check that could not be made says so,
- * and only a flagged verdict with its photo in storage — while the company has the module on — offers the photo.
+ * and every verdict with its photo in storage — a match too (owner, 08.12.2026) — offers the photo while the company
+ * has the module on. Waiting for the check, or no selfie at all, offers nothing.
  */
 describe('how the exit face check reads', () => {
   it('says nothing where the check did not apply', () => {
@@ -11,8 +12,10 @@ describe('how the exit face check reads', () => {
     expect(exitCheckView(undefined, undefined, undefined, false, false)).toBeNull()
   })
 
-  it('a match is a tick and its score, and never opens the photograph', () => {
-    expect(exitCheckView('Ok', 97, null, true, true)).toMatchObject({ tone: 'ok', text: '✓ 97%', canOpen: false })
+  it('a match is a tick and its score, and its photograph opens like any other', () => {
+    expect(exitCheckView('Ok', 97, null, true, true)).toMatchObject({ tone: 'ok', text: '✓ 97%', canOpen: true })
+    expect(exitCheckView('Ok', 97, null, true, false)?.canOpen).toBe(false)
+    expect(exitCheckView('Ok', 97, null, false, true)?.canOpen).toBe(false)
   })
 
   it.each([
@@ -32,14 +35,15 @@ describe('how the exit face check reads', () => {
     expect(v.text).not.toContain('✓')
   })
 
-  it('waiting for the check reads as waiting; with the module off since, as not checked', () => {
-    expect(exitCheckView('NotChecked', null, null, true, true)).toMatchObject({ tone: 'pending', text: 'Yoxlanılır' })
-    expect(exitCheckView('NotChecked', null, null, true, false)).toMatchObject({ tone: 'muted', text: 'Yoxlanmayıb' })
+  it('waiting for the check reads as waiting, and offers no photo — it may not be stored yet', () => {
+    expect(exitCheckView('NotChecked', null, null, true, true)).toMatchObject({ tone: 'pending', text: 'Yoxlanılır', canOpen: false })
+    expect(exitCheckView('NotChecked', null, null, true, false)).toMatchObject({ tone: 'muted', text: 'Yoxlanmayıb', canOpen: false })
   })
 
-  it('no reference and a check that could not be made are said, and are not matches', () => {
-    expect(exitCheckView('NoReference', null, null, true, true)).toMatchObject({ tone: 'muted', text: 'Referans yox', canOpen: false })
-    expect(exitCheckView('Error', null, null, true, true)).toMatchObject({ tone: 'muted', text: 'Yoxlanmadı', canOpen: false })
+  it('no reference and a check that could not be made are said, are not matches, and their stored photo opens', () => {
+    expect(exitCheckView('NoReference', null, null, true, true)).toMatchObject({ tone: 'muted', text: 'Referans yox', canOpen: true })
+    expect(exitCheckView('Error', null, null, true, true)).toMatchObject({ tone: 'muted', text: 'Yoxlanmadı', canOpen: true })
+    expect(exitCheckView('Error', null, null, true, false)?.canOpen).toBe(false)
   })
 
   it('every reason the server keeps has words, and an unknown one does not leak its code', () => {

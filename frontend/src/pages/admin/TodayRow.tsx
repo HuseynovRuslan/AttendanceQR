@@ -98,7 +98,8 @@ function Row({
   onPosition, onLocation, onReason, onPhoto, onExitPhoto,
 }: TodayRowProps) {
   const hours = showSchedule ? (r.isFlexible ? 'Sərbəst' : shiftHours(r)) : null
-  // «Çıxış selfisi»: its photograph opens only for a flagged verdict — the server enforces the same.
+  // «Çıxış selfisi»: its photograph opens on every check-out with a stored selfie and a verdict (owner, 08.12.2026), for
+  // whoever may open the arrival's — the server enforces the same right and scope.
   const exitOpens = mayViewPhotos && !!r.recordId && !!onExitPhoto
     && !!exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, !!r.hasCheckOutPhoto, exitModuleOn)?.canOpen
   const canGiveReason = mayGiveReason && (r.status === 'Absent' || r.status === 'Onboarding' || r.status === 'DayOff'

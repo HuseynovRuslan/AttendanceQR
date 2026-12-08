@@ -725,11 +725,13 @@ public class AttendanceController : ControllerBase
 
     // GET /api/attendance/{recordId}/checkout-photo-url — the exit selfie («çıxış selfisi») beside the reference.
     //
-    // The same gate as the arrival's photo above — the caller's scope over that person, with the photo right — and the
-    // same policy (owner, 2026-08-08): a selfie is opened only where there is a reason to look, a flagged verdict, and
-    // that is enforced here, not only by the button. Refused while the company has the module off: the verdicts stay
-    // on the days as history, the photographs are not opened. Past the retention period the object is gone
-    // (PhotoCleanupJob), and the answer says so instead of handing out a link to nothing.
+    // The same gate as the arrival's photo above — the caller's scope over that person WITH the photo right
+    // («attendance.photos.view»), inside their own company — and now the same policy as the arrival's: every
+    // check-out's selfie may be opened, whatever its verdict (owner's decision, 08.12.2026; until then only a flagged
+    // one, while the arrival's has opened on every row since 31.08). Refused while the company has the module off: the
+    // verdicts stay on the days as history, the photographs are not opened. A check-out whose selfie never reached
+    // storage — none was taken, or it still waits in the queue — says so; past the retention period the object is gone
+    // (PhotoCleanupJob), and the answer says that instead of handing out a link to nothing.
     [HttpGet("{recordId:guid}/checkout-photo-url")]
     public async Task<IActionResult> CheckOutPhotoUrl(
         Guid recordId, [FromServices] Microsoft.Extensions.Options.IOptions<MinioOptions>? storageOptions = null)
@@ -752,10 +754,9 @@ public class AttendanceController : ControllerBase
             .FirstOrDefaultAsync(ct);
         if (!TenantFeatures.IsEnabled(null, enabled, TenantFeatures.ExitFaceCheck))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "FeatureDisabled", feature = TenantFeatures.ExitFaceCheck });
-        if (record.CheckOutFaceMatchStatus is not (FaceMatchStatus.Mismatch or FaceMatchStatus.MultiFace or FaceMatchStatus.NoFace))
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotFlagged" });
-        if (record.CheckOutPhotoKey is null
-            || record.CheckOutPhotoTakenAtUtc < _clock.GetUtcNow().UtcDateTime.AddDays(-retentionDays))
+        if (record.CheckOutPhotoKey is null)
+            return NotFound(new { error = "NoExitPhoto" });
+        if (record.CheckOutPhotoTakenAtUtc < _clock.GetUtcNow().UtcDateTime.AddDays(-retentionDays))
             return StatusCode(StatusCodes.Status410Gone, new { error = "PhotoExpired" });
 
         var referenceKey = await _db.Employees

@@ -324,8 +324,9 @@ export interface CheckOutPhotoUrlResponse {
 }
 
 /** GET /api/attendance/{recordId}/checkout-photo-url — the exit selfie («çıxış selfisi») beside the reference. The
- * server opens it only for a flagged exit verdict, within the caller's scope, while the company has the module on;
- * past the retention period it answers 410 PhotoExpired. The URLs expire: ask again each time it is opened. */
+ * server opens it for any check-out whose selfie is stored, whatever the verdict, to the photo right within the
+ * caller's scope, while the company has the module on; 404 NoExitPhoto where none was stored, 410 PhotoExpired past
+ * the retention period. The URLs expire: ask again each time it is opened. */
 export function getCheckOutPhotoUrl(recordId: string) {
   return apiRequest<CheckOutPhotoUrlResponse | { error: string }>(`/api/attendance/${recordId}/checkout-photo-url`)
 }

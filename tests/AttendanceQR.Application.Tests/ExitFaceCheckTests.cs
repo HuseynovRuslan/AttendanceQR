@@ -4,6 +4,7 @@ using AttendanceQR.Api.Controllers;
 using AttendanceQR.Api.Jobs;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
+using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
@@ -504,7 +505,11 @@ public class ExitFaceCheckTests
             Assert.Null(cleared.CheckOutFaceMatchStatus);
             Assert.Empty(db.PendingCheckOutPhotos);
         }
-        Assert.Equal("NotFlagged", Error(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(judged)));
+        // The photograph still opens — it is what was taken at the scan — but with no verdict beside it: the verdict was
+        // about a check-out time that no longer stands.
+        var typedOpen = Assert.IsType<OkObjectResult>(await Desk(w, w.Admin1, "Admin", photos, now).CheckOutPhotoUrl(judged));
+        Assert.True(string.IsNullOrEmpty(Field(typedOpen, "faceMatchStatus") as string));
+        Assert.Null(Field(typedOpen, "faceMatchScore"));
     }
 
     [Fact]
@@ -525,23 +530,30 @@ public class ExitFaceCheckTests
 
     // ---- the photograph, for a manager ------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task The_exit_photograph_opens_for_a_flagged_verdict_within_scope_and_nowhere_else()
+    [Theory]
+    [InlineData(FaceMatchStatus.Ok)]
+    [InlineData(FaceMatchStatus.Mismatch)]
+    [InlineData(FaceMatchStatus.NoReference)]
+    [InlineData(FaceMatchStatus.Error)]
+    public async Task Every_exit_photograph_opens_whatever_its_verdict_within_scope_and_nowhere_else(FaceMatchStatus verdict)
     {
+        // Owner's decision, 08.12.2026: the exit selfie of every check-out, not only a flagged one, for whoever may open
+        // the arrival's — the same right, the same scope, the same company.
         using var w = new AccessWorld();
         var photos = new SiteVisitTests.MemoryPhotos();
         var now = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
-        var id = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-1), stored: true, verdict: FaceMatchStatus.Mismatch);
+        var id = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-1), stored: true, verdict: verdict, score: 90);
         SwitchOn(w);
 
-        // The manager of E1's branch, and an admin: the selfie beside the reference.
+        // The manager of E1's branch, and an admin: the selfie beside the reference, with its verdict.
         foreach (var (who, role) in new[] { (w.M1, "Manager"), (w.Admin1, "Admin") })
         {
             var ok = Assert.IsType<OkObjectResult>(await Desk(w, who, role, photos, now).CheckOutPhotoUrl(id));
             Assert.StartsWith("https://photos/checkins/", (string)Field(ok, "checkOutPhotoUrl")!);
-            Assert.Equal("Mismatch", Field(ok, "faceMatchStatus"));
+            Assert.Equal(verdict.ToString(), Field(ok, "faceMatchStatus"));
         }
-        // Another employee: never.
+        // Another branch's manager, another employee: never.
+        Assert.Equal(StatusCodes.Status403Forbidden, Status(await Desk(w, w.M2, "Manager", photos, now).CheckOutPhotoUrl(id)));
         Assert.Equal(StatusCodes.Status403Forbidden, Status(await Desk(w, w.E2, "Employee", photos, now).CheckOutPhotoUrl(id)));
         // Another company: the record does not exist for it.
         Assert.IsType<NotFoundObjectResult>(
@@ -549,7 +561,38 @@ public class ExitFaceCheckTests
     }
 
     [Fact]
-    public async Task A_verified_or_undecided_exit_is_not_opened_nor_after_retention_nor_with_the_module_off()
+    public async Task On_the_permission_model_the_exit_selfie_needs_the_photo_right_not_only_the_days()
+    {
+        // «attendance.photos.view» stays its own right: a timekeeper («Tabelçi») of E1's branch sees E1's days but holds
+        // no photo right — so no face, the arrival's or the departure's.
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        var photos = new SiteVisitTests.MemoryPhotos();
+        var now = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+        var id = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-1), stored: true, verdict: FaceMatchStatus.Ok, score: 97);
+        SwitchOn(w);
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            db.RoleAssignments.Add(new RoleAssignment
+            {
+                TenantId = AccessWorld.TenantA, EmployeeId = w.E2,
+                AccessRoleId = db.AccessRoles.Single(r => r.TemplateKey == AccessRoleTemplates.Timekeeper).Id,
+                Scope = AccessScopeType.Branch, LocationId = w.B1, CreatedByEmployeeId = w.Admin1,
+            });
+            db.Tenants.Single(t => t.Id == AccessWorld.TenantA).AuthzMode = AuthzMode.Enforced;
+            db.SaveChanges();
+        }
+
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            Status(await Desk(w, w.E2, "Employee", photos, now, observe: true).CheckOutPhotoUrl(id)));
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            Status(await Desk(w, w.E2, "Employee", photos, now, observe: true).PhotoUrl(id)));
+        // The branch's manager holds the right in the model as today.
+        Assert.IsType<OkObjectResult>(await Desk(w, w.M1, "Manager", photos, now, observe: true).CheckOutPhotoUrl(id));
+    }
+
+    [Fact]
+    public async Task An_exit_without_a_stored_selfie_says_so_and_a_kept_one_still_ages_out_or_closes_with_the_module()
     {
         using var w = new AccessWorld();
         var photos = new SiteVisitTests.MemoryPhotos();
@@ -557,12 +600,17 @@ public class ExitFaceCheckTests
         var verified = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-1), stored: true, verdict: FaceMatchStatus.Ok);
         var old = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-91), stored: true, verdict: FaceMatchStatus.NoFace);
         var flagged = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-2), stored: true, verdict: FaceMatchStatus.MultiFace);
+        var none = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-3), missingReason: ExitPhotoMissing.Denied);
+        var queued = SeedExit(w, AccessWorld.TenantA, w.E2, photos, now.AddHours(-1));
         SwitchOn(w);
         var admin = Desk(w, w.Admin1, "Admin", photos, now);
 
-        Assert.Equal("NotFlagged", Error(await admin.CheckOutPhotoUrl(verified)));
+        Assert.IsType<OkObjectResult>(await admin.CheckOutPhotoUrl(verified));
         Assert.Equal(StatusCodes.Status410Gone, Status(await admin.CheckOutPhotoUrl(old)));
         Assert.IsType<OkObjectResult>(await admin.CheckOutPhotoUrl(flagged));
+        // No selfie was taken, or it still waits in the queue: nothing stored to open — said as that, not «expired».
+        Assert.Equal("NoExitPhoto", Error(await admin.CheckOutPhotoUrl(none)));
+        Assert.Equal("NoExitPhoto", Error(await admin.CheckOutPhotoUrl(queued)));
 
         using (var db = w.Context(AccessWorld.TenantA))
         {
@@ -707,10 +755,13 @@ public class ExitFaceCheckTests
         db.SaveChanges();
     }
 
+    /// <param name="observe">answer through the permission model (AuthzObserver) — for a company switched to Enforced.</param>
     private static AttendanceController Desk(
-        AccessWorld w, Guid who, string role, IPhotoStorageService photos, DateTime now, Guid? tenant = null)
+        AccessWorld w, Guid who, string role, IPhotoStorageService photos, DateTime now, Guid? tenant = null, bool observe = false)
     {
-        var db = w.Context(tenant ?? AccessWorld.TenantA);
+        var db = observe
+            ? w.Context(tenant ?? AccessWorld.TenantA, SiteVisitTests.Observer(w))
+            : w.Context(tenant ?? AccessWorld.TenantA);
         return new AttendanceController(
             db, null!, new AttendanceQueryService(db), photos, new FaceMatchQueue(), new PhotoUploadQueue(),
             new SiteVisitTests.FakeFace(), new DeviceBindingOptions(), w.Options,

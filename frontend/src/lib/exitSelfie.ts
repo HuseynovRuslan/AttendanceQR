@@ -37,8 +37,10 @@ export interface ExitCheckView {
   text: string
   /** The whole sentence — the tooltip, and what a screen reader says. */
   title: string
-  /** The photograph may be opened: a flagged verdict with its selfie in storage, while the company has the module on
-   *  (the server enforces the same — this only decides whether the button is drawn). */
+  /** The photograph may be opened: any verdict — a match included (owner's decision, 08.12.2026) — on a selfie in
+   *  storage, while the company has the module on. Not while it still waits for its check (it may not be stored yet)
+   *  and never where there is no selfie. The server enforces the same, with the photo right and the caller's scope —
+   *  this only decides whether the button is drawn. */
   canOpen: boolean
 }
 
@@ -72,10 +74,11 @@ export function exitCheckView(
 ): ExitCheckView | null {
   if (!status) return null
   const pct = typeof score === 'number' ? `${score}%` : ''
+  // A verdict means the selfie reached storage first (CheckOutPhotoWorker uploads, then compares).
   const open = hasPhoto && moduleOn
   switch (status) {
     case 'Ok':
-      return { tone: 'ok', text: pct ? `✓ ${pct}` : '✓', title: `Çıxış şəkli: üz uyğundur${pct ? ` — ${pct}` : ''}`, canOpen: false }
+      return { tone: 'ok', text: pct ? `✓ ${pct}` : '✓', title: `Çıxış şəkli: üz uyğundur${pct ? ` — ${pct}` : ''}`, canOpen: open }
     case 'Mismatch':
       return {
         tone: 'flag', text: pct ? `Uyğunsuz ${pct}` : 'Uyğunsuz',
@@ -86,9 +89,9 @@ export function exitCheckView(
     case 'NoFace':
       return { tone: 'flag', text: 'Üz yoxdur', title: 'Çıxış şəklində üz tapılmadı', canOpen: open }
     case 'NoReference':
-      return { tone: 'muted', text: 'Referans yox', title: 'Çıxış şəkli müqayisə olunmadı: işçinin referans şəkli yoxdur', canOpen: false }
+      return { tone: 'muted', text: 'Referans yox', title: 'Çıxış şəkli müqayisə olunmadı: işçinin referans şəkli yoxdur', canOpen: open }
     case 'Error':
-      return { tone: 'muted', text: 'Yoxlanmadı', title: 'Çıxış şəkli: üz yoxlaması alınmadı — xidmət cavab vermədi', canOpen: false }
+      return { tone: 'muted', text: 'Yoxlanmadı', title: 'Çıxış şəkli: üz yoxlaması alınmadı — xidmət cavab vermədi', canOpen: open }
     default:
       // NotChecked: either the selfie is missing (its reason says why), or it waits for the check — or, the module
       // switched off since, it will not be checked at all. None of the three is a match.
