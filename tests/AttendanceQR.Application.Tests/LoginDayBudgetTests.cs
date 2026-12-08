@@ -130,15 +130,16 @@ public class LoginDayBudgetTests
     }
 
     [Fact]
-    public void A_success_or_a_reset_clears_the_day_too()
+    public void A_PIN_reset_clears_the_day_too()
     {
+        // A new PIN (LoginLockout.Forget) clears the day; a successful sign-in does not — LoginDayKeptOnSuccessTests.
         var (store, clock) = NewStore();
         for (var i = 0; i < MemoryCacheLoginLockoutStore.MaxFailuresPerDay - 1; i++)
         {
             store.RecordAccountFailure(Key);
             clock.Advance(TimeSpan.FromMinutes(16));            // never two inside one 15-minute window
         }
-        store.RecordSuccess(Key);
+        store.Forget(Key);
 
         // Without the clear, 29 + 7 would be over the day's 30.
         for (var i = 0; i < 7; i++) store.RecordAccountFailure(Key);

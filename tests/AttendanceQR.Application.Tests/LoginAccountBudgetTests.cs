@@ -40,7 +40,8 @@ public class LoginAccountBudgetTests
     private const string Pin = "5273";
     private const string Wrong = "0000";
 
-    private sealed class World : IDisposable
+    // Internal, not private: LoginDayKeptOnSuccessTests drives the same doors.
+    internal sealed class World : IDisposable
     {
         private readonly InMemoryDatabaseRoot _root = new();
         private readonly string _name = $"sec006-{Guid.NewGuid()}";
@@ -322,8 +323,9 @@ public class LoginAccountBudgetTests
         for (var i = 0; i < 7; i++) await w.AppLogin(World.Phone, Wrong);
         Assert.Equal(200, StatusOf(await w.Login(World.Email, Pin)));      // 7 of 8 spent, the right PIN still opens
 
-        // And the account starts afresh: seven more wrong ones, through a key of their own, do not lock it — without the
-        // clear, 7 + 7 would be well past the account's 8.
+        // And the account's 15-minute count starts afresh: seven more wrong ones, through a key of their own, do not lock
+        // it — without the clear, 7 + 7 would be well past the account's 8. (The 24-hour day keeps all fourteen: a
+        // sign-in never clears it — LoginDayKeptOnSuccessTests.)
         for (var i = 0; i < 7; i++) Assert.Equal(401, StatusOf(await w.AppLogin(World.Email, Wrong)));
     }
 

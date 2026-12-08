@@ -42,7 +42,9 @@ public sealed class MemoryCacheLoginLockoutStore : ILoginLockoutStore
     /// days, forever. Now every failure against an account (<see cref="RecordAccountFailure"/>) also lands in a sliding
     /// day; the 30th within 24 hours locks the account until the oldest of them is a day old, and each failure after that
     /// keeps it there — thirty guesses a day at the very most. Somebody who mistypes their own PIN never comes near it:
-    /// by thirty they have sat out three escalating locks. Cleared by a success or a PIN reset, like everything else here.
+    /// by thirty they have sat out three escalating locks. Cleared only by time or a PIN reset (<see cref="Forget"/>) —
+    /// NOT by a successful sign-in (<see cref="RecordSuccess"/>), or every sign-in of the real owner would hand whoever
+    /// is guessing a fresh thirty (owner's decision 08.12.2026).
     ///
     /// Accounts only: a day of history for every string a script types would be memory spent on numbers that open nothing.
     /// </summary>
@@ -139,7 +141,19 @@ public sealed class MemoryCacheLoginLockoutStore : ILoginLockoutStore
         }
     }
 
+    // A sign-in: the 15-minute count, the lock and the strikes go; the account's day stays (ILoginLockoutStore.RecordSuccess).
     public void RecordSuccess(string key)
+    {
+        lock (_gate)
+        {
+            _cache.Remove(FailureKey(key));
+            _cache.Remove(LockKey(key));
+            _cache.Remove(StrikeKey(key));
+        }
+    }
+
+    // A new PIN: everything goes, the day included (ILoginLockoutStore.Forget).
+    public void Forget(string key)
     {
         lock (_gate)
         {

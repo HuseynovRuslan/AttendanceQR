@@ -20,22 +20,22 @@ public static class LoginLockout
     public static string AccountKey(Guid employeeId) => $"acct:{employeeId:N}";
 
     /// <summary>
-    /// Every lock that can stand between <paramref name="employee"/> and a sign-in, cleared: the account's own budget and
-    /// each door's budget for its e-mail and phone. Called by every path that hands out a new PIN — an admin's reset, a
-    /// manager's, an operator's, the reset queue, the self-service reset — because a lock that outlives the reset turns
-    /// «here is your new PIN» into «too many attempts», and an account budget that only a sign-in clears would do exactly
-    /// that for up to a day.
+    /// Every lock that can stand between <paramref name="employee"/> and a sign-in, cleared: the account's own budget — its
+    /// day included — and each door's budget for its e-mail and phone. Called by every path that hands out a new PIN — an
+    /// admin's reset, a manager's, an operator's, the reset queue, the self-service reset — because a lock that outlives
+    /// the reset turns «here is your new PIN» into «too many attempts». The only way, besides time, that an account's day
+    /// is cleared: a successful sign-in keeps it (<see cref="ILoginLockoutStore.RecordSuccess"/>).
     /// </summary>
     public static void Forget(ILoginLockoutStore store, Employee employee)
     {
-        store.RecordSuccess(AccountKey(employee.Id));
+        store.Forget(AccountKey(employee.Id));
         foreach (var identifier in new[] { employee.Email, employee.PhoneNumber })
         {
             if (string.IsNullOrWhiteSpace(identifier))
                 continue;
-            store.RecordSuccess(LoginIdentity.LockoutKey(employee.TenantId, identifier));
-            store.RecordSuccess($"applogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}");
-            store.RecordSuccess($"oplogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}");
+            store.Forget(LoginIdentity.LockoutKey(employee.TenantId, identifier));
+            store.Forget($"applogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}");
+            store.Forget($"oplogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}");
         }
     }
 }
