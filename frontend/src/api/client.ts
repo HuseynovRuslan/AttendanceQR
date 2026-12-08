@@ -1,3 +1,5 @@
+import { noteServerDate } from '../lib/serverClock'
+
 export const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:5103'
 const TOKEN_KEY = 'attendanceqr.jwt'
 
@@ -251,6 +253,8 @@ export async function apiRequest<T = unknown>(
 
   // Optional chaining: test doubles of fetch often answer without headers at all.
   const serverMs = serverTimingMs(res.headers?.get?.('Server-Timing'))
+  // SEC-003: the server's clock, for the offline queue (see serverClock.ts). The API exposes Date to this origin.
+  noteServerDate(res.headers?.get?.('Date'))
   return { status: res.status, data: data as T, ...(serverMs !== undefined ? { serverMs } : {}) }
 }
 

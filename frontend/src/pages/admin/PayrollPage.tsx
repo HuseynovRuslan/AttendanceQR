@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import {
   downloadPayrollExcel,
@@ -73,6 +74,9 @@ export function PayrollPage() {
   const noSalarySet = report && report.rows.length > 0 && report.rows.every((r) => r.monthlySalary == null)
   // A column for days somebody corrected themselves (the single-admin rule) — only when there is one.
   const hasSelf = !!report?.rows.some((r) => (r.selfCorrectedDays ?? 0) > 0)
+  // SEC-003: days resting on a doubtful offline time nobody has checked — a warning beside the pay, never in it.
+  const offlinePeople = report?.rows.filter((r) => (r.offlineSuspectDays ?? 0) > 0) ?? []
+  const hasOffline = offlinePeople.length > 0
 
   return (
     <div>
@@ -127,6 +131,18 @@ export function PayrollPage() {
         </div>
       )}
 
+      {hasOffline && report && (
+        <div className="fb fb-warn" style={{ marginBottom: 12 }}>
+          <span>
+            ⚠ {offlinePeople.length} işçinin {report.totalOfflineSuspectDays ?? offlinePeople.reduce((n, r) => n + (r.offlineSuspectDays ?? 0), 0)} günü
+            yoxlanılmamış şübhəli oflayn qeydə əsaslanır — vaxt telefonun saatı ilədir. «Ödəniləcək» bu günləri iş günü
+            sayır, maaş qaydası dəyişməyib.
+            {(report.totalOfflineAtStake ?? 0) > 0 && <> Qeydlər saxta çıxsa, tutulma ən çox {azn(report.totalOfflineAtStake!)} artardı.</>}
+            {' '}Ödənişdən əvvəl yoxlayın: <Link to="/admin/problems">«Problemlər» → «Şübhəli oflayn qeydlər»</Link>.
+          </span>
+        </div>
+      )}
+
       {report && (
         <div className="tbl-wrap tbl-center-nums tbl-cards">
           <table>
@@ -152,6 +168,16 @@ export function PayrollPage() {
                 <th className="num">Çıxılan</th>
                 <th className="num">Ödəniləcək</th>
                 {hasSelf && <th className="num" title="İşçinin özü düzəltdiyi günlər">Öz düzəlişi</th>}
+                {hasOffline && (
+                  <th className="num" title="Yoxlanılmamış şübhəli oflayn qeydi olan günlər. Ödəniləcək məbləğə daxil deyil.">
+                    Şübhəli oflayn
+                  </th>
+                )}
+                {hasOffline && (
+                  <th className="num" title="Bu günlər ləğv edilsə (Qayıb), tutulma ən çox bu qədər artardı. Ödəniləcək məbləğə daxil deyil.">
+                    Təsir, ən çox
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -182,6 +208,16 @@ export function PayrollPage() {
                   {hasSelf && (
                     <td data-label="Öz düzəlişi" className="num mono" style={{ color: r.selfCorrectedDays ? 'var(--clay)' : undefined }}>
                       {r.selfCorrectedDays || ''}
+                    </td>
+                  )}
+                  {hasOffline && (
+                    <td data-label="Şübhəli oflayn" className="num mono" style={{ color: r.offlineSuspectDays ? 'var(--amber)' : undefined }}>
+                      {r.offlineSuspectDays || ''}
+                    </td>
+                  )}
+                  {hasOffline && (
+                    <td data-label="Təsir, ən çox" className="num mono" style={{ color: r.offlineAtStake ? 'var(--amber)' : undefined }}>
+                      {r.offlineAtStake && r.monthlySalary != null ? azn(r.offlineAtStake) : ''}
                     </td>
                   )}
                 </tr>

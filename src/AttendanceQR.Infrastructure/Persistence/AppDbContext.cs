@@ -299,6 +299,11 @@ public class AppDbContext : DbContext
         // For the retention job: rows older than the offline-trust window can never be replayed, so
         // they are deleted nightly by this date index instead of a growing seq scan.
         modelBuilder.Entity<ProcessedScan>().HasIndex(p => new { p.TenantId, p.ProcessedAtUtc });
+        // SEC-003: «did this person's phone reach the server after an offline scan's time, long before the scan itself
+        // arrived?» — asked by every offline scan (OfflineScanRules.OnlineSinceScan). One person's arrivals over a
+        // range: without the person in the index that is the whole tenant's month of scans for each queued tap.
+        modelBuilder.Entity<ProcessedScan>()
+            .HasIndex(p => new { p.TenantId, p.EmployeeId, p.ProcessedAtUtc }, "IX_ProcessedScans_Employee_ProcessedAt");
 
         // The durable photo-upload queue: the worker's poll is "this tenant, due now", so the index
         // leads with what it filters on. One row per record — a scan can't queue its selfie twice.

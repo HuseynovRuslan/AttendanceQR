@@ -15,6 +15,15 @@ public record AdminAttendanceCreateRequest(
 /// <param name="Reason">Why — required (CorrectionReason); kept in the audit line.</param>
 public record AttendanceCorrectionRequest(string? Reason = null);
 
+/// <summary>
+/// «Yoxlanıldı» on a doubtful offline record (SEC-003). <paramref name="CheckInFlags"/> / <paramref name="CheckOutFlags"/>
+/// are the reasons the admin was SHOWN for each side (OfflineScanFlags names). When given and the record says something
+/// else now — a doubtful check-out synced onto it after the list was loaded — the check is refused («Changed») rather than
+/// covering a scan nobody looked at. Null (an older screen) skips the comparison.
+/// </summary>
+public record OfflineReviewRequest(
+    string? Reason = null, IReadOnlyList<string>? CheckInFlags = null, IReadOnlyList<string>? CheckOutFlags = null);
+
 /// <summary>The answer to a self-correction that waits for approval — and why, as for every correction.</summary>
 public record SelfCorrectionDecisionRequest(bool Approve, string? Reason = null);
 

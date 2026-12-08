@@ -136,5 +136,11 @@ public enum AuditEventType
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
     // branch were switched off within two minutes, one of them a person still at work the next day, and nobody could
     // say who had done it. See ActivationAudit.
-    EmployeeActivationChanged = 45
+    EmployeeActivationChanged = 45,
+
+    // SEC-003: an OFFLINE scan was recorded at the phone's time, and that time is in doubt (OfflineScanFlags) — the
+    // date may have been set back. Written against the employee, in the scan's own commit; the reason is
+    // «OfflineSuspicious|Giriş · gün … · telefon … · server … · why» (OfflineScanRules.Describe). Not a refusal: the
+    // record stands and counts, and this row puts it on «Problemlər» until somebody checks it or voids it.
+    OfflineScanSuspicious = 46
 }

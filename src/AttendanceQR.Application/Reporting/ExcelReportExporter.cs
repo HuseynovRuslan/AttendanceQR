@@ -34,7 +34,10 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         {
             "İşçi", "Filial", "Sənəd üzrə", "İş günü", "Qayıb", "İşlənmiş saat", "Əlavə saat",
             "Məzuniyyət", "Xəstəlik", "Ödənişsiz", "İstirahət", "Ezamiyyət", "İcazə",
-            "Tez çıxma (saat)", "Tez gəlmə (saat)"
+            "Tez çıxma (saat)", "Tez gəlmə (saat)",
+            // SEC-003: which of these days rest on a phone's clock (an offline scan), and how many of those are in doubt
+            // and unchecked. Last, so every column a reader already knows stays where it was.
+            "Oflayn gün", "Şübhəli oflayn (yoxlanılmayıb)"
         };
 
     /// <summary>
@@ -57,6 +60,9 @@ public sealed class ExcelReportExporter : IExcelReportExporter
     // The tabel's «Gözlənilir» code (ReportQueryService.CodePending) and its neutral fill.
     private const string PendingCode = "G";
     private static readonly XLColor PendingFill = XLColor.FromHtml("#E9EDF2");
+    // SEC-003: a day whose offline (phone) time is in doubt and nobody has checked yet — amber, and «!» beside the code.
+    private static readonly XLColor OfflineSuspectFill = XLColor.FromHtml("#FDE68A");
+    private const string OfflineSuspectMark = "!";
 
     /// <summary>Azerbaijani collation, so «Ə» and «İ» sort where a reader expects rather than after Z.</summary>
     private static readonly StringComparer Az = BuildAz();
@@ -129,6 +135,10 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Cell(r, 13).Value = row.PermissionDays;
             ws.Cell(r, 14).Value = row.EarlyLeaveHours;
             ws.Cell(r, 15).Value = row.EarlyArriveHours;
+            ws.Cell(r, 16).Value = row.OfflineDays;
+            ws.Cell(r, 17).Value = row.OfflineSuspectDays;
+            if (row.OfflineSuspectDays > 0)
+                ws.Cell(r, 17).Style.Fill.BackgroundColor = OfflineSuspectFill;
             for (var c = 1; c <= Headers.Length; c++)
                 ws.Cell(r, c).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
             r++;
@@ -148,6 +158,8 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         ws.Cell(r, 13).Value = report.Totals.PermissionDays;
         ws.Cell(r, 14).Value = report.Totals.EarlyLeaveHours;
         ws.Cell(r, 15).Value = report.Totals.EarlyArriveHours;
+        ws.Cell(r, 16).Value = report.Rows.Sum(x => x.OfflineDays);
+        ws.Cell(r, 17).Value = report.Rows.Sum(x => x.OfflineSuspectDays);
         var totalRange = ws.Range(r, 1, r, Headers.Length);
         totalRange.Style.Font.Bold = true;
         totalRange.Style.Fill.BackgroundColor = XLColor.LightYellow;
@@ -368,6 +380,60 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             }
         }
 
+        // SEC-003 — the warning beside the pay, never in it. Only when there is something to warn about: every other
+        // sheet keeps the layout the accountants copy from. Payable above is computed exactly as without it.
+        if (report.Rows.Any(x => x.OfflineSuspectDays > 0))
+        {
+            var people = report.Rows.Count(x => x.OfflineSuspectDays > 0);
+            var warning = ws.Range(4, 1, 4, PayrollHeaders.Length).Merge();
+            // Money only when some day's presence rests on a doubtful arrival alone; a doubtful departure moves hours, never pay.
+            var stake = report.TotalOfflineAtStake > 0
+                ? "Qeydlər saxta çıxsa, tutulma ən çox "
+                  + $"{report.TotalOfflineAtStake.ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture)} ₼ artardı. "
+                : "Məbləğə təsir yoxdur: şübhə yalnız çıxış vaxtında və ya günün ikinci sessiyasındadır. ";
+            warning.Value = $"⚠ Diqqət: {people} işçinin {report.TotalOfflineSuspectDays} günü yoxlanılmamış şübhəli oflayn "
+                            + "qeydə əsaslanır (vaxt telefonun saatı ilədir). «Ödəniləcək» bu günləri iş günü sayır — maaş "
+                            + "qaydası dəyişməyib. " + stake
+                            + "Ödənişdən əvvəl yoxlayın: «Problemlər» → «Şübhəli oflayn qeydlər».";
+            warning.Style.Font.Bold = true;
+            warning.Style.Font.FontColor = XLColor.FromHtml("#9A3412");
+            warning.Style.Fill.BackgroundColor = XLColor.FromHtml("#FDE68A");
+            warning.Style.Alignment.WrapText = true;
+            ws.Row(4).Height = 45;
+
+            var first = PayrollHeaders.Length + 1 + (report.Rows.Any(x => x.SelfCorrectedDays > 0) ? 1 : 0);
+            string[] heads = ["Şübhəli oflayn gün (yoxlanılmayıb)", "Təsir, ən çox (₼)"];
+            for (var i = 0; i < heads.Length; i++)
+            {
+                var head = ws.Cell(headerRow, first + i);
+                head.Value = heads[i];
+                head.Style.Font.Bold = true;
+                head.Style.Fill.BackgroundColor = XLColor.LightGray;
+                head.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            }
+            var line = headerRow + 1;
+            foreach (var row in report.Rows)
+            {
+                if (row.OfflineSuspectDays > 0)
+                {
+                    ws.Cell(line, first).Value = row.OfflineSuspectDays;
+                    ws.Cell(line, first).Style.Fill.BackgroundColor = XLColor.FromHtml("#FDE68A");
+                    if (row.MonthlySalary is not null)
+                    {
+                        ws.Cell(line, first + 1).Value = row.OfflineAtStake;
+                        ws.Cell(line, first + 1).Style.NumberFormat.Format = Money;
+                    }
+                }
+                ws.Cell(line, first).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                ws.Cell(line, first + 1).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                line++;
+            }
+            ws.Cell(r, first).Value = report.TotalOfflineSuspectDays;
+            ws.Cell(r, first + 1).Value = report.TotalOfflineAtStake;
+            ws.Cell(r, first + 1).Style.NumberFormat.Format = Money;
+            ws.Range(r, first, r, first + 1).Style.Font.Bold = true;
+        }
+
         ws.Cell(r, 1).Value = "CƏMİ";
         ws.Cell(r, 3).Value = report.TotalMonthlySalary;
         ws.Cell(r, 15).Value = report.TotalDeduction;
@@ -437,11 +503,15 @@ public sealed class ExcelReportExporter : IExcelReportExporter
                 var cell = ws.Cell(row, 3 + d);
                 // A day the person corrected themselves: the code, a star, and a colour — on paper too.
                 var own = r.SelfCorrectedDays?.Contains(d + 1) == true;
+                // SEC-003: the day rests on a phone time in doubt that nobody has checked — the code stands, marked.
+                var suspect = r.OfflineSuspectDays?.Contains(d + 1) == true;
                 // «Elastik qrafik»: the hours worked instead of the code — «8», «0», «Açıq».
                 var shown = r.FlexibleCells?[d] ?? r.Days[d];
-                cell.Value = own ? shown + "*" : shown;
+                cell.Value = (own ? shown + "*" : shown) + (suspect ? OfflineSuspectMark : "");
                 if (own)
                     cell.Style.Fill.BackgroundColor = XLColor.LightPink;
+                else if (suspect)
+                    cell.Style.Fill.BackgroundColor = OfflineSuspectFill;
                 // «G» — Gözlənilir: the shift has not started yet. Neutral grey, so it never reads as the
                 // first stage of an absence; the legend below says what it is.
                 else if (r.Days[d] == PendingCode)
@@ -492,6 +562,15 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Cell(lr, 1).Value = "*";
             ws.Cell(lr, 1).Style.Font.Bold = true;
             ws.Cell(lr, 2).Value = "Öz düzəlişi — işçi bu günü özü düzəldib (şirkətdə başqa düzəliş edən yox idi)";
+            lr++;
+        }
+        if (report.Rows.Any(x => x.OfflineSuspectDays is { Count: > 0 }))
+        {
+            ws.Cell(lr, 1).Value = OfflineSuspectMark;
+            ws.Cell(lr, 1).Style.Font.Bold = true;
+            ws.Cell(lr, 1).Style.Fill.BackgroundColor = OfflineSuspectFill;
+            ws.Cell(lr, 2).Value = "Şübhəli oflayn qeyd — vaxt telefonun saatına görə yazılıb və yoxlanılmayıb "
+                                   + "(«Problemlər» bölməsində telefonun və serverin vaxtı yan-yanadır)";
             lr++;
         }
 

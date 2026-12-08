@@ -66,6 +66,16 @@ namespace AttendanceQR.Api.Contracts;
 /// The Android app found that a mock-location app supplied the position (audit P1-6). Null when nothing could say: a
 /// browser, an app built before 04.12.2026, a phone without the location permission. Advisory, like the face check.
 /// </param>
+/// <param name="ClientSentAtUtc">
+/// SEC-003. The phone's clock at the moment it SENT this (queued) scan. A phone whose clock still disagrees with the
+/// server's when it syncs gave the scan a time that cannot be believed either (OfflineScanFlags.ClockSkew). Only read
+/// for an offline scan; null from an app built before it existed. Advisory: it marks, it never refuses.
+/// </param>
+/// <param name="LastServerTimeUtc">
+/// SEC-003. The latest server time the phone had seen (the Date of an answer from this server) BEFORE the tap. A scan
+/// timed earlier than that was taken on a clock that had been moved back (OfflineScanFlags.ClockBehindServer). Only
+/// read for an offline scan; null from an older app or a phone that had never reached the server. Advisory.
+/// </param>
 public record ScanRequest(
     string? QrToken,
     string DeviceFingerprint,
@@ -78,4 +88,6 @@ public record ScanRequest(
     bool ConfirmEarlyCheckOut = false,
     string? LongSession = null,
     double? Accuracy = null,
-    bool? MockLocation = null);
+    bool? MockLocation = null,
+    DateTime? ClientSentAtUtc = null,
+    DateTime? LastServerTimeUtc = null);

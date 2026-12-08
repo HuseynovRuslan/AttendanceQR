@@ -30,6 +30,12 @@ export interface QueuedScan {
   photoBase64?: string
   /** The phone's clock (ISO) when the scan was taken — the server uses this as the record time. */
   clientTimestampUtc: string
+  /**
+   * SEC-003: the latest server time the phone had seen BEFORE the tap (serverClock.ts). A scan timed earlier than that was
+   * taken on a clock moved back; the server marks it for the admin, never refuses it. Absent when the phone had never
+   * reached the server, and on everything queued before this field existed.
+   */
+  lastServerTimeUtc?: string
   queuedAtMs: number
   /**
    * WHOSE scan this is, from the JWT at tap time. The queue lives on the device, not in the session,

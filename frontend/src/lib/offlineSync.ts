@@ -105,6 +105,10 @@ function toBody(item: QueuedScan) {
     clientScanId: item.clientScanId,
     clientTimestampUtc: item.clientTimestampUtc,
     offline: true,
+    // SEC-003: the phone's clock now, as it sends — a clock still wrong at sync time made the scan's time too — and the
+    // server time it had seen before the tap. Both only mark a scan for the admin; neither can refuse one.
+    clientSentAtUtc: new Date().toISOString(),
+    ...(item.lastServerTimeUtc ? { lastServerTimeUtc: item.lastServerTimeUtc } : {}),
     ...(item.confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
     // The answer the employee gave online before the scan was queued — the replay cannot ask again.
     ...(item.longSession ? { longSession: item.longSession } : {}),

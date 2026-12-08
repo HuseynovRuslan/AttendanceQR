@@ -5,6 +5,7 @@ import { StatusBadge, dayVisual } from '../../components/StatusBadge'
 import { FaceFlagBadge } from '../../components/FaceFlagBadge'
 import { IconCamera, IconClock, IconPencil } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
+import { dayOffline, offlineBlocks, offlineTitle } from '../../lib/offlineFlags'
 import { POOR_ACCURACY_METERS } from '../../lib/geo'
 import { initials, shiftHours, shiftTitle } from './todayShift'
 import { boardExitOf } from './exportRows'
@@ -93,6 +94,7 @@ function Row({
   const hours = showSchedule ? (r.isFlexible ? 'Sərbəst' : shiftHours(r)) : null
   const canGiveReason = mayGiveReason && (r.status === 'Absent' || r.status === 'Onboarding' || r.status === 'DayOff'
     || ((r.status === 'OnLeave' || r.status === 'Permission') && !!r.leaveId))
+  const offline = dayOffline(r)
 
   return (
     <tr>
@@ -206,13 +208,20 @@ function Row({
             📍 sahə
           </span>
         )}
-        {r.wasOffline && (
+        {offline.offline && (
+          // SEC-003: the tooltip puts the phone's time beside the server's for each offline side. A time the server
+          // doubts and nobody has checked reads «şübhəli» — it is on «Problemlər» to be checked or voided. On a day
+          // of several stretches this is ANY stretch: the row's own fields are only the first one's.
           <span
             className="tag"
-            title="Oflayn qeydə alınıb — vaxt telefonun saatı ilədir"
-            style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--amber)' }}
+            title={offlineTitle(r)}
+            style={{
+              marginLeft: 6,
+              background: offline.doubt ? 'var(--clay-bg, #fde2d6)' : 'var(--amber-bg)',
+              color: offline.doubt ? 'var(--clay)' : 'var(--amber)',
+            }}
           >
-            📴 oflayn
+            {offline.doubt ? '⚠️ şübhəli oflayn' : '📴 oflayn'}
           </span>
         )}
         <PlaceTags accuracy={r.checkInAccuracyMeters} mock={r.checkInMockLocation} />
@@ -247,6 +256,15 @@ function Row({
             {r.blockSpans.map((b, i) => (
               <div key={i}>
                 {i + 1}. {b.inAtUtc ? fmtTime(b.inAtUtc) : '—'} → {b.outAtUtc ? fmtTime(b.outAtUtc) : 'işdə'}
+                {/* Which stretch the badge above is about — a doubtful evening block behind an ordinary morning. */}
+                {offlineBlocks(r) && b.wasOffline && (
+                  <span
+                    title={b.offlineNeedsReview ? 'Şübhəli oflayn — «Problemlər»də yoxlanılmalıdır' : 'Oflayn qeydə alınıb'}
+                    style={{ marginLeft: 4, color: b.offlineNeedsReview ? 'var(--clay)' : 'var(--amber)', fontWeight: 700 }}
+                  >
+                    {b.offlineNeedsReview ? '⚠️ şübhəli' : '📴'}
+                  </span>
+                )}
               </div>
             ))}
           </div>

@@ -430,6 +430,7 @@ public class AdminAttendanceController : ControllerBase
             }
             var beforeOut = record.CheckOutAtUtc;
             record.CheckOutAtUtc = null;
+            record.ForgetOfflineSide(checkOut: true); // SEC-003: the cleared scan's receipt and doubts go with it
             var requesterId = User.EmployeeId();
             record.ManualByEmployeeId = requesterId; // undoing a check-out is a manual touch
             if (self == SelfCorrectionAnswer.Apply)
@@ -713,6 +714,110 @@ public class AdminAttendanceController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// SEC-003: «Yoxlanıldı» — somebody looked at an offline record whose phone time was in doubt (OfflineScanFlags) and
+    /// accepts it. Nothing about the day changes: the times stand, the day was already counted as they say, and the
+    /// reasons stay on the record for whoever reads it later. Only the record leaves the «Problemlər» list and the
+    /// tabel's «!» goes. A record judged false is voided instead (void-fraud), which keeps the selfie and the day reads
+    /// Qayıb; a wrong time is corrected with the edit beside this one.
+    ///
+    /// Who may: whoever may correct the day (attendance.correct, in their own branches) — and never on their own day,
+    /// the rule every write here keeps. A NEW doubtful side arriving later (a check-out synced after the check-in was
+    /// checked) opens the record again, so this answers for the scans that existed when it was pressed.
+    /// </summary>
+    [Permission(AccessPermissions.AttendanceCorrect)]
+    [HttpPost("{recordId:guid}/offline-review")]
+    public async Task<IActionResult> OfflineReview(
+        Guid recordId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] OfflineReviewRequest? request)
+    {
+        var ct = HttpContext.RequestAborted;
+        var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
+        if (record is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (OwnDay(record.EmployeeId) is { } own)
+            return own;
+        if (!await LocationScopeRules.CanManageEmployeeAsync(
+                _db, User.EmployeeId(), User.Role(), record.EmployeeId, ct))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
+        if ((record.CheckInOfflineFlags | record.CheckOutOfflineFlags) == OfflineScanFlags.None)
+            return Conflict(new { error = "NotSuspicious" });
+        if (record.VoidedAtUtc is not null)
+            return Conflict(new { error = "AlreadyVoided" });
+        // Pressed twice, or by two admins at once: the first one stands, and saying so is not an error worth a red card.
+        if (record.OfflineReviewedAtUtc is not null)
+            return Ok(new { reviewed = recordId, at = record.OfflineReviewedAtUtc, already = true });
+        // What the admin saw must still be what there is: a side synced since then has not been looked at.
+        static bool Same(IReadOnlyList<string>? seen, OfflineScanFlags now) =>
+            seen is null || seen.ToHashSet(StringComparer.Ordinal).SetEquals(OfflineScanRules.Names(now));
+        if (!Same(request?.CheckInFlags, record.CheckInOfflineFlags) || !Same(request?.CheckOutFlags, record.CheckOutOfflineFlags))
+            return Conflict(new { error = "Changed" });
+
+        var requesterId = User.EmployeeId();
+        var now = DateTime.UtcNow;
+        var (seenIn, seenOut) = (record.CheckInOfflineFlags, record.CheckOutOfflineFlags);
+        var note = CorrectionReason.Clean(request?.Reason);
+        var audit = new AuditLog
+        {
+            EmployeeId = record.EmployeeId,
+            EventType = AuditEventType.RecordEditedByAdmin,
+            // «Səbəb:» like every other line here, so one search finds them all; the reasons as they were when checked.
+            Reason = Cap($"Offline time reviewed by {requesterId}: {record.AttendanceDate:yyyy-MM-dd} "
+                         + $"giriş {record.CheckInAtUtc:HH:mm} UTC ({seenIn}), "
+                         + $"çıxış {(record.CheckOutAtUtc is DateTime outAt ? outAt.ToString("HH:mm") : "—")} UTC ({seenOut})"
+                         + (note is null ? "" : $". Səbəb: {note}")),
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        };
+
+        if (_db.Database.IsRelational())
+        {
+            // Everything above was decided on a READ. Between it and this write the row can move: a second admin pressing
+            // the same button (the bulk «Hamısı yoxlanıldı» runs one of these per record), a doubtful check-out from the
+            // queue, a void. So the mark is one statement that re-checks it all on the row itself — under the row lock,
+            // where Postgres re-reads a row another transaction has just changed — and the audit line commits with it or
+            // not at all. Exactly one press wins and writes one line; the loser is told why, nothing is double-counted.
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            var marked = await _db.AttendanceRecords
+                .Where(r => r.Id == recordId && r.OfflineReviewedAtUtc == null && r.VoidedAtUtc == null
+                            && r.CheckInOfflineFlags == seenIn && r.CheckOutOfflineFlags == seenOut)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(r => r.OfflineReviewedAtUtc, now)
+                    .SetProperty(r => r.OfflineReviewedByEmployeeId, requesterId), ct);
+            if (marked == 0)
+            {
+                await tx.RollbackAsync(ct);
+                return await LostReviewRaceAsync(recordId, ct);
+            }
+            _db.AuditLogs.Add(audit);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return Ok(new { reviewed = recordId, at = now, already = false });
+        }
+
+        // The in-memory test store has no ExecuteUpdate and no transactions: the same decision, made on the tracked row.
+        record.OfflineReviewedAtUtc = now;
+        record.OfflineReviewedByEmployeeId = requesterId;
+        _db.AuditLogs.Add(audit);
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { reviewed = recordId, at = now, already = false });
+    }
+
+    /// <summary>The answer when the conditional mark above found the row changed since it was read — the same answers
+    /// as if this request had arrived a moment later.</summary>
+    private async Task<IActionResult> LostReviewRaceAsync(Guid recordId, CancellationToken ct)
+    {
+        var now = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.Id == recordId)
+            .Select(r => new { r.VoidedAtUtc, r.OfflineReviewedAtUtc })
+            .FirstOrDefaultAsync(ct);
+        if (now is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (now.VoidedAtUtc is not null)
+            return Conflict(new { error = "AlreadyVoided" });
+        if (now.OfflineReviewedAtUtc is not null)
+            return Ok(new { reviewed = recordId, at = now.OfflineReviewedAtUtc, already = true });
+        return Conflict(new { error = "Changed" });
+    }
+
     /// <summary>Undo of the above. It exists because the judgement being undone is a judgement about
     /// a photograph of a face, and people get those wrong.</summary>
     [Permission(AccessPermissions.AttendanceFraud)]
@@ -950,6 +1055,11 @@ public class AdminAttendanceController : ControllerBase
     /// shift would never have given. Null leaves a time as it is. Not saved here.</summary>
     private async Task ApplyTimesAsync(AttendanceRecord record, Location location, DateTime? checkIn, DateTime? checkOut, Guid manualBy)
     {
+        // SEC-003: a time typed in by hand replaces the phone's — the receipt and doubts that described the phone's go.
+        if (checkIn is not null && checkIn != record.CheckInAtUtc)
+            record.ForgetOfflineSide(checkOut: false);
+        if (checkOut is not null && checkOut != record.CheckOutAtUtc)
+            record.ForgetOfflineSide(checkOut: true);
         if (checkIn is not null)
         {
             record.CheckInAtUtc = checkIn;
@@ -1111,6 +1221,7 @@ public class AdminAttendanceController : ControllerBase
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });
                     record.CheckOutAtUtc = null;
+                    record.ForgetOfflineSide(checkOut: true);
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
                 else
