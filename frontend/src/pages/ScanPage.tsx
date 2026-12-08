@@ -25,7 +25,7 @@ import { enqueueScan, isServerUnavailable, scansFor, type QueuedScan } from '../
 import { mayPassOutsideFence, qrlessRoute, recallFence, recallFreeHours, recallQrless, rememberFence, rememberFreeHours, rememberQrless } from '../lib/qrless'
 import { decodeJwt } from '../lib/jwt'
 import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
-import { companyDate, dayRules, nightMayOpenNow, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
+import { companyDate, dayRules, nightMayOpenAfterExit, nightMayOpenNow, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
 import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '../lib/chunkLoad'
@@ -1042,7 +1042,9 @@ export function ScanPage() {
       // Finished on the phone — but open for the next scan where the server would take one: «Elastik» any time, and
       // after last night's exit once it is past noon (openAfterQueuedExit). «Completed» shuts the checklist and the
       // camera, and a night worker who tapped out at 02:00 with no signal could not arrive at 21:00 (review, BLOCKER).
-      if (openAfterQueuedExit(day, rules.flexible === true))
+      // And a night worker's morning finished on the phone, from tonight's early tolerance on (nightMayOpenAfterExit —
+      // round 2, the review's last look: offline all day, the 17:51 exit queued, tonight could not be scanned at 18:10).
+      if (openAfterQueuedExit(day, rules.flexible === true) || nightMayOpenAfterExit(dayFacts(answer), day))
         return {
           kind: 'none',
           lastOut: day.checkOut,

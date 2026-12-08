@@ -288,6 +288,21 @@ export function nightMayOpenNow(facts: DayFacts | null, now: Date = new Date()):
     && rows.every((r) => !!r.checkOutAtUtc && companyHour(new Date(r.checkInAtUtc!)) < NIGHT_MORNING_BEFORE)
 }
 
+/**
+ * nightMayOpenNow for a stretch finished ON THE PHONE — its exit still waiting in the queue (round 2, the review's last
+ * look): read with that stretch closed at the queued exit, as the server will hold it once the queue is sent. Offline all
+ * day, the morning's 17:51 exit kept on the phone left «Çıxış telefonda saxlanılıb» at 18:10 with no way to scan tonight's
+ * arrival; the server takes the two in order — 17:51 closes the morning, 18:10 opens the night. Never last night's stretch
+ * (`night`): that one is openAfterQueuedExit's.
+ */
+export function nightMayOpenAfterExit(facts: DayFacts | null, day: TodayState, now: Date = new Date()): boolean {
+  if (!facts || day.kind !== 'done' || day.night) return false
+  const date = companyDate(new Date(day.checkIn))
+  const finished = { attendanceDate: date, checkInAtUtc: day.checkIn, checkOutAtUtc: day.checkOut } as AttendanceRecord
+  const others = facts.records.filter((r) => !(r.attendanceDate === date && r.checkInAtUtc === day.checkIn))
+  return nightMayOpenNow({ ...facts, records: [...others, finished] }, now)
+}
+
 /** How queued taps are read — the facts beyond today's own state that decide what the server will make of them. */
 export interface PendingRules {
   /** Last night's stretch as of a moment (nightShiftState / flexibleSessionState asked about that moment). Without

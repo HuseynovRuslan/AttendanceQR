@@ -697,6 +697,30 @@ describe('tonight after a finished morning, with no signal (08.12.2026, round 2 
     expect(screen.getByRole('button', { name: 'Çıxış et' })).toBeTruthy()
   })
 
+  it('offline all day, the morning\'s exit still in the queue: tonight\'s arrival can still be scanned (the review\'s last look)', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:10:00Z')) // 18:10
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberShift(SUB, NIGHT_WORKER)
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: null } as never
+    rememberRecords(SUB, [morning], 'all')
+    rememberToday(SUB, morning)
+    world.today = 'offline'
+    world.line = 'down'
+    world.queued = [{
+      clientScanId: 'q-out', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: DAY_OUT, queuedAtMs: Date.parse(DAY_OUT), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Çıxış telefonda saxlanılıb')).toBeNull()
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+
   it('before it, the day reads finished — and «Yenə skan edin» still lets the person scan, the server to decide', async () => {
     vi.setSystemTime(new Date('2026-12-05T12:30:00Z')) // 16:30
     localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))

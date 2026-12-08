@@ -148,6 +148,20 @@ describe('tonight after a finished morning, with no signal (08.12.2026, round 2 
 
     expect(await screen.findByRole('button', { name: /Giriş et/ })).toBeTruthy()
   })
+
+  it('and when the morning\'s exit is itself still in the queue', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:10:00Z')) // 18:10
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: '2026-12-05T03:46:00.000Z', checkOutAtUtc: null }
+    rememberShift('e1', NIGHT_WORKER)
+    rememberRecords('e1', [morning as never], 'all')
+    rememberToday('e1', morning as never)
+    const out = '2026-12-05T13:51:00.000Z' // 17:51
+    world.queue = [{ ...exitQueued()[0] as object, clientTimestampUtc: out, queuedAtMs: Date.parse(out) }]
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByRole('button', { name: /Giriş et/ })).toBeTruthy()
+  })
 })
 
 describe('after noon, the night\'s exit (05:50) still on the phone', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AttendanceRecord } from '../api/attendance'
-import { nightMayOpenNow, type DayFacts } from './att'
+import { nightMayOpenAfterExit, nightMayOpenNow, type DayFacts, type TodayState } from './att'
 
 /**
  * The server's NightScanRules.MayOpenNightAfterMorningBlocks on the phone (08.12.2026, round 2 — the independent review's
@@ -47,5 +47,22 @@ describe('a night worker\'s evening after a finished morning (20:00–06:00)', (
   it('yesterday\'s rows are not today\'s', () => {
     const yesterdays = row('2026-12-04T03:46:00.000Z', '2026-12-04T13:51:00.000Z', { attendanceDate: '2026-12-04' })
     expect(nightMayOpenNow(night([yesterdays]), at('2026-12-05T15:00:00.000Z'))).toBe(false)
+  })
+})
+
+describe('the morning finished on the phone — its exit still in the queue (the review\'s last look)', () => {
+  const open = row('2026-12-05T03:46:00.000Z', null)                                         // 07:46, still open on the server
+  const done = (more: Partial<Extract<TodayState, { kind: 'done' }>> = {}): TodayState =>
+    ({ kind: 'done', checkIn: '2026-12-05T03:46:00.000Z', checkOut: '2026-12-05T13:51:00.000Z', pending: true, ...more })
+
+  it('reads the stretch as closed at its queued exit: tonight opens from the early tolerance on', () => {
+    expect(nightMayOpenAfterExit(night([open]), done(), at('2026-12-05T14:10:00.000Z'))).toBe(true)    // 18:10
+    expect(nightMayOpenAfterExit(night([open]), done(), at('2026-12-05T13:55:00.000Z'))).toBe(false)   // 17:55
+  })
+
+  it('never for last night\'s stretch, nor without the hours', () => {
+    expect(nightMayOpenAfterExit(night([open]), done({ night: true }), at('2026-12-05T14:10:00.000Z'))).toBe(false)
+    expect(nightMayOpenAfterExit(null, done(), at('2026-12-05T14:10:00.000Z'))).toBe(false)
+    expect(nightMayOpenAfterExit(night([open], { shiftStart: '08:00', shiftEnd: '17:00' }), done(), at('2026-12-05T14:10:00.000Z'))).toBe(false)
   })
 })

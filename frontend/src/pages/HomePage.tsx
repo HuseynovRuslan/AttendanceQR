@@ -15,7 +15,7 @@ import { FieldVisitCards } from '../components/FieldVisitCards'
 import { AwardCard } from '../components/AwardCard'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { MissedCheckoutBanner } from '../components/MissedCheckoutBanner'
-import { closesLastNight, companyDate, companyMonthStart, dayRules, firstName, initials, nightMayOpenNow, openAfterQueuedExit, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
+import { closesLastNight, companyDate, companyMonthStart, dayRules, firstName, initials, nightMayOpenAfterExit, nightMayOpenNow, openAfterQueuedExit, todayState, todayStr, withPendingScans, type DayFacts, type Night, type TodayState } from '../lib/att'
 import { QUEUE_CHANGED, scansFor, type QueuedScan } from '../lib/offlineQueue'
 import { fmtDuration, fmtTime } from '../lib/format'
 import { knownDayFacts, knownToday, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
@@ -222,7 +222,8 @@ export function HomePage() {
   // A stretch finished on the phone, where the server would take the next scan — «Elastik» any time, last night's after
   // noon — is shown as a day open for it, with the exit still waiting said on the card. It was a finished card with no
   // button, for the rest of the day (review, BLOCKER).
-  const openAfterExit = openAfterQueuedExit(read, rules.flexible === true)
+  // …and a night worker's morning finished on the phone, from tonight's early tolerance on (nightMayOpenAfterExit — round 2).
+  const openAfterExit = openAfterQueuedExit(read, rules.flexible === true) || nightMayOpenAfterExit(facts, read)
   const today: TodayState = openAfterExit && read.kind === 'done'
     ? { kind: 'none', ...(read.night ? {} : { again: 'second' as const }), ...(base.kind === 'none' && base.unknown ? { unknown: base.unknown } : {}) }
     : read
