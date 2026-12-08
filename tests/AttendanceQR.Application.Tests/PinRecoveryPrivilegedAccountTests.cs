@@ -257,7 +257,7 @@ public class PinRecoveryPrivilegedAccountTests
         using var w = new World();
         await w.VerifyAsync(w.OperatorId);
 
-        var login = await w.Auth().OperatorLogin(new LoginRequest(World.Phone(w.OperatorId), "4826"), w.Options);
+        var login = await w.Auth().OperatorLogin(new OperatorLoginRequest(World.Phone(w.OperatorId), "4826"), w.Options);
 
         Assert.IsType<OkObjectResult>(login);
     }

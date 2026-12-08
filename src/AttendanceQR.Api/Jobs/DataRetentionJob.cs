@@ -137,6 +137,21 @@ public sealed class DataRetentionJob : BackgroundService
                 _logger.LogError(ex, "DataRetentionJob: retention failed for tenant {Tenant}", tenantId);
             }
         }
+
+        // The operator break-glass codes (B1.1): global, so once a run rather than per tenant; a month after they were issued
+        // (the audit rows that tell of them stay their 365 days).
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var codes = await OperatorUnlock.OperatorUnlockCodes.PruneAsync(db, now, ct);
+            if (codes > 0)
+                _logger.LogInformation("DataRetentionJob: pruned {Codes} operator unlock codes", codes);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DataRetentionJob: pruning operator unlock codes failed");
+        }
     }
 
     // 01:30 local — after DailySummaryJob (00:30) and PhotoCleanupJob (01:00).

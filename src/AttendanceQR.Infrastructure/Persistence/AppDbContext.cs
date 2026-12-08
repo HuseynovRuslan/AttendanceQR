@@ -88,6 +88,8 @@ public class AppDbContext : DbContext
     // Global (NOT tenant-scoped) — per-operator role. Who is an operator is the .env allowlist; this only
     // narrows their powers. One row per operator employee id.
     public DbSet<OperatorProfile> OperatorProfiles => Set<OperatorProfile>();
+    // Global (NOT tenant-scoped) — the break-glass «keçid kodu» of a locked-out operator (B1.1). Hashes only. No filter.
+    public DbSet<OperatorUnlockCode> OperatorUnlockCodes => Set<OperatorUnlockCode>();
     public DbSet<EmployeeNotification> EmployeeNotifications => Set<EmployeeNotification>();
     public DbSet<MonthlyVoteBallot> MonthlyVoteBallots => Set<MonthlyVoteBallot>();
     public DbSet<MonthlyVoteTally> MonthlyVoteTallies => Set<MonthlyVoteTally>();

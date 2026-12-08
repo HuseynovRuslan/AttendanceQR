@@ -21,6 +21,14 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
+// `dotnet AttendanceQR.Api.dll ops <command> …` — the break-glass server commands (B1.1, Ops/OpsMode.cs). Handled before
+// anything of the web host exists: no HTTP server, no migrations, no background jobs. Keep this first.
+if (AttendanceQR.Api.Ops.OpsMode.Requested(args))
+{
+    Environment.ExitCode = await AttendanceQR.Api.Ops.OpsMode.RunAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // The largest body any endpoint takes. Kestrel's own default is 30 MB, and every JSON body is read whole into memory
@@ -152,6 +160,9 @@ builder.Services.AddHostedService<StaffAlertWorker>();
 // Application/Infrastructure layers don't need an Options package reference.
 var appOptions = builder.Configuration.GetSection(AppOptions.SectionName).Get<AppOptions>() ?? new AppOptions();
 builder.Services.AddSingleton(appOptions);
+// The operator's break-glass code at the console sign-in (B1.1). Off unless OperatorUnlock__Enabled — compose says "false".
+builder.Services.AddSingleton(builder.Configuration.GetSection(OperatorUnlockOptions.SectionName).Get<OperatorUnlockOptions>()
+                              ?? new OperatorUnlockOptions());
 
 // Same reason — DeviceChangeService (Infrastructure) needs these without an Options dependency.
 var deviceBindingOptions = builder.Configuration.GetSection(DeviceBindingOptions.SectionName)

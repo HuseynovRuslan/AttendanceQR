@@ -22,7 +22,8 @@ public partial class AuthController
     private static readonly TimeSpan OperatorLoginIpWindow = TimeSpan.FromMinutes(15);
 
     [HttpPost("operator-login")]
-    public async Task<IActionResult> OperatorLogin([FromBody] LoginRequest request, [FromServices] AppOptions options)
+    public async Task<IActionResult> OperatorLogin([FromBody] OperatorLoginRequest request, [FromServices] AppOptions options,
+        [FromServices] OperatorUnlockOptions? unlock = null, [FromServices] TimeProvider? clock = null)
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var ipKey = $"oplogin-ip:{ip}";
@@ -36,6 +37,13 @@ public partial class AuthController
 
         var identifier = request.Email?.Trim() ?? string.Empty;
         var lockoutKey = $"oplogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}";
+
+        // B1.1: the break-glass code, only while it is switched on and only for a locked account (AuthController.OperatorUnlock).
+        // Switched off, or no code typed, nothing below changes.
+        if (unlock is { Enabled: true } && !string.IsNullOrWhiteSpace(request.BypassCode)
+            && await BypassSignInAsync(request, identifier, lockoutKey, ipKey, ip, options, clock ?? TimeProvider.System) is { } answer)
+            return answer;
+
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });

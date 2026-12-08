@@ -7,10 +7,11 @@ namespace AttendanceQR.Application.Tests;
 
 /// <summary>
 /// The migrations of the security phase 0 met in one branch (integration/security-phase-0): #93 added
-/// <c>OfflineScanTimes</c> and #95 <c>AddEmploymentDates</c>, each on a model snapshot that lacked the other's change. git
-/// merged the snapshot without a conflict — which proves nothing about it. These check what matters: the snapshot the next
-/// migration will be diffed against is exactly the model the code runs (nothing missing, nothing left over), and the
-/// migrations form one ordered, duplicate-free chain that ends with both.
+/// <c>OfflineScanTimes</c> and #95 <c>AddEmploymentDates</c>, each on a model snapshot that lacked the other's change; the
+/// integration then added <c>AttendanceReview</c> (the owner's items 1 and 3) and, on a branch of its own, B1.1's
+/// <c>OperatorUnlockCodes</c>. git merged the snapshot each time — which proves nothing about it. These check what matters:
+/// the snapshot the next migration will be diffed against is exactly the model the code runs (nothing missing, nothing left
+/// over), the migrations form one ordered, duplicate-free chain, and each of this phase's migrations only adds.
 /// </summary>
 public class MigrationsMatchModelTests
 {
@@ -44,6 +45,35 @@ public class MigrationsMatchModelTests
         Assert.Contains("20261207123615_OfflineScanTimes", ids);     // #93, SEC-003
         Assert.Contains("20261207134714_AddEmploymentDates", ids);   // #95, DAT-002/003
         Assert.Contains("20261208124957_AttendanceReview", ids);     // integration, 08.12.2026 — items 1 and 3
-        Assert.Equal("20261208124957_AttendanceReview", ids[^1]);
+        // B1.1 part 2 (the operator's break-glass code) comes after all of them, and is the last one.
+        Assert.True(ids.IndexOf("20261207123615_OfflineScanTimes") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
+        Assert.True(ids.IndexOf("20261207134714_AddEmploymentDates") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
+        Assert.True(ids.IndexOf("20261208124957_AttendanceReview") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
+        Assert.Equal("20261208160000_OperatorUnlockCodes", ids[^1]);
+    }
+
+    /// <summary>
+    /// ops/prod-release.sh deploys a pending migration on its own only when its Up() ONLY adds (AddColumn, CreateTable,
+    /// CreateIndex …); anything else — a Sql() call above all — needs a human deploy. Every migration this phase brings must
+    /// pass that gate as it is: SEC-003's raw «SET LOCAL lock_timeout» moved to the start-up runner (StartupMigrations) for
+    /// exactly this reason, and must not come back.
+    /// </summary>
+    [Theory]
+    [InlineData("20261207123615_OfflineScanTimes", new[] { "AddColumn", "CreateIndex" })]
+    [InlineData("20261207134714_AddEmploymentDates", new[] { "AddColumn" })]
+    [InlineData("20261208124957_AttendanceReview", new[] { "AddColumn", "CreateIndex" })]
+    [InlineData("20261208160000_OperatorUnlockCodes", new[] { "CreateIndex", "CreateTable" })]
+    public void The_migrations_of_this_phase_only_add(string migration, string[] expected)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "AttendanceQR.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "src", "AttendanceQR.Infrastructure", "Persistence",
+            "Migrations", migration + ".cs"));
+        var up = source[..source.IndexOf("override void Down(", StringComparison.Ordinal)];
+        var calls = System.Text.RegularExpressions.Regex.Matches(up, @"migrationBuilder\s*\.\s*(\w+)")
+            .Select(m => m.Groups[1].Value).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+        Assert.Equal(expected, calls);
     }
 }

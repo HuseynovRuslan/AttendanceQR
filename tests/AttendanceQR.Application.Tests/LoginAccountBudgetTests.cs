@@ -174,7 +174,7 @@ public class LoginAccountBudgetTests
         public Task<IActionResult> AppLogin(string identifier, string pin) => Door().AppLogin(new LoginRequest(identifier, pin));
         public Task<IActionResult> Login(string identifier, string pin) => Door().Login(new LoginRequest(identifier, pin));
         public Task<IActionResult> OperatorLogin(string identifier, string pin) =>
-            Door().OperatorLogin(new LoginRequest(identifier, pin), Options);
+            Door().OperatorLogin(new OperatorLoginRequest(identifier, pin), Options);
 
         public AdminController Admin() => new(Context(), Microsoft.Extensions.Options.Options.Create(new InvitationOptions()),
             Hasher, Lockout, Options, new NoPhotos(), NullLogger<AdminController>.Instance)

@@ -251,7 +251,7 @@ public class OperatorSessionTests
         };
         var options = new AppOptions { SuperAdminEmployeeIds = OperatorId.ToString() };
 
-        Assert.Equal("operator:" + OperatorId, TokenOf(await Door().OperatorLogin(new LoginRequest(Phone, Pin), options)));
+        Assert.Equal("operator:" + OperatorId, TokenOf(await Door().OperatorLogin(new OperatorLoginRequest(Phone, Pin), options)));
         Assert.Equal("ordinary:" + OperatorId, TokenOf(await Door().AppLogin(new LoginRequest(Phone, Pin))));
         Assert.Equal("ordinary:" + OperatorId, TokenOf(await Door().Login(new LoginRequest(Phone, Pin))));
     }
