@@ -157,6 +157,12 @@ public enum AuditEventType
     // and the integration (integration/security-phase-0) gave this one the next free number before either was stored.
     EmploymentDatesChanged = 48,
 
+    // A scan that would have closed a stretch was kept beside it instead, for a person to decide (08.12.2026, the owner's
+    // item 3; AttendanceReview.CheckOutDeferred): the stretch would have run past the hand-typed limit (28 h), or a scan
+    // after noon came past last night's handover margin and may as well be an arrival. Not a refusal — the scan is
+    // recorded and the phone told so. Reason: «CheckOutDeferred|why|record …|date, check-in|scan time|length».
+    CheckOutDeferred = 49,
+
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
     // pins every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in the audit log.

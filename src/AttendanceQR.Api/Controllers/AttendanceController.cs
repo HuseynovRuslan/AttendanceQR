@@ -1116,7 +1116,13 @@ public class AttendanceController : ControllerBase
                 var openNight = await _db.AttendanceRecords.FirstOrDefaultAsync(r =>
                     r.EmployeeId == employee.Id && r.AttendanceDate == yesterday
                     && r.CheckInAtUtc != null && r.CheckOutAtUtc == null);
-                if (openNight is not null)
+                // 08.12.2026 (the owner's item 3): a scan never closes a stretch into more than a hand-typed one may be
+                // (ManualTimeRules.MaxSpan) — CheckOutAsync keeps its time beside it for a person instead. And when TODAY has
+                // a morning shift, such a scan is today's ARRIVAL (docs/dat-001-skan-28-saat-plani.md §5.3): a real arrival
+                // is never spent on a stretch nobody may close by scan; last night stays on «Çıxışı unudulan günlər».
+                var tooLongToClose = openNight?.CheckInAtUtc is DateTime nightBegan && nowUtc - nightBegan > ManualTimeRules.MaxSpan;
+                var morningShiftToday = shift.IsWorkingDay(today) && shift.HoursOn(today).Start.Hour < NightScanRules.MorningBefore;
+                if (openNight is not null && !(tooLongToClose && morningShiftToday))
                 {
                     // Taken before the night it would close had even begun — see OutOfOrderAsync.
                     if (request.Offline && openNight.CheckInAtUtc is DateTime nightOpened && nowUtc < nightOpened)
@@ -1234,6 +1240,44 @@ public class AttendanceController : ControllerBase
                 }
             }
 
+            // At or after noon with LAST NIGHT's stretch still open — a shift that ran into today (08.12.2026, the owner's
+            // item 3: lawful 24-hour duties and late exits). Until now such a scan was always read as today's arrival: a
+            // 14:00–13:59 duty's 14:05 exit opened a «new day» on the person's rest day and the duty stayed at zero hours, and
+            // a relief who came after noon left a phantom arrival behind for the next morning's scan to close. Read now by
+            // NightScanRules.ReadAfterNoonOverOpenNight: today's own shift claims its scans; within the handover margin
+            // after last night's planned end it is that stretch's end; otherwise it is kept beside the stretch for a person
+            // (DeferCheckOutAsync) — recorded, never refused, no record opened or closed on a guess. One indexed probe for
+            // the usual evening arrival (nothing open from yesterday); the shift is resolved only when something is.
+            if (nowLocal.Hour >= NightScanRules.MorningBefore
+                && await _db.AttendanceRecords.FirstOrDefaultAsync(r =>
+                    r.EmployeeId == employee.Id && r.AttendanceDate == yesterday
+                    && r.CheckInAtUtc != null && r.CheckOutAtUtc == null) is { } lastNight)
+            {
+                var lastNightShift = await ResolveShiftAsync(employee, location, yesterday);
+                if (lastNightShift.CrossesIntoNextMorningOn(yesterday))
+                {
+                    var reading = NightScanRules.ReadAfterNoonOverOpenNight(
+                        TimeOnly.FromDateTime(nowLocal), lastNightShift.LastEndOn(yesterday),
+                        shift.IsWorkingDay(today), shift.HoursOn(today).Start);
+                    if (reading == NightScanRules.AfterNoonOverOpenNight.LastNightsEnd)
+                    {
+                        // Taken before the stretch it would close had even begun — see OutOfOrderAsync. (The morning close's
+                        // «too soon» and «are you leaving?» questions are about minutes after an arrival; this stretch began
+                        // yesterday.)
+                        if (request.Offline && lastNight.CheckInAtUtc is DateTime lastNightOpened && nowUtc < lastNightOpened)
+                            return await OutOfOrderAsync(employee.Id, nowUtc, lastNightOpened, ip);
+                        // Closed against the shift the stretch was worked under; past the hand-typed limit CheckOutAsync
+                        // keeps it for a person instead.
+                        return await CheckOutAsync(lastNight, employee, location, lastNightShift, nowUtc, ip,
+                            request.ClientScanId, request.Offline, serverNow);
+                    }
+                    if (reading == NightScanRules.AfterNoonOverOpenNight.Review)
+                        return await DeferCheckOutAsync(lastNight, employee, nowUtc, ip, request.ClientScanId, serverNow,
+                            "AfterHandover");
+                    // TodaysArrival: today's check-in below, as it always was. Last night stays open for a person.
+                }
+            }
+
             return await CheckInAsync(employee, location, shift, today, nowUtc, ip, request.PhotoBase64,
                 request.Latitude, request.Longitude, request.ClientScanId, request.Offline, serverNow, qrless: qrless);
         }
@@ -1261,9 +1305,21 @@ public class AttendanceController : ControllerBase
                     TimeOnly.FromDateTime(nowLocal), shift.HoursOn(today).Start,
                     shift.IsOvernightOn(today), openedLocal))
             {
-                _db.AttendanceRecords.Remove(record);
+                // NEVER deleted (08.12.2026, the owner's item 1). The morning may be a repeat of the night's exit — what
+                // this rule was written for — but it may as well be real morning work whose exit was not scanned, a
+                // morning an admin typed in, or a day with a «çıxışı unutdum» claim waiting (docs/dat-001-skan-qeydi-
+                // silir.md). Deleting it took its hours, its selfie, its claims and presence checks (a cascade) with it,
+                // and left an audit line that did not even say which record. It is PARKED instead (ParkStrayMorning):
+                // closed at its own check-in, which frees the day's one open slot for tonight's arrival, and set aside as a
+                // system void, so it counts for nothing until a person decides — what the deletion did to the day, minus
+                // the deletion. It waits on «Problemlər» with this evening's time; a claim filed for it can still be
+                // approved, and the employee can still file one.
+                var parkedIn = record.CheckInAtUtc;
+                ParkStrayMorning(record, nowUtc, serverNow);
                 await _db.SaveChangesAsync();
-                await WriteAuditAsync(employee.Id, AuditEventType.CheckInSuccess, "StrayMorningReplaced", ip);
+                await WriteAuditAsync(employee.Id, AuditEventType.CheckInSuccess,
+                    $"StrayMorningParked|record {record.Id}|{record.AttendanceDate:yyyy-MM-dd} giriş {parkedIn:HH:mm} UTC"
+                    + $"|axşam gəlişi {nowUtc:HH:mm} UTC", ip);
                 return await CheckInAsync(employee, location, shift, today, nowUtc, ip, request.PhotoBase64,
                     request.Latitude, request.Longitude, request.ClientScanId, request.Offline, serverNow, qrless: qrless);
             }
@@ -1957,6 +2013,13 @@ public class AttendanceController : ControllerBase
         AttendanceRecord record, Employee employee, Location location, EffectiveShift shift, DateTime nowUtc, string? ip,
         Guid? clientScanId = null, bool wasOffline = false, DateTime? submittedAtUtc = null)
     {
+        // 08.12.2026 (the owner's item 3): a scan never closes a stretch into more than a hand-typed one may be
+        // (ManualTimeRules.MaxSpan — a 24-hour duty and four hours of handover). Every fixed-shift close comes through
+        // here, so this is the one place: the time is kept beside the open stretch for a person (DeferCheckOutAsync).
+        if (record.CheckInAtUtc is DateTime began && nowUtc - began > ManualTimeRules.MaxSpan)
+            return await DeferCheckOutAsync(record, employee, nowUtc, ip, clientScanId,
+                submittedAtUtc ?? _clock.GetUtcNow().UtcDateTime, "OverMaxSpan");
+
         record.CheckOutAtUtc = nowUtc;
         // How sure the phone was of where it stood when it left, and whether a mock-location app supplied it (_place).
         record.CheckOutAccuracyMeters = _place.Accuracy;
@@ -2035,6 +2098,95 @@ public class AttendanceController : ControllerBase
             // «Elastik qrafik»: the phone's card then does not say «Sabaha qədər!» — another session may start today.
             flexible = shift.IsFlexible,
         });
+    }
+
+    /// <summary>
+    /// The scan would close <paramref name="record"/>, but it may not decide that by itself (08.12.2026, the owner's item 3):
+    /// the stretch would run past the hand-typed limit (<paramref name="why"/> = OverMaxSpan), or the scan came after noon,
+    /// past last night's handover margin, and may as well be an arrival (AfterHandover). Nothing is refused, and nothing is
+    /// closed or opened on a guess. The scan's time is kept beside the open stretch (AttendanceReview.CheckOutDeferred) —
+    /// which stays on «Çıxışı unudulan günlər» like any forgotten check-out and is listed on «Problemlər» — and the phone
+    /// is told the scan was recorded and the time will be confirmed by a person (docs/dat-001-skan-28-saat-plani.md §5).
+    ///
+    /// The FIRST time proposed stays: a «did it work?» retry must not replace the real exit. Every one is in the audit log,
+    /// and the ledger keeps each scan for 31 days and answers a replay of it with the same «recorded» (CheckOutDeferred
+    /// fits ProcessedScans.RecordedAction's 16 characters exactly).
+    /// </summary>
+    private async Task<IActionResult> DeferCheckOutAsync(
+        AttendanceRecord record, Employee employee, DateTime nowUtc, string? ip, Guid? clientScanId, DateTime serverNow,
+        string why)
+    {
+        var waiting = record.ReviewReason == AttendanceReview.CheckOutDeferred
+                      && record.ReviewResolvedAtUtc is null && record.ProposedCheckOutAtUtc is not null;
+        if (!waiting)
+        {
+            record.ReviewReason = AttendanceReview.CheckOutDeferred;
+            record.ReviewRaisedAtUtc = serverNow;
+            record.ProposedCheckOutAtUtc = nowUtc;
+            record.ProposedCheckOutScanId = clientScanId;
+            record.ReviewResolvedAtUtc = null;
+            record.ReviewResolvedByEmployeeId = null;
+        }
+        var span = record.CheckInAtUtc is DateTime began ? nowUtc - began : TimeSpan.Zero;
+        var ledger = StageLedger(clientScanId, employee.Id, AttendanceReview.CheckOutDeferred, record, nowUtc);
+        var line = StageAudit(employee.Id, AuditEventType.CheckOutDeferred,
+            $"CheckOutDeferred|{why}|record {record.Id}|{record.AttendanceDate:yyyy-MM-dd} giriş {record.CheckInAtUtc:yyyy-MM-dd HH:mm} UTC"
+            + $"|skan {nowUtc:yyyy-MM-dd HH:mm} UTC|{(int)span.TotalHours} saat {span.Minutes} dəq"
+            + (_offline is { } off ? $"|oflayn, server {off.ReceivedAtUtc:yyyy-MM-dd HH:mm} UTC, {off.Flags}" : "")
+            + (waiting ? "|əvvəlki təklif saxlanıldı" : ""), ip);
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ledger is not null
+                                           && Approvals.ChangeRequestDesk.UniqueViolation(ex) is { } index
+                                           && index.Contains(nameof(AppDbContext.ProcessedScans)))
+        {
+            // The scan id was recorded by ANOTHER request between this scan's ledger read and this save — the same answer
+            // the check-out gives (CheckOutAsync), and nothing of this deferral is kept.
+            var entry = _db.Entry(record);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+            Detach(ledger);
+            Detach(line);
+            if (await LedgerAnswerAsync(employee.Id, ip) is { } answered)
+                return answered;
+            throw;
+        }
+        await CommitScanWorkAsync();
+
+        return Ok(new
+        {
+            action = AttendanceReview.CheckOutDeferred,
+            recordId = record.Id,
+            checkInAtUtc = record.CheckInAtUtc,
+            // What this scan was, and the time a person will look at first.
+            scanAtUtc = nowUtc,
+            proposedCheckOutAtUtc = record.ProposedCheckOutAtUtc,
+        });
+    }
+
+    /// <summary>
+    /// Sets a stray open morning aside (08.12.2026, the owner's item 1) — see the call. Closed at its own check-in: zero
+    /// hours, and the day's one open slot (IX_AttendanceRecords_OneOpenPerDay) free for the evening's arrival. Not closed at
+    /// the evening's time, which is the very error the rule exists for (hours spent asleep at home). A system void
+    /// (VoidedByEmployeeId null), so every computation skips it as they skipped the deleted row; on the review list with
+    /// the evening's time, the latest its real end can have been. An admin's void already on it stays as it was.
+    /// </summary>
+    private static void ParkStrayMorning(AttendanceRecord record, DateTime eveningUtc, DateTime serverNow)
+    {
+        record.CheckOutAtUtc = record.CheckInAtUtc;
+        if (record.VoidedAtUtc is not null)
+            return;
+        record.VoidedAtUtc = serverNow;
+        record.VoidedByEmployeeId = null;
+        record.VoidReason = AttendanceReview.ParkedVoidReason;
+        record.ReviewReason = AttendanceReview.MorningParked;
+        record.ReviewRaisedAtUtc = serverNow;
+        record.ProposedCheckOutAtUtc = eveningUtc;
+        record.ProposedCheckOutScanId = null;
+        record.ReviewResolvedAtUtc = null;
+        record.ReviewResolvedByEmployeeId = null;
     }
 
     /// <summary>

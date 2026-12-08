@@ -59,9 +59,13 @@ public class MissedCheckoutController : ControllerBase
 
         var today = TodayLocal();
 
+        // A morning the evening arrival PARKED instead of deleting (AttendanceReview.MorningParked) is a forgotten check-out
+        // to the person who forgot it: closed at its own check-in only to free the day for the night, counted for nothing.
         var open = await _db.AttendanceRecords
-            .Where(r => r.EmployeeId == employeeId && r.CheckInAtUtc != null
-                        && r.CheckOutAtUtc == null && r.AttendanceDate < today)
+            .Where(r => r.EmployeeId == employeeId && r.CheckInAtUtc != null && r.AttendanceDate < today
+                        && (r.CheckOutAtUtc == null
+                            || (r.ReviewReason == AttendanceReview.MorningParked && r.ReviewResolvedAtUtc == null
+                                && r.VoidedAtUtc != null)))
             .OrderByDescending(r => r.AttendanceDate)
             .Select(r => new { r.Id, r.AttendanceDate, r.CheckInAtUtc })
             .FirstOrDefaultAsync(HttpContext.RequestAborted);
@@ -111,7 +115,8 @@ public class MissedCheckoutController : ControllerBase
             return NotFound(new { error = "RecordNotFound" });
         if (record.CheckInAtUtc is null)
             return BadRequest(new { error = "NoCheckIn" });
-        if (record.CheckOutAtUtc is not null)
+        // A parked morning is still open for a claim — see Status (AttendanceReview.IsParked).
+        if (record.CheckOutAtUtc is not null && !AttendanceReview.IsParked(record))
             return Conflict(new { error = "AlreadyClosed" });
         if (record.AttendanceDate >= TodayLocal())
             return BadRequest(new { error = "NotPastDay" });

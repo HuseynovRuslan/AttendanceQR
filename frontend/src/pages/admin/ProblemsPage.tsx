@@ -3,6 +3,7 @@ import { EmployeeLink } from '../../components/EmployeeLink'
 import { getStuckDevices, getProblems, type ProblemRow, type ProblemsReport , type StuckDeviceRow } from '../../api/admin'
 import { ProblemsMap, parseRejectPoints } from './ProblemsMap'
 import { OfflineSuspectsCard } from './OfflineSuspectsCard'
+import { AttendanceReviewCard } from './AttendanceReviewCard'
 import { IconX } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
 import { companyDate } from '../../lib/att'
@@ -262,6 +263,8 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
           </details>
         </div>
       )}
+
+      <AttendanceReviewCard />
 
       <OfflineSuspectsCard />
 

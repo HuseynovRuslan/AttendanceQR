@@ -4,6 +4,8 @@ import { getOfflineSuspects, type OfflineSuspectRow } from '../../api/admin'
 import { reviewOfflineRecord, voidFraudRecord } from '../../api/attendance'
 import { offlineFlagLabels, phoneVsServer } from '../../lib/offlineFlags'
 import { fmtDate } from '../../lib/format'
+import { companyDay } from '../../lib/notificationKinds'
+import { CORRECTION_ERROR } from '../../components/CorrectionReason'
 
 /** What a refusal from the two actions means, in the admin's words. */
 function refusal(code: string | undefined): string {
@@ -14,8 +16,17 @@ function refusal(code: string | undefined): string {
     case 'RecordNotFound': return 'Qeyd tapılmadı — silinmiş ola bilər.'
     case 'ReasonRequired': return 'Səbəb yazılmalıdır.'
     case 'Changed': return 'Bu qeydə yeni oflayn skan gəlib — siyahı yeniləndi, yenidən baxın.'
-    default: return 'Alınmadı, yenidən cəhd edin.'
+    default: return (code && CORRECTION_ERROR[code]) || 'Alınmadı, yenidən cəhd edin.'
   }
+}
+
+/**
+ * «Ləğv et» is offered only where the server takes it (08.12.2026, the owner's item 2): a CLOSED record of a PAST day. A
+ * voided open record — or today's — would take the person's next real scans with it; the server refuses both, and the
+ * card says so instead of offering a button that cannot work.
+ */
+function voidable(row: Pick<OfflineSuspectRow, 'checkOutAtUtc' | 'date'>, now: Date = new Date()): boolean {
+  return row.checkOutAtUtc != null && row.date < companyDay(now.toISOString())
 }
 
 /**
@@ -85,8 +96,9 @@ export function OfflineSuspectsCard() {
   }
 
   async function voidIt(row: OfflineSuspectRow) {
+    // No «you can restore it later»: no screen restores a void yet, and that promise made a void sound cheaper than it is.
     const reason = window.prompt(
-      `${row.employeeName}, ${fmtDate(row.date)}: qeyd ləğv edilsin? Gün «Qayıb» sayılacaq, qeyd və şəkil qalır, sonra bərpa etmək olar.\n\nSəbəb:`,
+      `${row.employeeName}, ${fmtDate(row.date)}: qeyd ləğv edilsin? Gün «Qayıb» sayılacaq. Qeyd və şəkil silinmir, sübut kimi qalır.\n\nSəbəb:`,
       'Oflayn vaxt saxtadır (telefonun saatı dəyişdirilib)',
     )?.trim()
     if (!reason) return
@@ -153,9 +165,16 @@ export function OfflineSuspectsCard() {
                         <button className="btn btn-sm" disabled={busy !== null} onClick={() => void review(r)}>
                           Yoxlanıldı
                         </button>
-                        <button className="btn btn-sm btn-danger" disabled={busy !== null} onClick={() => void voidIt(r)}>
-                          Ləğv et
-                        </button>
+                        {voidable(r) ? (
+                          <button className="btn btn-sm btn-danger" disabled={busy !== null} onClick={() => void voidIt(r)}>
+                            Ləğv et
+                          </button>
+                        ) : (
+                          // The server refuses it too (VoidOpenRecord / VoidTodayRecord): said here before anybody tries.
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {r.checkOutAtUtc ? 'Ləğv: gün bitəndən sonra' : 'Ləğv: çıxış yazılandan və gün bitəndən sonra'}
+                          </span>
+                        )}
                         {(perPerson.get(r.employeeId) ?? 0) > 1 && (
                           <button className="btn btn-sm" disabled={busy !== null} onClick={() => void reviewAllOf(r.employeeId)}>
                             Hamısı yoxlanıldı ({perPerson.get(r.employeeId)})

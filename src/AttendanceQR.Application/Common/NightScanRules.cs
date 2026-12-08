@@ -152,6 +152,57 @@ public static class NightScanRules
     ///     before the shift starts — an afternoon mis-tap must not open a night that the next morning's
     ///     exit then closes as a phantom twenty-hour shift.
     /// </summary>
+    /// <summary>
+    /// How long after its planned end a shift that ran past midnight may still be closed by a scan as its own end: the
+    /// handover margin of a 24-hour duty — the same four hours ManualTimeRules.MaxSpanHours allows over 24.
+    /// </summary>
+    public const int HandoverHours = 4;
+
+    /// <summary>What a scan at or after noon is, when there is no record for today and LAST NIGHT's stretch — of a shift
+    /// that runs into today — is still open. See <see cref="ReadAfterNoonOverOpenNight"/>.</summary>
+    public enum AfterNoonOverOpenNight
+    {
+        /// <summary>Today's own shift claims it: an arrival, filed today, as it always was. Last night stays open.</summary>
+        TodaysArrival,
+
+        /// <summary>Within the handover margin after last night's planned end: that stretch's own, late, end.</summary>
+        LastNightsEnd,
+
+        /// <summary>Neither: kept beside last night's open stretch for a person to decide — no record opened, none closed.</summary>
+        Review,
+    }
+
+    /// <summary>
+    /// A scan at or after noon, no record yet today, and last night's stretch still open (its shift ran into today) — what
+    /// is it? Before noon the overnight close owns this question; after noon the scan used to be read as an ARRIVAL,
+    /// always. That broke the two cases the owner named on 08.12.2026:
+    ///   • a 24-hour duty starting at noon or later (14:00–13:59): its exit at 14:05 opened a «new day» on the person's rest
+    ///     day, and the duty stayed open at zero hours;
+    ///   • a duty relieved late — the relief arrives after noon: the same, plus a phantom arrival the next morning's scan
+    ///     could close, leaving that morning's real day without a record.
+    /// And reading such a scan as last night's exit, always, would be the opposite mistake: a night worker who forgot this
+    /// morning's exit and is back at 14:00 for something else would be paid the night until 14:00.
+    ///
+    /// So, in this order:
+    ///   • today's own shift claims the scan from its early tolerance on (<see cref="SplitShiftRules.EarlyToleranceHours"/>
+    ///     before its start) — an arrival is never taken for an exit; ambiguity resolves to the arrival, as everywhere here;
+    ///   • within <see cref="HandoverHours"/> after last night's planned end, it is that stretch's end — closed by the
+    ///     ordinary check-out, which still defers it if the stretch would run past the hand-typed limit;
+    ///   • otherwise it is nobody's guess: the scan is kept beside the open night for a person to decide
+    ///     (AttendanceReview.CheckOutDeferred) — recorded, never refused, nothing invented.
+    /// </summary>
+    public static AfterNoonOverOpenNight ReadAfterNoonOverOpenNight(
+        TimeOnly nowLocal, TimeOnly lastNightEnd, bool todayIsScheduled, TimeOnly todayStart)
+    {
+        var now = nowLocal.ToTimeSpan();
+        if (todayIsScheduled && now >= todayStart.ToTimeSpan() - TimeSpan.FromHours(SplitShiftRules.EarlyToleranceHours))
+            return AfterNoonOverOpenNight.TodaysArrival;
+        // Last night's end is a time on today; the margin may run past midnight, which no afternoon reaches — so no wrap.
+        if (now <= lastNightEnd.ToTimeSpan() + TimeSpan.FromHours(HandoverHours))
+            return AfterNoonOverOpenNight.LastNightsEnd;
+        return AfterNoonOverOpenNight.Review;
+    }
+
     public static bool MayOpenNightAfterMorningBlock(
         TimeOnly nowLocal, TimeOnly shiftStart, bool isOvernight, bool hasSecondWindow,
         int blocksToday, bool anyOpen, TimeOnly? onlyBlockInLocal, TimeOnly? onlyBlockOutLocal)

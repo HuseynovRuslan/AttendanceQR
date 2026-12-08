@@ -323,12 +323,53 @@ export interface OpenRecord {
   /** «Elastik qrafik» on that day: no shift end to suggest or to batch-close at — the admin types the real exit.
    *  Absent (an older server) reads as a fixed shift. */
   flexible?: boolean
+  /** The scan that could not close it by itself (over 28 hours, or long after the shift's end) — when it came. What the
+   *  person's phone saw, not a decision: the real end is still typed, under the same limits. Null/absent: none. */
+  proposedCheckOutAtUtc?: string | null
 }
 
 /** GET /api/admin/attendance/open — past days with a check-in but no check-out (today excluded).
  * The nightly summary counts these as 0 hours worked until an admin sets a check-out time. */
 export function getOpenRecords() {
   return apiRequest<OpenRecord[]>('/api/admin/attendance/open')
+}
+
+/**
+ * A record a scan set aside for a person instead of deciding it (08.12.2026, the owner's items 1 and 3):
+ *  • MorningParked — a morning left open, which the evening arrival used to DELETE: kept, closed at its own check-in and
+ *    counted for nothing until somebody gives it its real end (or decides it was a repeat scan);
+ *  • CheckOutDeferred — a check-out that would have made the stretch longer than 28 hours, or that came long after the
+ *    shift's planned end: the stretch stays open, the scan's time beside it.
+ */
+export interface ReviewRecord {
+  recordId: string
+  employeeId: string
+  employeeName: string
+  locationName: string
+  attendanceDate: string
+  reason: 'MorningParked' | 'CheckOutDeferred'
+  checkInAtUtc: string | null
+  checkOutAtUtc: string | null
+  /** The scan's time: the kept check-out, or — for a parked morning — the evening arrival, the latest its end can be. */
+  proposedCheckOutAtUtc: string | null
+  raisedAtUtc: string | null
+  voided: boolean
+  /** The person's own «çıxışı unutdum» for it waits too — deciding the claim decides this. */
+  pendingClaim: boolean
+  /** May THIS caller decide it — the rule the write applies. */
+  decidable: boolean
+}
+
+export function getReviewRecords() {
+  return apiRequest<ReviewRecord[]>('/api/admin/attendance/review')
+}
+
+/** A person decides it: the real end (held to the hand-typed limits), or «nothing» (a repeat scan; not this stretch's end). */
+export function resolveReview(recordId: string, outcome: 'CheckOut' | 'Dismiss', reason: string, checkOutAtUtc?: string) {
+  return apiRequest<{ resolved: string } | { error: string }>(`/api/admin/attendance/${recordId}/review`, {
+    method: 'POST',
+    body: { outcome, reason, checkOutAtUtc: checkOutAtUtc ?? null },
+  })
 }
 
 /**

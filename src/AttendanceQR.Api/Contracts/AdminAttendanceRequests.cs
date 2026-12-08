@@ -24,6 +24,18 @@ public record AttendanceCorrectionRequest(string? Reason = null);
 public record OfflineReviewRequest(
     string? Reason = null, IReadOnlyList<string>? CheckInFlags = null, IReadOnlyList<string>? CheckOutFlags = null);
 
+/// <summary>
+/// A person's decision on what a scan set aside (AttendanceReview, 08.12.2026). <paramref name="Outcome"/>:
+/// <c>CheckOut</c> with <paramref name="CheckOutAtUtc"/> — the stretch's real end, held to the hand-typed limits — or
+/// <c>Dismiss</c>: it was nothing (a repeat scan; a scan that was not this stretch's end).
+/// </summary>
+/// <param name="Reason">Why — required (CorrectionReason); kept in the audit line.</param>
+public record ReviewDecisionRequest(string? Outcome, DateTime? CheckOutAtUtc = null, string? Reason = null)
+{
+    public const string CheckOut = "CheckOut";
+    public const string Dismiss = "Dismiss";
+}
+
 /// <summary>The answer to a self-correction that waits for approval — and why, as for every correction.</summary>
 public record SelfCorrectionDecisionRequest(bool Approve, string? Reason = null);
 

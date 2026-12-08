@@ -165,4 +165,32 @@ public class AttendanceRecord : ITenantScoped
     // not a poster scan either, and a pay-critical time whose origin cannot be told apart from a real
     // scan is exactly what ManualByEmployeeId exists to prevent. Hence its own column.
     public Guid? ClosedByFieldVisitId { get; set; }
+
+    // ── Yoxlama — set aside for a person to decide (08.12.2026, the owner's items 1 and 3). A scan never deletes a record,
+    // and never closes one into a stretch longer than a hand-typed one may be (ManualTimeRules.MaxSpanHours). What it
+    // cannot decide it keeps here, with the time it saw, on the «Problemlər» list until somebody decides (AttendanceReview).
+
+    /// <summary>Why this record waits for a person — <see cref="AttendanceReview.MorningParked"/> or
+    /// <see cref="AttendanceReview.CheckOutDeferred"/>. Null on every ordinary record.</summary>
+    public string? ReviewReason { get; set; }
+
+    /// <summary>When the scan set it aside (server time).</summary>
+    public DateTime? ReviewRaisedAtUtc { get; set; }
+
+    /// <summary>
+    /// The time a scan saw and could not write. For a deferred check-out: the check-out it would have been. For a parked
+    /// morning: the evening arrival that set it aside — the latest its real end can have been. Never applied by itself:
+    /// a person types the real time, under the same rules as any hand-typed time.
+    /// </summary>
+    public DateTime? ProposedCheckOutAtUtc { get; set; }
+
+    /// <summary>The phone's id of the scan that proposed it. ProcessedScans keeps the scan itself for 31 days; this keeps
+    /// the link for as long as the record lives.</summary>
+    public Guid? ProposedCheckOutScanId { get; set; }
+
+    /// <summary>When somebody decided it; the record then leaves the list. Null while it waits.</summary>
+    public DateTime? ReviewResolvedAtUtc { get; set; }
+
+    /// <summary>Who decided it.</summary>
+    public Guid? ReviewResolvedByEmployeeId { get; set; }
 }

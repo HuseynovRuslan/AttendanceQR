@@ -2,6 +2,7 @@ using AttendanceQR.Api.Contracts;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Access;
+using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Persistence;
 using AttendanceQR.Infrastructure.Services;
@@ -147,18 +148,31 @@ public class AdminMissedCheckoutController : ControllerBase
         if (record is null)
             return NotFound(new { error = "RecordNotFound" });
 
-        // Only write the checkout if the day is still open (an admin may have closed it in the meantime).
+        // Only write the checkout if the day is still open (an admin may have closed it in the meantime) — or PARKED: a
+        // morning the evening arrival set aside instead of deleting it (08.12.2026, the owner's item 1;
+        // AttendanceReview.MorningParked). That morning is exactly the forgotten check-out this claim is about; it used to
+        // be deleted, and the claim with it by the cascade. Approving it brings the morning back from its system void with
+        // the claimed end, and decides the review.
         var beforeOut = record.CheckOutAtUtc;
-        if (record.CheckOutAtUtc is null)
+        var parked = AttendanceReview.IsParked(record);
+        if (record.CheckOutAtUtc is null || parked)
         {
             // DAT-001: the time the employee claimed, held to what a hand-typed time is held to — and asked now, not
             // only when it was filed: a request from before this rule, or one whose day has since gained a neighbour,
             // must not be approved into an impossible day. Refused, nothing changes: the request still waits, and
-            // «Rədd et» or closing the day by hand with the real time is the way on.
+            // «Rədd et» or closing the day by hand with the real time is the way on. A parked morning counted for nothing
+            // until now, so none of what it brings back is «already there».
             if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
-                    record.CheckInAtUtc, null, record.CheckInAtUtc, mc.RequestedCheckOutAtUtc, _timeZone,
+                    parked ? null : record.CheckInAtUtc, null, record.CheckInAtUtc, mc.RequestedCheckOutAtUtc, _timeZone,
                     judgeCheckInDay: false, zeroLengthAllowed: false, ct: ct) is { } refusal)
                 return BadRequest(new { error = refusal });
+            if (parked)
+            {
+                record.VoidedAtUtc = null;
+                record.VoidedByEmployeeId = null;
+                record.VoidReason = null;
+                AttendanceReview.Resolve(record, callerId, DateTime.UtcNow);
+            }
             record.CheckOutAtUtc = mc.RequestedCheckOutAtUtc;
         }
 

@@ -97,6 +97,9 @@ public class AdminAttendanceController : ControllerBase
                 e.Role,
                 EmployeeLocationId = e.LocationId,
                 OwnScheduleId = e.ScheduleId,
+                // A scan's time kept beside this stretch for a person (AttendanceReview.CheckOutDeferred), while it waits.
+                Proposed = r.ReviewReason == AttendanceReview.CheckOutDeferred && r.ReviewResolvedAtUtc == null
+                    ? r.ProposedCheckOutAtUtc : null,
             })
             .Take(500)
             .ToListAsync(HttpContext.RequestAborted);
@@ -135,7 +138,162 @@ public class AdminAttendanceController : ControllerBase
                                && managed.Contains(x.EmployeeLocationId))),
             // No shift end to suggest or to batch-close at — the real exit time is typed by hand.
             flexible = flexibleRecords.Contains(x.recordId),
+            // The scan that could not close it (over 28 hours, or after noon past the handover): when it came. The real
+            // end is still typed by hand, under the same limits — this is what the person's phone saw, not a decision.
+            proposedCheckOutAtUtc = x.Proposed,
         }));
+    }
+
+    // ─────────────────────────── yoxlama: what a scan set aside for a person (AttendanceReview) ───────────────────────────
+
+    /// <summary>
+    /// GET /api/admin/attendance/review — the records a scan could not decide (08.12.2026, the owner's items 1 and 3): a
+    /// morning parked by the evening arrival instead of being deleted, and a check-out kept beside its open stretch instead
+    /// of closing it into more than 28 hours, or after noon past the handover. Oldest first: these wait on a person, and the
+    /// day they belong to is pay. The same scope as the open-records list: a manager sees their branches.
+    /// </summary>
+    [Permission(AccessPermissions.AttendanceView)]
+    [HttpGet("review")]
+    public async Task<IActionResult> ReviewList()
+    {
+        var ct = HttpContext.RequestAborted;
+        var managed = User.Role() == EmployeeRole.Manager
+            ? await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct)
+            : null;
+
+        var rows = await (
+            from r in _db.AttendanceRecords
+            where r.ReviewReason != null && r.ReviewResolvedAtUtc == null
+                  && (managed == null || managed.Contains(r.LocationId))
+            join e in _db.Employees on r.EmployeeId equals e.Id
+            join l in _db.Locations on r.LocationId equals l.Id
+            orderby r.AttendanceDate, e.FullName
+            select new
+            {
+                r.Id, EmployeeId = e.Id, e.FullName, LocationName = l.Name, r.AttendanceDate, r.ReviewReason,
+                r.CheckInAtUtc, r.CheckOutAtUtc, r.ProposedCheckOutAtUtc, r.ReviewRaisedAtUtc,
+                Voided = r.VoidedAtUtc != null, e.Role, EmployeeLocationId = e.LocationId,
+            })
+            .Take(200)
+            .ToListAsync(ct);
+
+        var ids = rows.Select(x => x.Id).ToList();
+        var claimed = ids.Count == 0
+            ? []
+            : await _db.MissedCheckoutRequests
+                .Where(m => ids.Contains(m.AttendanceRecordId) && m.Status == MissedCheckoutStatus.Pending)
+                .Select(m => m.AttendanceRecordId)
+                .ToListAsync(ct);
+
+        var me = User.EmployeeId();
+        return Ok(rows.Select(x => new
+        {
+            recordId = x.Id,
+            employeeId = x.EmployeeId,
+            employeeName = x.FullName,
+            locationName = x.LocationName,
+            attendanceDate = x.AttendanceDate,
+            reason = x.ReviewReason,
+            checkInAtUtc = x.CheckInAtUtc,
+            checkOutAtUtc = x.CheckOutAtUtc,
+            proposedCheckOutAtUtc = x.ProposedCheckOutAtUtc,
+            raisedAtUtc = x.ReviewRaisedAtUtc,
+            voided = x.Voided,
+            // A «çıxışı unutdum» claim the person filed for it waits too — deciding the claim decides this.
+            pendingClaim = claimed.Contains(x.Id),
+            // The same rule the write applies (ResolveReview → CorrectorAsync), so the screen can say who must decide.
+            decidable = x.EmployeeId != me
+                        && (managed is null
+                            || ((x.Role == EmployeeRole.Employee || x.Role == EmployeeRole.Manager)
+                                && managed.Contains(x.EmployeeLocationId))),
+        }));
+    }
+
+    /// <summary>
+    /// POST /api/admin/attendance/{id}/review — a person decides what a scan set aside.
+    ///   • <c>CheckOut</c> with a time: the stretch gets its real end. A parked morning comes back from its system void with
+    ///     it; a deferred stretch is closed with it. Either way the time is held to exactly what typing it in the edit is
+    ///     held to (ManualTimeGuard — at most 28 hours, its own day, over none of the person's other stretches), so a
+    ///     proposed 30-hour close is never applied by a click: a longer duty is split by hand.
+    ///   • <c>Dismiss</c>: it was nothing — a parked morning was the repeat of the night's exit and stays voided; a
+    ///     deferred scan was not this stretch's end, and the stretch stays on «Çıxışı unudulan günlər» like any other.
+    /// Never on one's own day, and only within the caller's correction scope; under the person's lock, the record judged as
+    /// it stands after any scan or edit that held the lock first.
+    /// </summary>
+    [Permission(AccessPermissions.AttendanceCorrect)]
+    [HttpPost("{recordId:guid}/review")]
+    public async Task<IActionResult> ResolveReview(Guid recordId, [FromBody] ReviewDecisionRequest request)
+    {
+        var ct = HttpContext.RequestAborted;
+        if (CorrectionReason.Clean(request.Reason) is not { } reason)
+            return BadRequest(new { error = CorrectionReason.Required });
+        if (request.Outcome is not (ReviewDecisionRequest.CheckOut or ReviewDecisionRequest.Dismiss))
+            return BadRequest(new { error = "InvalidOutcome" });
+
+        var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
+        if (record is null)
+            return NotFound(new { error = "RecordNotFound" });
+        if (OwnDay(record.EmployeeId) is { } own)
+            return own;
+        var (refusal, _) = await CorrectorAsync(record.EmployeeId, "OutOfScope");
+        if (refusal is not null)
+            return refusal;
+
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, ct);
+        if (!await ReloadedAsync(record))
+            return NotFound(new { error = "RecordNotFound" });
+        if (!AttendanceReview.IsWaiting(record))
+            return Conflict(new { error = "NotWaitingForReview" });
+
+        var requesterId = User.EmployeeId();
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var before = Times(record);
+        var kind = record.ReviewReason!;
+        var parked = AttendanceReview.IsParked(record);
+
+        if (request.Outcome == ReviewDecisionRequest.CheckOut)
+        {
+            if (ManualTimeRules.AsUtc(request.CheckOutAtUtc) is not DateTime checkOut)
+                return BadRequest(new { error = "CheckOutRequired" });
+            if (parked)
+            {
+                // Back from a void that counted for nothing: none of what it brings back is «already there» (the rule
+                // un-void applies — RestoreRefusalAsync).
+                if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                        null, null, record.CheckInAtUtc, checkOut, _timeZone, judgeCheckInDay: false,
+                        zeroLengthAllowed: false, ct: ct) is { } error)
+                    return BadRequest(new { error });
+                record.VoidedAtUtc = null;
+                record.VoidedByEmployeeId = null;
+                record.VoidReason = null;
+                record.ForgetOfflineSide(checkOut: true);
+                record.CheckOutAtUtc = checkOut;
+                record.ManualByEmployeeId = requesterId;
+            }
+            else
+            {
+                if (record.CheckOutAtUtc is not null)
+                    return Conflict(new { error = "NotWaitingForReview" });
+                if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                        record.CheckInAtUtc, null, record.CheckInAtUtc, checkOut, _timeZone, judgeCheckInDay: false,
+                        zeroLengthAllowed: false, ct: ct) is { } error)
+                    return BadRequest(new { error });
+                var location = await _db.Locations.FirstOrDefaultAsync(l => l.Id == record.LocationId, ct);
+                if (location is null)
+                    return BadRequest(new { error = "LocationNotFound" });
+                await ApplyTimesAsync(record, location, null, checkOut, requesterId);
+            }
+        }
+        AttendanceReview.Resolve(record, requesterId, DateTime.UtcNow);
+
+        await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+        await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
+            $"review {kind} → {request.Outcome}: {record.AttendanceDate:yyyy-MM-dd}, {before} → {Times(record)}"
+            + (record.ProposedCheckOutAtUtc is DateTime p ? $" (skanın vaxtı {p:yyyy-MM-dd HH:mm} UTC)" : ""), reason);
+        await work.CommitAsync();
+        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
+
+        return Ok(new { resolved = record.Id, outcome = request.Outcome, record = Project(record) });
     }
 
     [Permission(AccessPermissions.AttendanceCorrect)]
@@ -344,6 +502,8 @@ public class AdminAttendanceController : ControllerBase
 
             record.CheckOutAtUtc = closeAt;
             record.ManualByEmployeeId = requesterId; // written by hand, and attributed like any other
+            if (record.ReviewReason == AttendanceReview.CheckOutDeferred)
+                AttendanceReview.Resolve(record, requesterId, DateTime.UtcNow);
             if (self == SelfCorrectionAnswer.Apply)
                 SelfCorrection.Record(_db, record.EmployeeId, record.Id, record.AttendanceDate, SelfCorrection.CloseOpen,
                     record.CheckInAtUtc, null, record.CheckInAtUtc, closeAt, reason, awaitsApproval: false, ip);
@@ -371,6 +531,12 @@ public class AdminAttendanceController : ControllerBase
     /// <summary>How many days one press may close. High enough for a month's backlog at a big company,
     /// low enough that a malformed call cannot rewrite a year of attendance in one request.</summary>
     private const int MaxBulkClose = 500;
+
+    /// <summary>A void refused because the record is still open (08.12.2026, item 2) — see VoidFraud.</summary>
+    public const string VoidOpenRecord = "VoidOpenRecord";
+
+    /// <summary>A void refused because the record's day is today or later (08.12.2026, item 2) — see VoidFraud.</summary>
+    public const string VoidTodayRecord = "VoidTodayRecord";
 
     /// <summary>
     /// The moment that shift ends, in UTC, on that date. An overnight shift (end before start) ends on
@@ -508,6 +674,12 @@ public class AdminAttendanceController : ControllerBase
         await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, HttpContext.RequestAborted);
         if (!await ReloadedAsync(record))
             return NotFound(new { error = "RecordNotFound" });
+
+        // Never a voided record reopened (08.12.2026, the owner's item 2): a voided OPEN record is the state a void is now
+        // refused for — the fixed-shift scan takes the day's open row, voided or not, and the person's next real scans
+        // would close it and be refused after it. A voided record is restored first (un-void or the review), then corrected.
+        if (record.VoidedAtUtc is not null)
+            return Conflict(new { error = "AlreadyVoided" });
 
         if (record.CheckOutAtUtc is not null)
         {
@@ -727,8 +899,26 @@ public class AdminAttendanceController : ControllerBase
                 _db, User.EmployeeId(), User.Role(), record.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
 
+        // Judged as the record stands under the person's lock (ManualTimeGuard.LockPersonAsync): a scan or a hand-written
+        // change of the same person waits for this one, and this one judges what they left — never a copy read before.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, record.EmployeeId, ct);
+        if (!await ReloadedAsync(record))
+            return NotFound(new { error = "RecordNotFound" });
+
         if (record.VoidedAtUtc is not null)
             return Conflict(new { error = "AlreadyVoided" });
+
+        // Only a CLOSED record of a PAST day (08.12.2026, the owner's item 2). A void stamps no check-out, and the fixed-shift
+        // scan takes the day's open row, voided or not, as the one to close: the person's next real scan became the voided
+        // row's «check-out», every later one «AlreadyCompleted», and the whole day read Qayıb — a queued scan was even
+        // archived as «ignored» in silence. A closed record of today is the same trap one step later: the day reads as
+        // finished, and an arrival after it is refused. So a void waits until the day is over; a warning can go at once
+        // (send-photo-warning), and a wrong time is corrected with the edit.
+        if (record.CheckOutAtUtc is null)
+            return Conflict(new { error = VoidOpenRecord });
+        var todayLocal = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
+        if (record.AttendanceDate >= todayLocal)
+            return Conflict(new { error = VoidTodayRecord });
 
         var requesterId = User.EmployeeId();
         var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == record.EmployeeId, ct);
@@ -782,6 +972,8 @@ public class AdminAttendanceController : ControllerBase
         }
 
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+        // The void, its audit line and any device revocation in one commit; the person's lock let go before the rebuild.
+        await work.CommitAsync();
 
         // The day has to be re-judged without the voided scan, or the summary keeps its hours and the
         // board disagrees with the records it is built from. Today is deliberately refused by the
@@ -968,6 +1160,9 @@ public class AdminAttendanceController : ControllerBase
         record.VoidedAtUtc = null;
         record.VoidedByEmployeeId = null;
         record.VoidReason = null;
+        // A parked morning restored is a parked morning decided (AttendanceReview.MorningParked).
+        if (record.ReviewReason == AttendanceReview.MorningParked)
+            AttendanceReview.Resolve(record, User.EmployeeId(), DateTime.UtcNow);
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
         await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
@@ -1177,7 +1372,14 @@ public class AdminAttendanceController : ControllerBase
                 checkIn.Value, _timeZone);
         }
         if (checkOut is not null)
+        {
             record.CheckOutAtUtc = checkOut;
+            // A stretch a scan kept open for a person (AttendanceReview.CheckOutDeferred) is decided the moment a person
+            // writes its end — here or by the batch close. A parked morning is not: it is still voided, and is decided by
+            // restoring it (the review's own action, or un-void).
+            if (record.ReviewReason == AttendanceReview.CheckOutDeferred)
+                AttendanceReview.Resolve(record, manualBy, DateTime.UtcNow);
+        }
         record.ManualByEmployeeId = manualBy; // this record was touched by hand — attribute it
     }
 
@@ -1328,6 +1530,9 @@ public class AdminAttendanceController : ControllerBase
                     return Conflict(new { error = "RecordChanged" });
                 if (row.Kind == SelfCorrection.ClearCheckout)
                 {
+                    // Voided since it was filed: never reopened as a voided record (see ClearCheckOut, 08.12.2026, item 2).
+                    if (record.VoidedAtUtc is not null)
+                        return Conflict(new { error = "AlreadyVoided" });
                     // The request was filed while no other stretch was open; one may have opened since.
                     if (await AnotherStretchOpenAsync(record))
                         return Conflict(new { error = AnotherBlockOpen });

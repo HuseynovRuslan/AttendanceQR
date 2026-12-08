@@ -51,7 +51,7 @@ import { CameraHelp, cameraFailKind, CAMERA_FAIL_REASON, type CameraFailKind } f
 import { PhotoIntro } from '../components/PhotoIntro'
 import { checkForFace } from '../lib/faceCheck'
 import { getMyProfile, todayAnswered, whyUnreachable, type MyProfile } from '../api/attendance'
-import { fmtTime } from '../lib/format'
+import { fmtDateTime, fmtTime } from '../lib/format'
 import { checkOutCardText, formatDuration } from '../lib/checkOutCard'
 
 type Card = {
@@ -2047,6 +2047,12 @@ export function ScanPage() {
           show(alreadyRecordedCard(data))
           return
         }
+        // Recorded, and kept beside the open stretch for a person to decide its exit — never an error, never a retry.
+        if (status === 200 && data?.action === 'CheckOutDeferred') {
+          successFeedback()
+          show(deferredCard(data))
+          return
+        }
         const card = errorResult(status, data, coords.accuracy)
         // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
         // the phone is the only one that can put this on the admin's Problems screen.
@@ -2738,11 +2744,15 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
 // --- helpers ---------------------------------------------------------------
 
 interface ScanResponse {
-  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. */
-  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded'
+  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. «CheckOutDeferred»: recorded,
+   *  and kept beside a stretch for a person to decide the exit time — see deferredCard. */
+  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded' | 'CheckOutDeferred'
   alreadyProcessed?: boolean
   /** With AlreadyRecorded, from a server that says so: what the earlier send was recorded as, and when. Optional. */
-  recordedAction?: 'CheckIn' | 'CheckOut'
+  recordedAction?: 'CheckIn' | 'CheckOut' | 'CheckOutDeferred'
+  /** With CheckOutDeferred: this scan's time — and the time a person will look at first. */
+  scanAtUtc?: string
+  proposedCheckOutAtUtc?: string
   recordedAtUtc?: string
   recordId?: string
   status?: string
@@ -2930,12 +2940,30 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
  * recorded where the server says so (recordedAction, recordedAtUtc); a server that does not yet says only that it was.
  */
 function alreadyRecordedCard(data: ScanResponse): Card {
+  if (data.recordedAction === 'CheckOutDeferred') return deferredCard({ ...data, scanAtUtc: data.recordedAtUtc })
   const what = data.recordedAction === 'CheckIn' ? 'Giriş' : data.recordedAction === 'CheckOut' ? 'Çıxış' : 'Skanınız'
   return {
     tone: 'green',
     title: `${what} qeydə alınıb`,
     detail: data.recordedAtUtc ? `Saat ${fmtTime(data.recordedAtUtc, '')}` : undefined,
     note: 'Bu skan serverə artıq çatmışdı — təkrar skan etməyin.',
+    final: true,
+  }
+}
+
+/**
+ * The server recorded the scan but did not let it close the open stretch by itself (08.12.2026, the owner's item 3): the
+ * stretch would have run past 28 hours, or the scan came long after the shift's planned end. Nothing was lost and nothing
+ * refused — the time waits beside the stretch for a person. Said as recorded, with what happens next, so nobody scans
+ * again or thinks the exit is missing.
+ */
+function deferredCard(data: Pick<ScanResponse, 'scanAtUtc' | 'checkInAtUtc'>): Card {
+  return {
+    tone: 'green',
+    title: 'Skanınız qeydə alındı',
+    detail: data.scanAtUtc ? `Saat ${fmtTime(data.scanAtUtc, '')}` : undefined,
+    note: (data.checkInAtUtc ? `Girişiniz (${fmtDateTime(data.checkInAtUtc)}) çox uzun açıq qalıb. ` : 'Açıq girişiniz çox uzun qalıb. ')
+      + 'Çıxış vaxtını rəhbəriniz təsdiqləyəcək — təkrar skan etməyin.',
     final: true,
   }
 }

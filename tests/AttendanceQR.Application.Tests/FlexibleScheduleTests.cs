@@ -526,9 +526,11 @@ public class FlexibleScheduleTests
         Assert.Null(Error(await h.ScanAt(Utc(Mon, 9))));
         var voidedId = Assert.Single(h.Sessions()).Id;
 
-        // An admin voids it from the live board, while it is still open.
-        Assert.IsType<OkObjectResult>(await Admin(h).VoidFraud(
-            voidedId, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush()));
+        // An admin can no longer void it while it is still open (08.12.2026, the owner's item 2) — the server refuses...
+        Assert.Equal("VoidOpenRecord", Error(await Admin(h).VoidFraud(
+            voidedId, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush())));
+        // ...but sessions voided while open before that rule are in the database, and one must still never block a day.
+        VoidedWhileOpenBeforeTheRule(h, voidedId);
 
         // The genuine arrival. It used to be refused with DuplicateCheckIn, and so was every scan after it that day.
         var arrival = await h.ScanAt(Utc(Mon, 10));
@@ -558,13 +560,26 @@ public class FlexibleScheduleTests
         using var h = new Harness(openIndex: true);
         Assert.Null(Error(await h.ScanAt(Utc(Mon, 9), h.FixedId)));
         var id = Assert.Single(h.Sessions(h.FixedId)).Id;
-        Assert.IsType<OkObjectResult>(await Admin(h).VoidFraud(
-            id, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush()));
+        // Refused today (08.12.2026, item 2); a row voided while open before the rule is what the scan meets.
+        Assert.Equal("VoidOpenRecord", Error(await Admin(h).VoidFraud(
+            id, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush())));
+        VoidedWhileOpenBeforeTheRule(h, id);
         Assert.Null(h.Db.AttendanceRecords.AsNoTracking().Single(r => r.Id == id).CheckOutAtUtc);
 
         Assert.Equal("CheckOut", Field(await h.ScanAt(Utc(Mon, 18), h.FixedId), "action"));
         Assert.Equal(Utc(Mon, 18), Assert.Single(h.Sessions(h.FixedId)).CheckOutAtUtc);
         Assert.Equal(0, h.OpenIndex!.Refusals);
+    }
+
+    /// <summary>A void as the endpoint wrote it before 08.12.2026, when an open record could still be voided — rows like
+    /// this are in the database, and the scan path must keep handling them.</summary>
+    private static void VoidedWhileOpenBeforeTheRule(Harness h, Guid recordId)
+    {
+        var row = h.Db.AttendanceRecords.Single(r => r.Id == recordId);
+        row.VoidedAtUtc = DateTime.UtcNow;
+        row.VoidedByEmployeeId = Guid.NewGuid();
+        row.VoidReason = "Saxta şəkil";
+        h.Db.SaveChanges();
     }
 
     // ─── a day nobody came ──────────────────────────────────────────────────────────────────────────

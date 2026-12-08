@@ -29,6 +29,8 @@ const world = vi.hoisted(() => ({
   line: 'up' as 'up' | 'down',
   /** What the phone saved instead of sending. */
   enqueued: [] as Record<string, unknown>[],
+  /** What the drain settled, with its verdict. */
+  settled: [] as Record<string, unknown>[],
 }))
 
 const SUB = 'e1'
@@ -70,7 +72,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
   scansFor: async () => world.queued,
   allScans: async () => world.queued,
   enqueueScan: async (item: Record<string, unknown>) => { world.enqueued.push(item) },
-  settleScan: async () => {},
+  settleScan: async (item: Record<string, unknown>, outcome: Record<string, unknown>) => { world.settled.push({ ...item, ...outcome }) },
 }))
 vi.mock('html5-qrcode', () => ({
   Html5QrcodeSupportedFormats: { QR_CODE: 0 },
@@ -105,7 +107,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-04T22:10:00Z')) // 02:10 on the 5th in Baku
   Object.assign(world, {
     queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, camera: 'none',
-    profile: NIGHT_WORKER, line: 'up', enqueued: [],
+    profile: NIGHT_WORKER, line: 'up', enqueued: [], settled: [],
   })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
@@ -582,5 +584,65 @@ describe("the remembered /me/today answer, once its night is closed (re-review, 
 
     expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
+  })
+})
+
+describe('a scan the server keeps for a person — CheckOutDeferred (08.12.2026, the owner\'s item 3)', () => {
+  // 13:00 the day after: last night's stretch is still open on the server and this scan came long past its planned end.
+  // The server records it and keeps its time beside the stretch for a person; the phone must say «recorded» — never the
+  // error card a code it did not know used to fall to — and must not keep it to send again.
+  const KEPT = '2026-12-05T09:00:05.000Z'
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    world.today = { status: 204, data: undefined }
+    world.camera = 'working'
+  })
+
+  it('is said as recorded, with the exit to be confirmed by the manager', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'CheckOutDeferred', recordId: 'r1', checkInAtUtc: NIGHT_IN, scanAtUtc: KEPT, proposedCheckOutAtUtc: KEPT },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(screen.getByText('Skanınız qeydə alındı')).toBeTruthy()
+    expect(screen.getByText(/Çıxış vaxtını rəhbəriniz təsdiqləyəcək/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('a replay the ledger answers says the same', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckOutDeferred', recordedAtUtc: KEPT },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız qeydə alındı')).toBeTruthy()
+    expect(screen.getByText(/rəhbəriniz təsdiqləyəcək/)).toBeTruthy()
+  })
+
+  it('from the queue: archived as sent — no refusal, nothing reported', async () => {
+    world.queued = [{
+      clientScanId: 'k1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: KEPT, queuedAtMs: Date.parse(KEPT), employeeId: SUB,
+    }]
+    world.answers = [{
+      status: 200,
+      data: { action: 'CheckOutDeferred', recordId: 'r1', checkInAtUtc: NIGHT_IN, scanAtUtc: KEPT, proposedCheckOutAtUtc: KEPT },
+    }]
+    await act(async () => { await syncOfflineScans() })
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.settled).toEqual([expect.objectContaining({ clientScanId: 'k1', outcome: 'sent' })])
   })
 })

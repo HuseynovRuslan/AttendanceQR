@@ -1,7 +1,17 @@
 # DAT-001 — Ayrıca tapıntı: axşam skanı səhər qeydini silir, iş saatı itir
 
-**Status:** açıq tapıntı. Bu PR-da davranış **dəyişdirilmir**. Sahibin 08.12.2026 tarixli 4-cü bəndinə görə yalnız
-sənədləşdirilir və testlərlə sübut olunur. Düzəlişin istiqaməti 9-cu bölmədədir, qərar sahibindir.
+**Status (08.12.2026, inteqrasiya):** **düzəldilib** — sahibin həmin günkü 1-ci bəndi: «Axşam skanı əvvəlki davamiyyət
+qeydini və işçinin müraciətini silməsin». 9.1-dəki istiqamət həyata keçirilib:
+- səhər **silinmir**, kənara qoyulur (`AttendanceReview.MorningParked`): öz girişi ilə bağlanır (0 saat), sistem ləğvi
+  kimi saxlanır (hesablamalar onu silinmiş kimi saymır), axşam gəlişinin vaxtı ilə yoxlama siyahısına düşür;
+- gözləyən «çıxışı unutdum» sorğusu qalır və təsdiqlənəndə səhəri iddia olunan çıxışla bərpa edir; işçi kənara
+  qoyulmuş səhər üçün sorğu da göndərə bilir;
+- audit sətri qeydin id-sini, tarixini və hər iki vaxtı yazır (`StrayMorningParked|record …`);
+- admin «Problemlər» → «Yoxlama gözləyən qeydlər»də real çıxışı yazır (DAT-001 qoruyucusu ilə) və ya «Heç nə» seçir.
+
+Plandan fərq: funksiya açarı qoyulmayıb — davranış silməkdən yalnız daha təhlükəsizdir, telefona görünən cavab dəyişmir.
+Testlər: `Dat001ScanDeletesEarlierRecordFindingTests`, `Postgres/Dat001ScanDeletesEarlierRecordPgTests`,
+`Postgres/ReviewAndVoidConcurrencyPgTests`. Aşağıdakı mətn tapıntının ilkin təsviridir.
 
 ## 1. Qısa məzmun
 

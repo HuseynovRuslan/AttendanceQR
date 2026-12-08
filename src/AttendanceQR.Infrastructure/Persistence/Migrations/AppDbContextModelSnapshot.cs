@@ -359,6 +359,25 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("OfflineReviewedByEmployeeId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("ProposedCheckOutAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ProposedCheckOutScanId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ReviewRaisedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReviewReason")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("ReviewResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewResolvedByEmployeeId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
@@ -398,6 +417,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.HasIndex(new[] { "TenantId", "AttendanceDate" }, "IX_AttendanceRecords_Open")
                         .HasFilter("\"CheckInAtUtc\" IS NOT NULL AND \"CheckOutAtUtc\" IS NULL");
+
+                    b.HasIndex(new[] { "TenantId", "AttendanceDate" }, "IX_AttendanceRecords_ReviewOpen")
+                        .HasFilter("\"ReviewReason\" IS NOT NULL AND \"ReviewResolvedAtUtc\" IS NULL");
 
                     b.HasIndex(new[] { "TenantId", "AttendanceDate" }, "IX_AttendanceRecords_TenantId_AttendanceDate");
 

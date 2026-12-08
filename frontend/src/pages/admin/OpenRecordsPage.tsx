@@ -3,7 +3,7 @@ import { EmployeeLink } from '../../components/EmployeeLink'
 import { AWAITING_APPROVAL, CORRECTION_ERROR, MAX_SPAN_HOURS, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { adminUpdateRecord, closeOpenDays, getOpenRecords, type OpenRecord } from '../../api/attendance'
 import { IconCheck, IconClock, IconX } from '../../components/icons'
-import { fmtDate, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
+import { fmtDate, fmtDateTime, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { useHolds } from '../../auth/AccessContext'
 
 // datetime-local <-> ISO, matching EmployeesPage. The input reads/writes the admin's local time; the
@@ -345,6 +345,13 @@ export function OpenRecordsPage() {
                   {r.flexible && !timeFor(r) && canClose(r) && (
                     <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
                       Sərbəst iş qrafiki — real çıxış saatını yazın
+                    </div>
+                  )}
+                  {/* The scan that could not close it by itself (over 28 hours, or long after the shift's end): what the
+                      phone saw — the real end is still typed here, under the same limits. */}
+                  {r.proposedCheckOutAtUtc && (
+                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      Skan: {fmtDateTime(r.proposedCheckOutAtUtc)} — növbə üçün çox gec/uzun, təsdiq gözləyir
                     </div>
                   )}
                 </td>

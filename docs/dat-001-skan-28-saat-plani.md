@@ -1,5 +1,20 @@
 # DAT-001 — Skanla 28 saatdan uzun qeyd: təhlükəsiz həll planı
 
+**Status (08.12.2026, inteqrasiya):** **həyata keçirilib** — sahibin həmin günkü 3-cü bəndi: «Qanuni 24 saatlıq növbələr
+və gecikmiş çıxışlar düzgün işləsin. Şübhəli skanlar itirilmədən yoxlamaya göndərilsin.»
+- 5-ci bölmənin E dizaynı: 28 saatdan uzun bağlanacaq qeydi skan bağlamır; skanın vaxtı qeydin yanında saxlanır
+  (`AttendanceReview.CheckOutDeferred`, `ProposedCheckOutAtUtc`), telefon `CheckOutDeferred` (200) alır, ledger təkrara eyni
+  cavabı verir; bu gün səhər növbəsi varsa skan bugünkü gəlişdir. Bir nöqtədə — `CheckOutAsync`.
+- Plandan **əlavə** (28 saat təhlilinin F1 tapıntısı): 12:00-dan sonra dünənki açıq gecə qeydinin üstünə düşən skan
+  (`NightScanRules.ReadAfterNoonOverOpenNight`): bu günün öz növbəsi onu tələb edirsə gəlişdir; planlı bitmədən sonra
+  4 saatlıq təhvil pəncərəsindədirsə həmin növbənin çıxışıdır (14:00–13:59 kimi 24 saatlıq növbələr artıq düzgün bağlanır);
+  əks halda yoxlamaya gedir — fantom gəliş açılmır.
+- Plandan fərq: funksiya açarı qoyulmayıb. Android tətbiqi veb tətbiqi serverdən yükləyir (`capacitor.config.ts`), ona görə
+  yeni cavabı tanıyan ekran backend ilə eyni deploy-da gəlir; köhnə keşlənmiş JS-də oflayn növbə 200 cavabını «göndərildi»
+  kimi arxivləyir, yəni skan itmir.
+- Testlər: `LongStretchScanTests`, `AfterNoonOverOpenNightRuleTests`, `MyTodayCarriedOverTests`,
+  `Postgres/ReviewAndVoidConcurrencyPgTests`, `scanPageNight.component.test.tsx`, `attendanceReview.component.test.tsx`.
+
 **Status:** plan (sahibin 08.12.2026 tarixli 5-ci bəndi). Bu mövzu üzrə PR #96-da kod dəyişikliyi **yoxdur**; skanın
 davranışı olduğu kimi qalır. Sahibin tələbi dəyişməz şərtdir: **real giriş və çıxış sorğuları itirilməməlidir.**
 

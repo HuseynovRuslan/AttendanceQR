@@ -43,6 +43,7 @@ public class MigrationsMatchModelTests
         Assert.Equal(ids.OrderBy(i => i, StringComparer.Ordinal).ToList(), ids);
         Assert.Contains("20261207123615_OfflineScanTimes", ids);     // #93, SEC-003
         Assert.Contains("20261207134714_AddEmploymentDates", ids);   // #95, DAT-002/003
-        Assert.Equal("20261207134714_AddEmploymentDates", ids[^1]);
+        Assert.Contains("20261208124957_AttendanceReview", ids);     // integration, 08.12.2026 — items 1 and 3
+        Assert.Equal("20261208124957_AttendanceReview", ids[^1]);
     }
 }

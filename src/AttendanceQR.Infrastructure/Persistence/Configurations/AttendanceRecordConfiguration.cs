@@ -37,6 +37,12 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
             .HasFilter("(\"CheckInOfflineFlags\" <> 0 OR \"CheckOutOfflineFlags\" <> 0) "
                        + "AND \"OfflineReviewedAtUtc\" IS NULL AND \"VoidedAtUtc\" IS NULL");
 
+        // Yoxlama (AttendanceReview): the records a scan set aside for a person. A handful at any time, read by the
+        // «Problemlər» list — the same partial-index shape as the offline list above.
+        builder.Property(a => a.ReviewReason).HasMaxLength(32);
+        builder.HasIndex(a => new { a.TenantId, a.AttendanceDate }, "IX_AttendanceRecords_ReviewOpen")
+            .HasFilter("\"ReviewReason\" IS NOT NULL AND \"ReviewResolvedAtUtc\" IS NULL");
+
         // ONE OPEN record per employee per day — not one record per day.
         //
         // The old rule was "one record per employee per day", and it was never the guarantee that

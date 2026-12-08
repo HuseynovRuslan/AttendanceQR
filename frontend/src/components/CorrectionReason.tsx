@@ -50,6 +50,17 @@ export const CORRECTION_ERROR: Record<string, string> = {
   // DAT-001: another write of the same person (a scan, another admin's correction) held their days too long — nothing was
   // written, and the same press a moment later is judged on the day as it then is.
   PersonBusy: 'Bu işçinin qeydləri bu an başqa əməliyyatla yazılır — heç nə dəyişmədi. Bir neçə saniyədən sonra yenidən cəhd edin.',
+  // 08.12.2026 (the owner's item 2): a void only for a CLOSED record of a PAST day — a voided open or today's record
+  // would take the person's next real scans with it.
+  VoidOpenRecord:
+    'Açıq qeydi ləğv etmək olmaz — işçinin növbəti real skanları ona yazılardı. Gün bitəndən sonra, çıxışı yazılmış qeydi ləğv edin; '
+    + 'indi xəbərdarlıq göndərə bilərsiniz.',
+  VoidTodayRecord:
+    'Bugünkü qeydi ləğv etmək olmaz — işçinin bu günün qalan skanları qəbul olunmazdı. Sabah ləğv edin; indi xəbərdarlıq göndərə bilərsiniz.',
+  AlreadyVoided: 'Qeyd ləğv edilib — əvvəlcə onu bərpa edin, sonra düzəldin.',
+  // The review list (AttendanceReview): decided meanwhile, or the time missing.
+  NotWaitingForReview: 'Bu qeyd artıq yoxlama gözləmir — siyahını yeniləyin.',
+  CheckOutRequired: 'Real çıxış vaxtını yazın.',
 }
 
 /**
