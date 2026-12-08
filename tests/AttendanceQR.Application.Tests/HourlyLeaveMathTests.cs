@@ -324,6 +324,71 @@ public class HourlyLeaveMathTests
         Assert.Equal(160.5, old.PayableHours, 2);
     }
 
+    // ---- the payroll report, held to itself ----------------------------------------------------------------------
+    //
+    // No price is named here: each figure is held to another, so these stand whichever way the payroll turns days into
+    // money — they are what a change to the payroll's own arithmetic must not break. An unpaid leave charged, a paid one
+    // not; a leave never charged in a report that does not hold its day (the payroll may read the month from its 1st for
+    // its own counting, and a leave earlier in the month is then among the rows it holds).
+
+    [Fact]
+    public async Task The_payroll_charges_an_unpaid_hourly_leave_and_never_a_paid_one()
+    {
+        var unpaid = await DayWithLeaveAsync(paid: false);
+        var paid = await DayWithLeaveAsync(paid: true);
+
+        Assert.Equal(0m, paid.Deduction);
+        Assert.True(unpaid.Deduction > 0m);
+        // The deduction is the one difference: the same day, the same pay, less the unpaid hours' share.
+        Assert.Equal(paid.Payable - unpaid.Deduction, unpaid.Payable);
+        Assert.Equal(2.0, unpaid.UnpaidLeaveHours, 2);
+        Assert.Equal(2.0, paid.HourlyLeaveHours, 2);
+        Assert.Equal(0.0, paid.UnpaidLeaveHours, 2);
+
+        static async Task<PayrollRow> DayWithLeaveAsync(bool paid)
+        {
+            using var h = new Rig();
+            h.SetSalary(2200m);
+            h.Office(h.At(9), h.At(16));
+            h.Hourly(h.At(16), h.At(18), paid);   // two of the shift's nine hours, not spent at work
+            await h.NightlyAsync();
+            return Assert.Single((await h.PayrollAsync()).Rows);
+        }
+    }
+
+    [Fact]
+    public async Task A_report_that_starts_after_an_hourly_leave_is_the_report_it_would_be_without_it()
+    {
+        var withLeave = await TwoDaysAsync(leaveOnTheFirst: true);
+        var without = await TwoDaysAsync(leaveOnTheFirst: false);
+
+        Assert.Equal(0m, withLeave.Later.Deduction);
+        Assert.Equal(without.Later.Payable, withLeave.Later.Payable);
+        Assert.Equal(0.0, withLeave.Later.HourlyLeaveHours, 2);
+        Assert.Equal(0.0, withLeave.Later.UnpaidLeaveHours, 2);
+
+        // The stretch that holds the leave's day does charge it.
+        Assert.True(withLeave.Both.Deduction > 0m);
+        Assert.Equal(2.0, withLeave.Both.UnpaidLeaveHours, 2);
+
+        // Two days of one month, both before the report's «today» (the morning after Day): an office day ending at 16:00
+        // — with or without an unpaid leave for its last two hours — and a full day after it.
+        static async Task<(PayrollRow Later, PayrollRow Both)> TwoDaysAsync(bool leaveOnTheFirst)
+        {
+            using var h = new Rig();
+            var (first, later) = h.Day.Day >= 2 ? (h.Day.AddDays(-1), h.Day) : (h.Day.AddDays(-2), h.Day.AddDays(-1));
+            h.SetSalary(2200m);
+            h.OfficeOn(first, 9, 16);
+            if (leaveOnTheFirst)
+                h.HourlyOn(first, 16, 18, paid: false);
+            h.OfficeOn(later, 9, 18);
+            await h.NightlyOn(first);
+            await h.NightlyOn(later);
+            return (Assert.Single((await h.PayrollAsync(later, later)).Rows),
+                    Assert.Single((await h.PayrollAsync(first, later)).Rows));
+        }
+    }
+
     /// <summary>One person at a 09:00–18:00 branch, the day under test is yesterday (the nightly job refuses today).</summary>
     private sealed class Rig : IDisposable
     {
@@ -410,6 +475,54 @@ public class HourlyLeaveMathTests
         {
             var (_, days) = await NextMorning().GetEmployeeDaysAsync(EmployeeId, Day, Day, EmployeeId, EmployeeRole.Admin);
             return days;
+        }
+
+        /// <summary>An office day on any <paramref name="day"/>, not only Day.</summary>
+        public void OfficeOn(DateOnly day, int fromHour, int toHour)
+        {
+            Db.AttendanceRecords.Add(new AttendanceRecord
+            {
+                TenantId = TenantId, EmployeeId = EmployeeId, LocationId = LocationId, AttendanceDate = day,
+                CheckInAtUtc = HourlyLeaveMathTests.At(day, fromHour), CheckOutAtUtc = HourlyLeaveMathTests.At(day, toHour),
+            });
+            Db.SaveChanges();
+        }
+
+        /// <summary>An approved hourly leave on any <paramref name="day"/>.</summary>
+        public void HourlyOn(DateOnly day, int fromHour, int toHour, bool paid)
+        {
+            var (from, to) = (HourlyLeaveMathTests.At(day, fromHour), HourlyLeaveMathTests.At(day, toHour));
+            Db.HourlyLeaves.Add(new HourlyLeave
+            {
+                TenantId = TenantId, EmployeeId = EmployeeId, Date = day, StartsAtUtc = from, EndsAtUtc = to,
+                Minutes = (int)(to - from).TotalMinutes, IsPaid = paid, Reason = "Həkim", Status = HourlyLeaveStatus.Approved,
+                RequestedByEmployeeId = EmployeeId,
+            });
+            Db.SaveChanges();
+        }
+
+        /// <summary>The nightly job, for any <paramref name="day"/> before today.</summary>
+        public async Task NightlyOn(DateOnly day)
+        {
+            await new DailySummaryService(Db, new AppOptions { TimeZone = "Asia/Baku" }).GenerateForDateAsync(day);
+            Db.ChangeTracker.Clear();
+        }
+
+        public void SetSalary(decimal salary)
+        {
+            Db.Employees.Single(e => e.Id == EmployeeId).MonthlySalary = salary;
+            Db.SaveChanges();
+        }
+
+        /// <summary>The day's payroll, read the next morning.</summary>
+        public Task<PayrollReport> PayrollAsync() => PayrollAsync(Day, Day);
+
+        /// <summary>A period's payroll, read the morning after Day.</summary>
+        public async Task<PayrollReport> PayrollAsync(DateOnly from, DateOnly to)
+        {
+            var (access, report) = await NextMorning().GetPayrollAsync(from, to, null, EmployeeId, EmployeeRole.Admin);
+            Assert.Equal(ReportAccess.Allowed, access);
+            return report!;
         }
 
         private ReportQueryService NextMorning() =>
