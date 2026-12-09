@@ -59,8 +59,11 @@ services:
       Storage__Minio__BucketName: ${Storage__Minio__BucketName:-attendance-photos}
       Storage__Minio__Region: ${Storage__Minio__Region:-}
       Storage__Minio__UseSsl: ${Storage__Minio__UseSsl:-true}
-      Rekognition__AccessKey: ""
-      Rekognition__SecretKey: ""
+      # Face matching stays off unless .env.staging names a key of staging's OWN — a separate IAM user
+      # allowed only rekognition:CompareFaces and rekognition:DetectFaces. Never production's key.
+      Rekognition__AccessKey: ${Rekognition__AccessKey:-}
+      Rekognition__SecretKey: ${Rekognition__SecretKey:-}
+      Rekognition__Region: ${Rekognition__Region:-us-east-1}
       Push__PublicKey: ""
       Push__PrivateKey: ""
       # Outgoing e-mail (the console's login invitation). Empty by default like the services above, so a
