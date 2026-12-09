@@ -45,6 +45,13 @@ export interface QueuedScan {
    */
   confirmEarlyCheckOut?: boolean
   /**
+   * «Elastik qrafik»: the employee's answer to «finishing the session you started at …?» — "close" or "new" — when the
+   * server asked it before this scan was queued. Without it the replay is asked again, an offline replay cannot be
+   * answered, and the server refuses it (ConfirmLongSession): the scan was archived as refused (audit P1-B). Absent on
+   * a scan that was never asked, and on everything queued before this field existed — those replay as they always did.
+   */
+  longSession?: 'close' | 'new'
+  /**
    * How many times the server failed on this scan (answered 500 — an exception of ours, not a refusal), and when it
    * first did. Absent until the first such answer. See isPoisoned.
    */
@@ -95,9 +102,22 @@ function notifyChanged() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(QUEUE_CHANGED))
 }
 
+/**
+ * How long opening the database may take. It answers in milliseconds; an engine that never answers at all — WebKit
+ * 14.1's first open after launch, an upgrade blocked by a connection nobody closes — held whatever waited on it for
+ * good, and on the scan path that is «Yoxlanılır…» with nothing saved (audit P2-g). Past this the open is refused, and
+ * every caller already takes a refusal as «no queue» or «could not save».
+ */
+export const OPEN_DB_MS = 10_000
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, VERSION)
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      reject(new DOMException('The offline queue did not open in time.', 'TimeoutError'))
+    }, OPEN_DB_MS)
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) {
         req.result.createObjectStore(STORE, { keyPath: 'clientScanId' })
@@ -106,18 +126,49 @@ function openDb(): Promise<IDBDatabase> {
         req.result.createObjectStore(ARCHIVE, { keyPath: 'clientScanId' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      // Opened after its caller gave up: nothing is written through it, and it is not left open.
+      if (late) req.result.close()
+      else resolve(req.result)
+    }
+    req.onerror = () => {
+      clearTimeout(timer)
+      reject(req.error)
+    }
   })
 }
 
+/**
+ * A write that the engine aborts — a QuotaExceededError at commit on a full phone — fires `abort`, never `complete`
+ * and not always `error`: listened for, or the write's promise waits for good (audit P2-g).
+ */
+function aborted(tx: IDBTransaction, reject: (reason: unknown) => void): void {
+  tx.onabort = () => reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'))
+}
+
+/**
+ * The database, for SAVING a tap: an open that timed out is asked for once more (Faza 1.1). The tap is in memory only,
+ * and the alternative is the red «Şəbəkə xətası» card — an engine whose first open after launch hung (OPEN_DB_MS)
+ * usually answers the next one.
+ */
+async function openDbToSave(): Promise<IDBDatabase> {
+  try {
+    return await openDb()
+  } catch (err) {
+    if ((err as { name?: unknown } | null)?.name !== 'TimeoutError') throw err
+    return openDb()
+  }
+}
+
 export async function enqueueScan(item: QueuedScan): Promise<void> {
-  const db = await openDb()
+  const db = await openDbToSave()
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite')
     tx.objectStore(STORE).put(item)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()
@@ -176,6 +227,7 @@ export async function removeScan(clientScanId: string): Promise<void> {
     tx.objectStore(STORE).delete(clientScanId)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()
@@ -205,6 +257,7 @@ export async function noteServerError(item: QueuedScan, nowMs: number): Promise<
     }
     tx.oncomplete = () => resolve(result)
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   return noted
@@ -212,9 +265,12 @@ export async function noteServerError(item: QueuedScan, nowMs: number): Promise<
 
 /** How a scan left the queue. */
 export type ScanOutcome =
-  /** The server recorded it — `action` says as what. */
+  /**
+   * The server recorded it — on this send, or on an earlier one whose answer never reached the phone (AlreadyRecorded:
+   * the same clientScanId was already in its ledger). `action` says as what, when the server says.
+   */
   | { outcome: 'sent'; action?: 'CheckIn' | 'CheckOut' }
-  /** The server already had it, or took it as a retry that changes nothing (`code` says which). */
+  /** The day already had what this scan would have recorded, or the server took it as a retry that changes nothing (`code` says which). */
   | { outcome: 'ignored'; code?: string }
   /** The server refused it — `code` is its reason. Kept with the selfie: it is the employee's evidence. */
   | { outcome: 'rejected'; code?: string }
@@ -239,6 +295,7 @@ export async function settleScan(item: QueuedScan, result: ScanOutcome): Promise
     tx.objectStore(STORE).delete(item.clientScanId)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    aborted(tx, reject)
   })
   db.close()
   notifyChanged()

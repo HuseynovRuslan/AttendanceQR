@@ -124,6 +124,7 @@ interface RequestOptions {
    * Abort the request after this many ms; the fetch then THROWS (a TimeoutError), which callers see
    * exactly like a dropped network. Set only where hanging is worse than failing — the scan uses it
    * so a wedged connection sends the tap to the offline queue instead of a spinner that never ends.
+   * Kept on every engine (see requestSignal), and reading the answer's body is under the same deadline.
    */
   timeoutMs?: number
   /**
@@ -142,9 +143,58 @@ interface RequestOptions {
   headers?: Record<string, string>
   /**
    * Lets the caller stop the request — the operator console's «Yükləməni dayandır». An aborted request
-   * THROWS an AbortError, exactly like a timeout. Ignored when `timeoutMs` is also set.
+   * THROWS an AbortError, exactly like a timeout. With `timeoutMs` too, whichever comes first ends it.
    */
   signal?: AbortSignal
+}
+
+/**
+ * The signal a request goes out with — the caller's own, a deadline, or both — and `done`, which lets go of a deadline
+ * kept by hand once the request has settled.
+ *
+ * `AbortSignal.timeout` came with Chrome 103 and `AbortSignal.any` with 116. On an older Android WebView — phones that
+ * are never updated — `timeoutMs` set no deadline at all: the scan's 20 s request on a wedged connection held
+ * «Yoxlanılır…» for good, and the tap never reached the offline queue that exists for exactly that (audit P2-g). And a
+ * caller's own signal was dropped whenever a deadline was asked for. Where the engine lacks either, an AbortController
+ * and a timer do the same.
+ */
+function requestSignal(
+  timeoutMs: number | undefined,
+  caller: AbortSignal | undefined,
+): { signal?: AbortSignal; done: () => void } {
+  if (timeoutMs === undefined) return { signal: caller, done: () => {} }
+  const native = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+  if (native && !caller) return { signal: AbortSignal.timeout(timeoutMs), done: () => {} }
+  if (native && typeof AbortSignal.any === 'function' && caller) {
+    return { signal: AbortSignal.any([caller, AbortSignal.timeout(timeoutMs)]), done: () => {} }
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException('The request timed out.', 'TimeoutError')), timeoutMs)
+  const follow = () => controller.abort(caller?.reason)
+  if (caller?.aborted) follow()
+  else caller?.addEventListener('abort', follow, { once: true })
+  return {
+    signal: controller.signal,
+    done: () => {
+      clearTimeout(timer)
+      caller?.removeEventListener('abort', follow)
+    },
+  }
+}
+
+/**
+ * `work`, or the signal's reason the moment it aborts — whichever comes first. A fetch rejects by itself when its
+ * signal aborts; this keeps the promise to the caller where one would not (a patched or bridged fetch), so a deadline
+ * is a deadline on any engine.
+ */
+function orAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+    signal.addEventListener('abort', stop, { once: true })
+    if (signal.aborted) stop()
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
 }
 
 export async function apiRequest<T = unknown>(
@@ -159,24 +209,29 @@ export async function apiRequest<T = unknown>(
     if (token) headers.Authorization = `Bearer ${token}`
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    // Guarded: an old WebView without AbortSignal.timeout simply gets no deadline, as before.
-    signal: timeoutMs !== undefined && typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-      ? AbortSignal.timeout(timeoutMs)
-      : signal,
-  })
+  const deadline = requestSignal(timeoutMs, signal)
+  let res: Response
+  let text: string
+  try {
+    res = await orAborted(fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: deadline.signal,
+    }), deadline.signal)
 
-  // Only bounce to login for authenticated calls — a 401 from login itself means bad credentials —
-  // and never for a call deliberately made as another saved profile (see RequestOptions.token).
-  if (res.status === 401 && auth && asToken === undefined) {
-    clearToken()
-    onUnauthorized?.()
+    // Only bounce to login for authenticated calls — a 401 from login itself means bad credentials —
+    // and never for a call deliberately made as another saved profile (see RequestOptions.token).
+    if (res.status === 401 && auth && asToken === undefined) {
+      clearToken()
+      onUnauthorized?.()
+    }
+
+    // Under the same deadline: headers that arrive and a body that never does must not hold the caller either.
+    text = await orAborted(res.text(), deadline.signal)
+  } finally {
+    deadline.done()
   }
-
-  const text = await res.text()
   const data = text ? JSON.parse(text) : null
 
   if (auth && asToken === undefined && impersonationLost(res.status, data)) {

@@ -121,6 +121,9 @@ export function PhotoAuditPage() {
     setRecheckBusy(false)
     if (status === 200 && data && 'queued' in data)
       setRecheckMsg(`${data.queued} qeyd üz-uyğunluğuna görə yenidən yoxlanışa göndərildi (bir neçə dəqiqəyə hazır olar).`)
+    // Faza 1.1: a bulk re-check is the system owner's decision (paid calls, and live face checks wait behind it).
+    else if (status === 409 && data && 'error' in data && data.error === 'BulkRecheckOff')
+      setRecheckMsg('Toplu yenidən yoxlama hazırda bağlıdır: onu sistemin sahibi, iş saatlarından kənar vaxtda aparır.')
     else setRecheckMsg('Əməliyyat alınmadı')
   }
 

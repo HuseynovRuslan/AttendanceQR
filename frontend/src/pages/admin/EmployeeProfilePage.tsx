@@ -21,9 +21,10 @@ import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
-import { initials } from '../../lib/att'
+import { companyDate, companyMonthStart, initials } from '../../lib/att'
 import { fmtDate, fmtDuration, fmtPhone, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { manualRecordTimes } from '../../lib/manualRecord'
+import { deactivatedLine } from '../../lib/activation'
 import { IconCamera, IconCheck, IconLaptop, IconPhone, IconX } from '../../components/icons'
 import { useAuth } from '../../auth/AuthContext'
 import { useAccess, useHolds, useScopedRole } from '../../auth/AccessContext'
@@ -146,8 +147,10 @@ export function EmployeeProfilePage() {
     setLoading(true)
     setErr(null)
     const now = new Date()
-    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
-    const today = now.toISOString().slice(0, 10)
+    // The company's month and date: the phone's own calendar, or UTC's, can still be the previous day — which on the
+    // 1st put «from» in the wrong month, or «to» before «from».
+    const monthStart = companyMonthStart(now)
+    const today = companyDate(now)
 
     // A manager loads ONE person from their own endpoint. The admin roster is not merely bigger — it
     // is unscoped and carries monthlySalary, so it must never be the thing a manager's screen fetches
@@ -440,6 +443,10 @@ export function EmployeeProfilePage() {
               {!emp.activated && <span className="badge b-late">Aktivləşməyib</span>}
               <span className={`badge ${emp.hasDevice ? 'b-device' : 'b-nodevice'}`}>{emp.hasDevice ? 'Cihaz bağlı' : 'Cihaz yox'}</span>
             </div>
+            {/* Who switched the account off, and when — the question a locked-out person's manager asks first. */}
+            {deactivatedLine(emp.isActive, emp.activationChange) && (
+              <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{deactivatedLine(emp.isActive, emp.activationChange)}</div>
+            )}
           </div>
 
           {/* Actions. Every one of these is refused server-side for a card this caller may not act on —

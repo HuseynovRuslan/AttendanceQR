@@ -440,13 +440,16 @@ public class ScanHandlerTests
     public async Task Replaying_the_same_client_scan_id_does_not_create_a_second_record()
     {
         using var h = new Harness();
-        var scanId = Guid.NewGuid();
+        // The queued item itself: the queue re-sends exactly what it kept — the same code, device and id. (Since
+        // 04.12.2026 the ledger also compares the code and the device, so a NEW scan reusing an id is refused by name;
+        // see Postgres/ScanIntegrityPgTests.)
+        var item = h.Scan(clientScanId: Guid.NewGuid(), offline: true, clientTs: DateTime.UtcNow);
 
-        var first = await h.Controller.Scan(h.Scan(clientScanId: scanId, offline: true, clientTs: DateTime.UtcNow));
+        var first = await h.Controller.Scan(item);
         Assert.Equal("CheckIn", Action(first));
 
         // The queue re-sends the same item (its response was lost). Same client id → already recorded.
-        var replay = await h.Controller.Scan(h.Scan(clientScanId: scanId, offline: true, clientTs: DateTime.UtcNow));
+        var replay = await h.Controller.Scan(item);
         Assert.Equal("AlreadyRecorded", Action(replay));
         Assert.Equal(1, await h.Db.AttendanceRecords.CountAsync());
     }

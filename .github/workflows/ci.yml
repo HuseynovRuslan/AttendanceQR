@@ -29,6 +29,28 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    # A hung test ends the job instead of holding a runner (and the PR) for GitHub's six hours. ~5 min normally.
+    timeout-minutes: 25
+    # A real PostgreSQL, the version production runs, for what the in-memory store cannot answer
+    # (tests/AttendanceQR.Application.Tests/Postgres): one scan of a person at a time, the record and its
+    # idempotency row in one commit, what a lock makes wait. Without QRLOG_TEST_PG those tests are skipped,
+    # never faked. A throwaway database that lives as long as the job; the password is not a secret.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      QRLOG_TEST_PG: Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres
+      # Here the PostgreSQL tests must run: without QRLOG_TEST_PG they fail instead of being skipped (PgDatabase).
+      QRLOG_REQUIRE_PG: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -41,6 +63,7 @@ jobs:
   frontend:
     name: Frontend typecheck, build and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -61,19 +84,22 @@ jobs:
   release-scripts:
     name: Release scripts (shellcheck and gate tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # The scripts that stand between a GitHub run and the production server: lint them strictly, and
-      # run every refusal and failure path they promise. shellcheck, python3 and openssl ship with the
-      # runner.
+      # The scripts that stand between a GitHub run and the production server, and the watchdog that
+      # restarts the backend on that server: lint them strictly, and run every refusal and failure path
+      # they promise. shellcheck, python3 and openssl ship with the runner.
       - name: shellcheck
         run: |
           shellcheck --severity=warning ops/prod-deploy-ssh-gate.sh ops/prod-release.sh \
-            ops/install-prod-release-gate.sh ops/deploy-prod.sh \
-            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh
+            ops/install-prod-release-gate.sh ops/deploy-prod.sh ops/watchdog.sh ops/alert.sh ops/prune.sh \
+            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh
       - name: Gate and approval-proof tests
         run: bash ops/tests/release-gate.test.sh
       - name: deploy-prod.sh failure paths
         run: bash ops/tests/deploy-prod.test.sh
+      - name: watchdog.sh restart policy
+        run: bash ops/tests/watchdog.test.sh

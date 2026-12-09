@@ -92,11 +92,88 @@ AttendanceRecords and Tenants actually came back with rows, then drops it. Never
 
 An untested backup is a belief. This is the difference between having backups and finding out.
 
-## watchdog.sh — every 5 minutes
+## watchdog.sh — every minute
 
-Checks `/health` (which touches the database, so a running process with unreachable Postgres counts
-as down), restarts a container that has stopped, warns at 85% disk, and warns if no backup has
-appeared in 48 hours — the nightly job failing silently is the likeliest way to lose the safety net.
+Checks the containers first — starts one that has stopped, and reports one that Docker keeps
+restarting (a crash loop) at once, without "starting" it — then `/health` (which touches the database,
+so a running process with unreachable Postgres counts as down). Warns at 85% disk, and if no backup has
+appeared in 48 hours — the nightly job failing silently is the likeliest way to lose the safety net. And
+watches what fails without stopping anybody: face matching, photo uploads, the API's own 500s, and
+summary rebuilds the backend gave up on.
+
+**It restarts the backend only when waiting is worse.** A restart wipes what the backend holds in
+memory (login lockouts, the face-match and summary-rebuild queues) and takes the API away for its
+~20 s startup — longer than Caddy's 8 s retry — so in a scan peak a restart is itself an outage. It
+used to follow one failed probe, then three probes in ten seconds. Now each run makes up to **3 probes,
+5 s apart** (10 s timeout each), every kind of failure keeps **its own streak** across runs, and nothing
+is decided before a failure has lasted **a minute**; one answer in time clears every streak, but the
+API's all-clear (✅) comes only after **3 minutes** of answers — until then a relapse is the same alarm,
+not a new one, so a backend silent two runs out of three is one message, not forty an hour. The probe
+asks this server's own Caddy (`--resolve api.qrlog.az:443:127.0.0.1` — same certificate, same SNI), so
+a refused connection can only be that Caddy.
+
+| The probes see, for a minute | Outside the peaks | Scan peaks: 07:00–09:30, 17:00–19:00 Asia/Baku |
+|---|---|---|
+| **down** — a 5xx from the backend's side: Caddy's 502, a 500, `/health`'s 503 while the database is healthy | restart | restart — it answers nobody, nothing more to lose |
+| **no answer** — timeouts (502s mixed in count too), container running | restart | alert; restart once it has lasted **4 min** |
+| `/health`'s **503 while the database container is down, starting or unhealthy** | the database is started, or a human is called; no backend restart | the same |
+| **Caddy refuses, cuts or stalls the connection** (curl 7, 52, 56, or a timeout before the TLS handshake finished) | a stopped Caddy is started, a running one reported; no backend restart | the same |
+| **other** — TLS, a 4xx | alert, no restart | alert, no restart |
+| a container not running | started at once | started at once |
+| a container Docker keeps restarting (crash loop) | alert at once, left alone | alert at once, left alone |
+
+Four minutes is the owner's decision (05.12.2026): a busy spell or a held lock clears within that, while
+four minutes of no answer at 08:00 means nobody is clocking in anyway and the restart's ~20 s is the
+smaller cost. Never a restart: within **15 min** of its own last one (it alerts "needs a human" instead —
+failing again that soon is not something a restart fixes, and another would only empty the queues
+again); for a backend that started less than **3 min** ago (starting, not stuck — the same wait
+`deploy-prod.sh` gives it; if the API stays down while it keeps starting over, that is reported as a
+crash loop); during a deploy. A server that cannot tell Baku time treats every hour as a peak.
+
+**How long that really takes.** Runs start every minute, the outage can begin just after one, and a
+run decides only at the end of its three probes (34–40 s in), on what has failed for long enough by
+then. So from the moment the backend stops answering to the restart:
+
+| The backend… | Restarted after |
+|---|---|
+| answers nothing, outside the peaks | ~1 min 40 s – 2 min 40 s |
+| answers nothing, in a scan peak | ~4 min 40 s – 5 min 40 s |
+| answers only 5xx, at any hour | ~1 min 35 s – 2 min 35 s |
+
+and then about 50 s more until it answers again: the stop grace, and the ~20 s start.
+
+A restart is `docker restart` — SIGTERM, then 35 s (the backend's `stop_grace_period`, past .NET's own
+30 s shutdown timeout) to finish what it is doing — never a kill or a removal. The cooldown starts only
+once the restart went through: a restart
+command that fails is reported as such, and the next run tries again. Every restart is reported, helped
+or not; after one it waits up to ~2 min for `/health` before reporting "STILL DOWN".
+
+**It does not hang.** Every docker call has a time limit (inspect and start 30 s, restart 120 s, logs and
+exec 60 s); one that runs out is reported ("docker is not answering"), and the rest of that run leaves
+docker alone. A run that finds the lock held for **10 min** says so to a human — a stuck run used to
+switch monitoring off without a word.
+
+**What only the database knows** — asked at most every 5 minutes, counts only, never a name or an id:
+
+- face matching: of the check-ins whose face was actually compared in the last hour (by the selfie's
+  upload time), at least 5 and half or more `Error` → «Üz tanıma işləmir: son 1 saatda N yoxlamanın M-i
+  xəta verib (AWS açarı/kredit?)»; cleared below a fifth. Production's Rekognition once failed for 8
+  days with nobody told.
+- summary rebuilds past their 50th attempt → «N keçmiş günün xülasəsi yenidən hesablana bilmir — admin
+  paneldə «Günləri yenidən hesabla» lazımdır»; cleared when none is left.
+- once a day, at the first check after 10:00 Baku, an ℹ️ line: «AWS üz tanıma: dünən N müqayisə ≈ $X»
+  ($0.001 a comparison).
+
+The queries run under Postgres' own limits (20 s a statement, 5 s for a lock, 10 s to connect), so a
+slow one ends inside the database container instead of holding a connection there. A check that
+fails — psql's reason goes to `watchdog.log` — is retried every 5 minutes, and after **an hour** of
+failing it is an alarm of its own ("database checks … have failed"), cleared by the first that works:
+a migration that renames a column must not make them silently blind.
+
+The thresholds are seconds and minutes, not runs; streaks assume runs at most 5 minutes apart
+(`new-server/cron.attendanceqr.template` runs it every minute). `flock` keeps one run at a time (where
+`flock` is missing the run goes ahead and says so in the log). State: `backups/watchdog-state/`. Tests:
+`bash ops/tests/watchdog.test.sh`, also run by CI.
 
 Everything it finds is **sent to a human** via `alert.sh`. It used to write to
 `backups/watchdog.log` and stop there, which made it a detector with nobody on the other end — the
@@ -122,6 +199,10 @@ Test the wiring in one command, rather than by breaking something:
 
 With neither set it is a **no-op that says so in the log** — an unconfigured alert channel must
 never be able to make the watchdog itself fail.
+
+The bot token and the webhook URL are secrets, so they reach curl as config on stdin (`-K -`), never
+among its arguments, which every user of the server can read in `ps`. Alarms start with 🔴, all-clears
+with ✅, the daily report with ℹ️.
 
 **Repetition is throttled.** A fault alerts on first sighting, then at most every 6 hours while it
 persists (`ALERT_REPEAT_HOURS`), and sends a ✅ line when it clears. Alerting every run would be 288
@@ -178,6 +259,25 @@ the database.
     /opt/attendanceqr/backups/backup.log
     /opt/attendanceqr/backups/restore-test.log
     /opt/attendanceqr/backups/watchdog.log
+    /var/log/qrlog/containers/    the containers' own logs, as each deploy replaced them
+
+Docker deletes a container's log with the container, and every deploy recreates the backend — on
+05.12.2026 that took the log of two morning 500s with it. So `deploy-prod.sh` copies the outgoing
+containers' logs out first: backend and frontend before it starts the release (and again before a
+rollback replaces the failed release), caddy before a Caddyfile change recreates it, the database only
+when compose would recreate it too — the release changes its compose config, or its tag now names a
+newer image than the one it runs; deploys do not recreate it otherwise. One gzip each, with Docker's
+timestamps, named `<container>-<UTC time>-<commit they ran>.log.gz`; directory 0700, files 0600,
+root's. Kept 30 days and at most 1 GB in all (the newest always) — the deploy prunes, and so does the
+weekly `prune.sh`, first and whatever docker does. Under 2 GB free where the logs go, the deploy leaves
+them and says so; it touches the watchdog's marker before each log, so a long pass never outlasts the
+watchdog's 20-minute stand-down. A log that cannot be archived is said so in the deploy's output and
+never fails the deploy. After a failed deploy, the failed release's log is here, not in `docker logs`:
+
+    zcat /var/log/qrlog/containers/attendanceqr-backend-1-*-<commit>.log.gz | less
+
+Docker itself keeps at most 5 × 20 MB of backend, frontend and caddy's current log (`logging:` in
+`docker-compose.prod.yml`).
 
 ## Restoring for real
 
@@ -218,7 +318,11 @@ Then open https://test.qrlog.az and check the change. Log in with the seeded adm
 
 ## Then production
 
-    docker compose -f docker-compose.prod.yml up -d --build backend frontend
+    sudo ops/deploy-prod.sh
+
+— or the approved GitHub release, which runs the same script (see the release rule below). Never a
+`docker compose … up` by hand: it skips the scan-peak window, the safety backup, the containers'
+ceilings and the log archive, and recreates the backend with its log gone.
 
 ## What staging deliberately cannot do
 

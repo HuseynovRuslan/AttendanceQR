@@ -298,6 +298,9 @@ public class AdminController : ControllerBase
             : null;
 
         var x = e.Employee;
+        // Who switched the account off (or back on), and when — the card says it, so «who deactivated me?» is
+        // answered where it is asked. Null for every switch before 04.12.2026: none was recorded.
+        var activationChange = await ActivationAudit.LastChangeAsync(_db, x.Id, ct);
         return Ok(new
         {
             id = x.Id,
@@ -332,6 +335,7 @@ public class AdminController : ControllerBase
             managedLocationIds = e.ManagedIds,
             managedLocationNames = e.ManagedIds.Select(lid => locationNames.GetValueOrDefault(lid, "")).ToList(),
             isActive = x.IsActive,
+            activationChange,
             activated = x.ActivatedAtUtc != null,
             mustChangePin = x.MustChangePin,
             lastActiveAtUtc = x.LastActiveAtUtc,
@@ -1286,6 +1290,7 @@ public class AdminController : ControllerBase
 
         // The role and branches as they stand, for the audit row below (RoleChangeAudit).
         var roleBefore = employee.Role;
+        var wasActive = employee.IsActive;
         var branchesBefore = await _db.ManagedLocations
             .Where(m => m.EmployeeId == employee.Id)
             .Select(m => m.LocationId)
@@ -1339,6 +1344,9 @@ public class AdminController : ControllerBase
         RoleChangeAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id,
             roleBefore, branchesBefore, employee.Role, RoleChangeAudit.PendingBranches(_db, employee.Id),
             RoleChangeAudit.Via.AdminEmployeeEdit);
+        // And who switched the account off or back on — the same save again.
+        ActivationAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id, wasActive, employee.IsActive,
+            ActivationAudit.Via.AdminEmployeeEdit);
 
         await _db.SaveChangesAsync();
         // A changed role or set of managed branches reaches the permission model now, not at the next start.

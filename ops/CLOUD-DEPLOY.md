@@ -96,6 +96,10 @@ with the checkout, the containers and the deploy record on one commit:
 | the rollback is unhealthy too | checkout on the previous commit, record `unknown` — **hands needed now** |
 | the edge after a Caddyfile change | the code stays; the proxy and the checkout's Caddyfile go back to the old one; the next automated release refuses (edited checkout) until a person fixes it |
 
+What the failed release's containers logged is kept: every deploy archives the outgoing containers' logs
+before it replaces them, the rollback included — `/var/log/qrlog/containers/<container>-<time>-<commit>.log.gz`
+(ops/README.md, Logs). `docker logs` after a rollback shows the restored version only.
+
 The rollback restores **code**, not the database: migrations apply forward at startup. That is why the
 automated path takes only additive migrations — the old code ignores a new table or column. A migration
 that drops, renames or alters something is deployed by a person, by hand, with the fresh dump and a

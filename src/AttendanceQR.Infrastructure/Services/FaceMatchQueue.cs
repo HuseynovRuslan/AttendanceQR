@@ -9,8 +9,9 @@ public readonly record struct FaceMatchJob(Guid TenantId, Guid RecordId);
 
 /// <summary>
 /// In-process queue of check-ins awaiting a face-match. The check-in path enqueues (fast,
-/// non-blocking); <c>FaceMatchWorker</c> drains it in the background. Unbounded and best-effort — a
-/// process restart just drops pending items, which a manual "re-check" can re-queue.
+/// non-blocking); <c>FaceMatchWorker</c> drains it in the background. Unbounded; a process restart drops
+/// what is waiting, and since Faza 1 (04.12.2026) the worker's recovery sweep finds those check-ins in the
+/// database — photo uploaded, no verdict — and queues them again (FaceMatchRecovery).
 /// </summary>
 public interface IFaceMatchQueue
 {

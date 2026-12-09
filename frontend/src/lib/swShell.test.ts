@@ -196,3 +196,60 @@ describe('opening the app', () => {
     expect(await page!.text()).toBe(shellHtml('A'))
   })
 })
+
+describe('the files a page loads only later — the scanner, the field screen (Faza 1.1, N3)', () => {
+  // The build names them in a meta tag the browser ignores (vite.config.ts). The shell does not load them, so they were
+  // never kept: the scanner or /field opened on a weak line asked the network — «Importing a module script failed».
+  const shellWithLater = (build: string) =>
+    `${shellHtml(build)}<meta name="qrlog-offline" content="/assets/scanner-${build}.js /assets/FieldVisitsPage-${build}.js">`
+  const serve = (build: string, afterMs = 0) => {
+    world.answers.set(abs('/index.html'), { body: shellWithLater(build) })
+    world.answers.set(abs('/'), { body: shellWithLater(build), afterMs })
+    for (const f of [`index-${build}.js`, `index-${build}.css`, `scanner-${build}.js`, `FieldVisitsPage-${build}.js`])
+      world.answers.set(abs(`/assets/${f}`), { body: f })
+  }
+
+  it('installing keeps them with the shell — the first opening with no signal has the scanner', async () => {
+    serve('A')
+    await dispatch('install').settled()
+
+    expect(cachedUrls()).toEqual(expect.arrayContaining(['/assets/scanner-A.js', '/assets/FieldVisitsPage-A.js']))
+  })
+
+  it('a new build opened from the network keeps them — after the page has had the line to itself', async () => {
+    serve('A')
+    await dispatch('install').settled()
+    serve('B')
+
+    const open = navigate()
+    await open.responded
+    await vi.advanceTimersByTimeAsync(1_000)
+    // Not yet: the page shown is downloading its own entry on this line.
+    expect(world.fetched.filter((u) => u.endsWith('/assets/scanner-B.js'))).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await open.settled()
+
+    expect(cachedUrls()).toEqual(expect.arrayContaining(['/assets/scanner-B.js', '/assets/FieldVisitsPage-B.js']))
+    // And the previous build's are let go of with the rest of it.
+    expect(cachedUrls()).not.toContain('/assets/scanner-A.js')
+    expect(cachedUrls()).not.toContain('/assets/FieldVisitsPage-A.js')
+  })
+
+  it('a file the page already fetched is not fetched a second time', async () => {
+    serve('A')
+    await dispatch('install').settled()
+    serve('B')
+    const fetchedBefore = world.fetched.length
+
+    const open = navigate()
+    await open.responded
+    // The scan screen's idle warm-up asks for the scanner through the worker meanwhile.
+    const warm = dispatch('fetch', { url: abs('/assets/scanner-B.js'), method: 'GET', mode: 'cors' })
+    await (await warm.responded!).text()
+    await vi.advanceTimersByTimeAsync(6_000)
+    await open.settled()
+
+    const scannerFetches = world.fetched.slice(fetchedBefore).filter((u) => u.endsWith('/assets/scanner-B.js'))
+    expect(scannerFetches).toHaveLength(1)
+  })
+})

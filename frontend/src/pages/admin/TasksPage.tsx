@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../../auth/AuthContext'
 import { fmtLongDateOfInstant } from '../../lib/format'
+import { companyDate } from '../../lib/att'
 import { listFailureText } from '../../lib/listFailure'
 import {
   createTask, deleteTask, getTasks, toggleTask, toggleTaskImportant,
@@ -19,7 +20,8 @@ const LISTS: { key: Filter; label: string; icon: string }[] = [
   { key: 'all', label: 'Bütün tapşırıqlar', icon: '📋' },
 ]
 
-const iso = (d: Date) => d.toISOString().slice(0, 10)
+// The company's date: UTC's is still yesterday from 00:00 to 04:00 in Baku — «Bu gün» read as «Sabah» (audit P1-C).
+const iso = (d: Date) => companyDate(d)
 function dueInfo(due: string | null): { label: string; tone: 'today' | 'over' | 'soon' | 'future' } | null {
   if (!due) return null
   const today = iso(new Date())

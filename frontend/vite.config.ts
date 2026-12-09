@@ -29,10 +29,49 @@ function apiPreconnect(): Plugin {
   }
 }
 
+// The files an employee's morning needs that index.html does not name: the QR library and the employee screens that
+// are loaded on demand, with whatever they import that the entry does not. The service worker keeps the files a shell
+// names (public/sw.js), so it never kept these: an iPhone opening /scan or /field on a weak line, or after a deploy,
+// asked the network for them — «Importing a module script failed» (Faza 1.1, N3). Named here in a meta tag the browser
+// ignores and the worker reads.
+const OFFLINE_MODULES = ['/node_modules/html5-qrcode/', '/src/pages/FieldVisitsPage.tsx', '/src/pages/VotePage.tsx']
+
+function offlineChunks(): Plugin {
+  return {
+    name: 'qrlog-offline-chunks',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const bundle = ctx.bundle
+        if (!bundle) return []
+        const files = new Set<string>()
+        const add = (fileName: string) => {
+          const item = bundle[fileName]
+          if (!item || files.has(fileName)) return
+          files.add(fileName)
+          if (item.type !== 'chunk') return
+          item.imports.forEach(add)
+          item.viteMetadata?.importedCss.forEach(add)
+        }
+        for (const item of Object.values(bundle)) {
+          const id = item.type === 'chunk' ? (item.facadeModuleId ?? '').replace(/\\/g, '/') : ''
+          if (item.type === 'chunk' && item.isDynamicEntry && OFFLINE_MODULES.some((m) => id.includes(m))) add(item.fileName)
+        }
+        // What the page names already, it loads itself (and the worker keeps it as part of the shell).
+        const named = [...files].filter((f) => !html.includes(`/${f}`)).map((f) => `/${f}`).sort()
+        return named.length
+          ? [{ tag: 'meta', attrs: { name: 'qrlog-offline', content: named.join(' ') }, injectTo: 'head' }]
+          : []
+      },
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   define: { __BUILD_ID__: JSON.stringify(buildId) },
-  plugins: [react(), tailwindcss(), apiPreconnect()],
+  plugins: [react(), tailwindcss(), apiPreconnect(), offlineChunks()],
   server: {
     port: 5173,
     host: true,
@@ -42,6 +81,14 @@ export default defineConfig({
     // the esbuild pass thrashed at "rendering chunks"; the current server has 12 GB, so the reason
     // it was turned off is gone).
     minify: 'esbuild',
+    rollupOptions: {
+      output: {
+        // Rollup's CommonJS helpers in a chunk of their own. The QR library's chunk used one of them from the app's
+        // entry, so its name changed with every deploy: 110 kB downloaded again each time, and a page still on the
+        // previous build asked for a file the server no longer had (N3). Now its name changes only with its content.
+        manualChunks: (id) => (id.includes('commonjsHelpers') ? 'cjs-helpers' : undefined),
+      },
+    },
   },
   test: {
     environment: 'node',

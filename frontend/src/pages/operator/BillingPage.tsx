@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getBilling, markBilling, type BillingResponse, type BillingRow } from '../../api/admin'
+import {
+  getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
+} from '../../api/admin'
 import { ConsoleToolbar, EmptyState, TableSkeleton, TenantAvatar, matches, useTableSort } from './console'
-import { parseMoney, formatMoney as money, MONEY_MAX } from '../../lib/money'
+import { parseMoney, formatMoney as money, moneyInputFilter, MONEY_MAX } from '../../lib/money'
 import { limitErrorText } from '../../lib/limitErrors'
 import { useCan } from './OperatorContext'
 
@@ -9,6 +11,14 @@ const MONTHS_AZ = [
   'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun',
   'İyul', 'Avqust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr',
 ]
+
+/** The picker's value for «Fərdi qiymət» — not a package name, so it can never collide with one. */
+const FIXED = '__fixed'
+
+/** «Start — 4 ₼/işçi», «Xüsusi — 0.99 ₼/işçi, filial pulsuz». */
+function packageLabel(p: BillingPackage) {
+  return `${p.name} — ${p.ratePerEmployee} ₼/işçi${p.locationFee === 0 ? ', filial pulsuz' : ''}`
+}
 
 function Stat({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'warn' }) {
   const color = tone === 'ok' ? 'var(--leaf-d)' : tone === 'warn' ? 'var(--clay)' : 'var(--c900)'
@@ -28,6 +38,8 @@ export function BillingPage() {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The «Fərdi qiymət» amount being typed for one company — typed in its row, saved with «Saxla».
+  const [fixedEdit, setFixedEdit] = useState<{ id: string; value: string } | null>(null)
   const canBill = useCan('Billing')
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState('all')
@@ -89,6 +101,43 @@ export function BillingPage() {
     }
   }
 
+  // The package is the company's, not this month's: every month not yet marked is priced on it from now on, so
+  // the choice is said out loud before it is made. A month already marked keeps the amount it was marked with.
+  // «Fərdi qiymət» is typed by hand in the row; any other choice is calculated, so it removes a fixed price.
+  async function choosePackage(r: BillingRow, value: string) {
+    if (value === FIXED) {
+      setError(null)
+      setFixedEdit({ id: r.tenantId, value: String(r.priceOverride ?? r.liveAmount) })
+      return
+    }
+    setFixedEdit(null)
+    const next = data?.packages.find((p) => p.name === value)
+    const what = next ? `«${packageLabel(next)}»` : `avtomatik (işçi sayına görə — indi ${r.autoPackage})`
+    const dropsFixed = r.priceOverride != null
+      ? `\n\nFərdi qiymət (${money(r.priceOverride)}) silinəcək — məbləğ paketə görə hesablanacaq.`
+      : ''
+    const settled = r.settled
+      ? `\n\n${MONTHS_AZ[month - 1]} artıq qeyd olunub (${money(r.amount)}) — o dəyişmir, yeni qiymət növbəti aydan.`
+      : ''
+    if (!window.confirm(`«${r.displayName}» üçün paket: ${what}.${dropsFixed}${settled}`)) return
+    setBusyId(r.tenantId); setError(null)
+    const { status } = await setBillingPackage(r.tenantId, { plan: value || null })
+    setBusyId(null)
+    if (status === 200) await load(); else setError('Paket dəyişmədi')
+  }
+
+  async function saveFixed(r: BillingRow) {
+    if (!fixedEdit) return
+    // parseMoney refuses empty, NaN and an ambiguous "1.250" — a fixed price is never guessed.
+    const amt = parseMoney(fixedEdit.value)
+    if (amt === null) { setError(`Fərdi qiymət yanlışdır — məs. 300 və ya 300.50 (ən çox ${money(MONEY_MAX)})`); return }
+    setBusyId(r.tenantId); setError(null)
+    const { status, data: res } = await setBillingPackage(r.tenantId, { fixedPrice: amt })
+    setBusyId(null)
+    if (status === 200) { setFixedEdit(null); await load() }
+    else setError(limitErrorText(res, { monthlyPriceOverride: 'Fərdi qiymət' }) ?? 'Fərdi qiymət saxlanmadı')
+  }
+
   const t = data?.totals
 
   const shown = useMemo(() => {
@@ -139,6 +188,7 @@ export function BillingPage() {
           <thead>
             <tr>
               <Th field="displayName">Şirkət</Th>
+              <th>Paket</th>
               <Th field="employeeCount" className="num">İşçi</Th>
               <Th field="amount" className="num">Aylıq məbləğ</Th>
               <th>Status</th>
@@ -146,9 +196,9 @@ export function BillingPage() {
             </tr>
           </thead>
           <tbody>
-            {loading && <TableSkeleton rows={5} cols={5} />}
+            {loading && <TableSkeleton rows={5} cols={6} />}
             {!loading && shown.length === 0 && (
-              <tr><td colSpan={5} style={{ padding: 0 }}>
+              <tr><td colSpan={6} style={{ padding: 0 }}>
                 <EmptyState
                   icon={data && data.rows.length > 0 ? '🔍' : '💳'}
                   title={data && data.rows.length > 0 ? 'Nəticə yoxdur' : 'Bu ay üçün faktura yoxdur'}
@@ -172,15 +222,86 @@ export function BillingPage() {
                           </span>
                         )}
                       </b>
-                      <span>
-                        {r.plan ?? '— plansız'}
-                        {r.priceOverride != null && <> · <span title="Fərdi qiymət">fərdi</span></>}
-                      </span>
                     </div>
                   </div>
                 </td>
+                <td>
+                  {canBill && r.isActive ? (
+                    <>
+                      <select
+                        className="inp"
+                        style={{ maxWidth: 290 }}
+                        aria-label={`«${r.displayName}» — paket`}
+                        value={fixedEdit?.id === r.tenantId || r.priceOverride != null ? FIXED : (r.plan ?? '')}
+                        disabled={busyId === r.tenantId}
+                        onChange={(e) => void choosePackage(r, e.target.value)}
+                      >
+                        <option value="">Avtomatik ({r.autoPackage})</option>
+                        {(data?.packages ?? []).map((p) => <option key={p.name} value={p.name}>{packageLabel(p)}</option>)}
+                        <option value={FIXED}>
+                          {r.priceOverride != null ? `Fərdi qiymət — ${money(r.priceOverride)}` : 'Fərdi qiymət (əllə yazılır)'}
+                        </option>
+                      </select>
+                      {fixedEdit?.id === r.tenantId ? (
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
+                          <input
+                            className="inp"
+                            style={{ width: 110 }}
+                            inputMode="decimal"
+                            autoFocus
+                            aria-label={`«${r.displayName}» — fərdi aylıq qiymət (₼)`}
+                            placeholder="məs. 300"
+                            value={fixedEdit.value}
+                            onChange={(e) => setFixedEdit({ id: r.tenantId, value: moneyInputFilter(e.target.value) })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void saveFixed(r)
+                              if (e.key === 'Escape') setFixedEdit(null)
+                            }}
+                          />
+                          <span className="muted" style={{ fontSize: 12 }}>₼ / ay</span>
+                          <button className="btn btn-sm btn-primary" disabled={busyId === r.tenantId} onClick={() => void saveFixed(r)}>
+                            Saxla
+                          </button>
+                          <button className="btn btn-sm" onClick={() => setFixedEdit(null)}>Ləğv</button>
+                        </div>
+                      ) : r.priceOverride != null && (
+                        <button
+                          className="btn btn-sm"
+                          style={{ marginTop: 6 }}
+                          onClick={() => setFixedEdit({ id: r.tenantId, value: String(r.priceOverride) })}
+                        >
+                          Məbləği dəyiş
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <span style={{ fontWeight: 600 }}>
+                      {r.priceOverride != null ? `Fərdi qiymət — ${money(r.priceOverride)}` : r.plan ?? `Avtomatik (${r.autoPackage})`}
+                    </span>
+                  )}
+                </td>
                 <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>{r.employeeCount}</td>
-                <td className="num" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{money(r.amount)}</td>
+                <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <div style={{ fontWeight: 700 }}>{money(r.amount)}</div>
+                  {/* Why this amount: only for a month still priced live on the package. A marked month shows the
+                      amount it was marked with, and a negotiated price is not a per-employee sum. */}
+                  {!r.settled && r.priceOverride == null && r.employeeCount > 0 && (
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' }}>
+                      {r.employeeCount} × {r.ratePerEmployee} ₼
+                      {r.locationFee > 0 && r.locationCount > 0 && <> + {r.locationCount} filial × {r.locationFee} ₼</>}
+                    </div>
+                  )}
+                  {!r.settled && r.priceOverride != null && (
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 400 }}>fərdi qiymət</div>
+                  )}
+                  {/* A marked month keeps its amount; when the package or price has changed since, say what the
+                      next month will cost so the change does not look like it did nothing. */}
+                  {r.settled && r.liveAmount !== r.amount && (
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--c400)', whiteSpace: 'nowrap' }}>
+                      növbəti aydan: {money(r.liveAmount)}
+                    </div>
+                  )}
+                </td>
                 <td>
                   {r.isPaid ? (
                     <span className="tag" style={{ background: 'var(--leaf-bg)', color: 'var(--leaf-d)' }}>
@@ -210,8 +331,10 @@ export function BillingPage() {
       </div>
 
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
-        Məbləğ: fərdi qiymət təyin olunubsa o, əks halda dərc olunmuş paket tarifi (işçi sayına görə: 1–10 → 4₼,
-        11–50 → 3.5₼, 51+ → 3₼ hər işçi) + hər aktiv filial 5₼/ay. «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
+        Məbləğ: «Fərdi qiymət» seçilibsə, əllə yazılan məbləğ; əks halda seçilmiş paketin tarifi × işçi sayı + hər
+        aktiv filial 5₼/ay («Xüsusi» paketdə filial pulsuzdur). «Avtomatik»də paketi işçi sayı seçir: 1–10 → Start 4₼,
+        11–50 → Biznes 3.5₼, 51+ → 3₼. Paket seçəndə fərdi qiymət silinir. Artıq «Ödənildi» qeyd olunmuş ay dəyişmir —
+        yeni qiymət növbəti aydan. «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
       </div>
     </div>
   )

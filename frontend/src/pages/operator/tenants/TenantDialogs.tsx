@@ -561,11 +561,13 @@ function PlanDialog({ tenant, onClose, onSaved }: { tenant: TenantRef; onClose: 
           <label htmlFor={`${id}-plan`}>Plan</label>
           <div className="opx-input-wrap">
             <select id={`${id}-plan`} className="opx-input" value={form.plan} onChange={(e) => setForm((f) => ({ ...f, plan: e.target.value }))}>
-              <option value="">— (təyin olunmayıb)</option>
-              <option value="Start">Start</option>
-              <option value="Biznes">Biznes</option>
-              <option value="Korporativ">Korporativ</option>
-              <option value="Enterprise">Enterprise</option>
+              {/* The plan prices the company (Pricing.Packages) — the same list as the picker on «Ödənişlər». */}
+              <option value="">— avtomatik (işçi sayına görə)</option>
+              <option value="Start">Start — 4 ₼/işçi</option>
+              <option value="Biznes">Biznes — 3.5 ₼/işçi</option>
+              <option value="Korporativ">Korporativ — 3 ₼/işçi</option>
+              <option value="Enterprise">Enterprise — 3 ₼/işçi</option>
+              <option value="Xüsusi">Xüsusi — 0.99 ₼/işçi, filial pulsuz</option>
             </select>
             <Icon name="chevronDown" />
           </div>
@@ -587,12 +589,12 @@ function PlanDialog({ tenant, onClose, onSaved }: { tenant: TenantRef; onClose: 
         </div>
         <div className="opx-field full">
           <label htmlFor={`${id}-price`}>Fərdi aylıq qiymət (₼)</label>
-          <input id={`${id}-price`} className="opx-input" placeholder="boş = pilləli tarif (işçi sayına görə)" value={form.priceOverride}
+          <input id={`${id}-price`} className="opx-input" placeholder="boş = paketin tarifi" value={form.priceOverride}
             onChange={(e) => setForm((f) => ({ ...f, priceOverride: moneyInputFilter(e.target.value) }))} />
           <div className="hint">
             {price
               ? (parseMoney(price) !== null ? <>= <b>{formatMoney(parseMoney(price)!)}</b> / ay</> : <span style={{ color: '#b93838' }}>Qiymət yanlışdır — məs. 1250 və ya 1250.50</span>)
-              : 'Böyük/razılaşdırılmış hesablar üçün. Boş buraxsanız qiymət işçi sayından hesablanır. Demo tarixi keçəndə heç nə söndürülmür.'}
+              : 'Böyük/razılaşdırılmış hesablar üçün. Boş buraxsanız qiymət paketdən (paket yoxdursa, işçi sayından) hesablanır. Demo tarixi keçəndə heç nə söndürülmür.'}
           </div>
         </div>
         <div className="opx-field full">
