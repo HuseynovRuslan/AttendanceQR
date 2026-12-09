@@ -11,15 +11,16 @@ import { getImpersonation } from '../../api/client'
 import { addLeave, deleteLeave, type LeaveType } from '../../api/leaves'
 import { createManagerLeave, deleteManagerLeave } from '../../api/manager'
 import { useHolds, useScopedRole } from '../../auth/AccessContext'
-import { getPhotoUrl, type PhotoUrlResponse } from '../../api/attendance'
+import { getCheckOutPhotoUrl, getPhotoUrl, type CheckOutPhotoUrlResponse, type PhotoUrlResponse } from '../../api/attendance'
+import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { STATUS_MAP, dayLabel } from '../../components/StatusBadge'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
 import { CORRECTION_ERROR, useCorrectionReason } from '../../components/CorrectionReason'
-import { faceIsFlagged } from '../../components/FaceFlagBadge'
 import {
   IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClock,
   IconColumns, IconDownload, IconSearch, IconTable, IconUserX, IconX,
 } from '../../components/icons'
+import { dayFaceFlagged } from '../../lib/exitSelfie'
 import { fmtLongDate, fmtTime, toCompanyInputValue } from '../../lib/format'
 import { takeRows, useRowWindow } from '../../lib/rowWindow'
 import { matchesSearch } from '../../lib/searchFold'
@@ -136,6 +137,9 @@ export function TodayPage() {
   const [photoError, setPhotoError] = useState<string | null>(null)
   const correction = useCorrectionReason()
   const [modal, setModal] = useState<{ title: string; photo: PhotoUrlResponse; recordId: string | null } | null>(null)
+  // «Çıxış selfisi»: the exit's photograph beside the reference — look only; nothing is voided from it.
+  const [exitModal, setExitModal] = useState<{ title: string; photo: CheckOutPhotoUrlResponse } | null>(null)
+  const exitModuleOn = useCompanyFeature(COMPANY_FEATURE.ExitFaceCheck)
   // A caller can deep-link a pre-applied status filter, e.g. the dashboard's "Bu gün gəlməyib" →
   // /admin/today?status=absent. Read once at mount.
   const [searchParams] = useSearchParams()
@@ -217,6 +221,22 @@ export function TodayPage() {
   }, [])
 
   const onPhoto = useCallback((row: DayAttendanceRow) => { void viewPhoto(row) }, [viewPhoto])
+
+  const viewExitPhoto = useCallback(async (row: DayAttendanceRow) => {
+    if (!row.recordId) return
+    setBusyId(`exit:${row.recordId}`)
+    setPhotoError(null)
+    const { status, data } = await getCheckOutPhotoUrl(row.recordId)
+    setBusyId(null)
+    if (status !== 200 || !data || 'error' in data || !data.hasPhoto) {
+      // Past the retention period the photograph is gone, and the answer says so (410).
+      setPhotoError(status === 410 ? 'Çıxış şəklinin saxlanma müddəti bitib' : 'Çıxış şəkli yüklənmədi')
+      return
+    }
+    setExitModal({ title: row.employeeName, photo: data })
+  }, [])
+
+  const onExitPhoto = useCallback((row: DayAttendanceRow) => { void viewExitPhoto(row) }, [viewExitPhoto])
 
   // Assign a reason to an absent employee straight from this board: a single-day leave for the date
   // being viewed. Managers file through their own scoped endpoint, admins through the admin one — the
@@ -372,14 +392,14 @@ export function TodayPage() {
   // 3d6ac7e. Twice is enough for it to belong somewhere a test can see it.
   const counts = useMemo(() => countToday(locFiltered), [locFiltered])
   const { flaggedCount, noPhotoCount } = useMemo(() => ({
-    flaggedCount: locFiltered.filter((r) => faceIsFlagged(r.faceMatchStatus)).length,
+    flaggedCount: locFiltered.filter(dayFaceFlagged).length,
     noPhotoCount: locFiltered.filter((r) => r.checkInAtUtc && !r.hasPhoto).length,
   }), [locFiltered])
   const incompleteLabel = isToday ? 'İşdə' : 'Çıxış yoxdur'
 
   const q = search.trim()
   const visible = useMemo(() => sortRows(locFiltered.filter((r) => {
-    if (lens === 'flagged' && !faceIsFlagged(r.faceMatchStatus)) return false
+    if (lens === 'flagged' && !dayFaceFlagged(r)) return false
     // "No photo" = checked in but the selfie is missing (an absentee having no photo is not notable).
     if (lens === 'nophoto' && !(r.checkInAtUtc && !r.hasPhoto)) return false
     // Sick / Ezamiyyət / Məzuniyyət all come from OnLeave, split by leaveType — so their filters
@@ -984,10 +1004,13 @@ export function TodayPage() {
                         mayGiveReason={mayGiveReason}
                         assigning={assigningId === r.employeeId}
                         photoBusy={busyId !== null && busyId === r.recordId}
+                        exitModuleOn={exitModuleOn}
+                        exitPhotoBusy={busyId !== null && busyId === `exit:${r.recordId}`}
                         onPosition={pickPosition}
                         onLocation={pickLocation}
                         onReason={openReasonMenu}
                         onPhoto={onPhoto}
+                        onExitPhoto={onExitPhoto}
                       />
                     )
                   })}
@@ -1120,6 +1143,20 @@ export function TodayPage() {
           canAct={mayAct && !getImpersonation()?.readOnly}
           onActed={() => void load()}
           onClose={() => setModal(null)}
+        />
+      )}
+
+      {exitModal && (
+        <PhotoCompareModal
+          title={exitModal.title}
+          referenceUrl={exitModal.photo.referencePhotoUrl}
+          checkInUrl={exitModal.photo.checkOutPhotoUrl}
+          checkInTakenAtUtc={exitModal.photo.checkOutPhotoTakenAtUtc}
+          faceMatchStatus={exitModal.photo.faceMatchStatus}
+          faceMatchScore={exitModal.photo.faceMatchScore}
+          recordId={null}
+          photoCaption="Çıxış"
+          onClose={() => setExitModal(null)}
         />
       )}
     </div>

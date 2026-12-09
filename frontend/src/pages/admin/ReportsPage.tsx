@@ -26,6 +26,9 @@ export function ReportsPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  // Hourly leave's columns: only for a period that has some, whatever the company's switch says today — a leave
+  // granted before the module was switched off still counts, and still shows.
+  const hasHourly = !!report?.rows.some((r) => (r.hourlyLeaveHours ?? 0) > 0)
 
   useEffect(() => {
     getMyLocations().then(({ status, data }) => {
@@ -103,6 +106,8 @@ export function ReportsPage() {
 
       {report && (
         <div className="tbl-wrap tbl-center-nums tbl-cards">
+          {/* Hourly leave: four columns after the rest, only for a period that has some — the same columns, in the
+              same order, as the Excel exported from this screen. «Ümumi saat» stays the hours actually worked. */}
           <table>
             <thead>
               <tr>
@@ -127,6 +132,14 @@ export function ReportsPage() {
                 <th className="num">Əlavə iş</th>
                 <th className="num">Tez çıxma</th>
                 <th className="num">Tez gəlmə</th>
+                {hasHourly && (
+                  <>
+                    <th className="num">Saatlıq icazə</th>
+                    <th className="num">Ödənişli icazə</th>
+                    <th className="num">Ödənişsiz icazə</th>
+                    <th className="num" title="İşlənmiş saat + iş yerində olmadığı ödənişli icazə saatları">Ödənişə hesablanan</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -146,11 +159,19 @@ export function ReportsPage() {
                   <td data-label="Əlavə iş" className="num mono">{fmtHM(r.overtimeHours)}</td>
                   <td data-label="Tez çıxma" className="num mono">{fmtHM(r.earlyLeaveHours)}</td>
                   <td data-label="Tez gəlmə" className="num mono">{fmtHM(r.earlyArriveHours)}</td>
+                  {hasHourly && (
+                    <>
+                      <td data-label="Saatlıq icazə" className="num mono">{fmtHM(r.hourlyLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişli icazə" className="num mono">{fmtHM(r.paidLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişsiz icazə" className="num mono">{fmtHM(r.unpaidLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişə hesablanan" className="num mono">{fmtHM(r.payableHours ?? r.totalWorkedHours)}</td>
+                    </>
+                  )}
                 </tr>
               ))}
               {report.rows.length === 0 && (
                 <tr>
-                  <td colSpan={14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
+                  <td colSpan={hasHourly ? 18 : 14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                     Bu aralıqda məlumat yoxdur
                   </td>
                 </tr>
@@ -178,6 +199,14 @@ export function ReportsPage() {
                   <td className="num mono">{fmtHM(report.totals.overtimeHours)}</td>
                   <td className="num mono">{fmtHM(report.totals.earlyLeaveHours)}</td>
                   <td className="num mono">{fmtHM(report.totals.earlyArriveHours)}</td>
+                  {hasHourly && (
+                    <>
+                      <td className="num mono">{fmtHM(report.totals.hourlyLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.paidLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.unpaidLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.payableHours ?? report.totals.totalWorkedHours)}</td>
+                    </>
+                  )}
                 </tr>
               </tfoot>
             )}

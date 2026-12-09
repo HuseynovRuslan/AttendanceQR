@@ -34,7 +34,13 @@ function apiPreconnect(): Plugin {
 // names (public/sw.js), so it never kept these: an iPhone opening /scan or /field on a weak line, or after a deploy,
 // asked the network for them — «Importing a module script failed» (Faza 1.1, N3). Named here in a meta tag the browser
 // ignores and the worker reads.
-const OFFLINE_MODULES = ['/node_modules/html5-qrcode/', '/src/pages/FieldVisitsPage.tsx', '/src/pages/VotePage.tsx']
+//
+// SiteVisitPage («Ziyarətlər», a company's own module) is here because a visit is made where the signal is worst: kept
+// only once opened, the screen would not open offline for somebody who had not used it online first. ~5 kB gzipped,
+// fetched once per build in the background — the same trade the field screen made.
+const OFFLINE_MODULES = [
+  '/node_modules/html5-qrcode/', '/src/pages/FieldVisitsPage.tsx', '/src/pages/VotePage.tsx', '/src/pages/SiteVisitPage.tsx',
+]
 
 function offlineChunks(): Plugin {
   return {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   fmtDate, fmtDateOfInstant, fmtDateTime, fmtDayMonth, fmtDuration, fmtHM, fmtPhone, fmtShortDate, fmtTime,
   minutesBetween, fmtLongDate,
@@ -59,6 +59,18 @@ describe('fmtDateTime / fmtDateOfInstant', () => {
     // 21:30Z on the 15th is 01:30 on the 16th in Baku — an instant, unlike fmtDate, genuinely shifts.
     expect(fmtDateTime('2026-07-15T21:30:00Z')).toContain('16.07')
     expect(fmtDateOfInstant('2026-07-15T21:30:00Z')).toBe('16.07.2026')
+  })
+
+  it('writes day before month — and does not ask the runtime for an Azerbaijani pattern it may not have', () => {
+    expect(fmtDateTime('2026-12-07T08:40:00Z')).toBe('07.12 12:40')
+    expect(fmtDateTime('2026-07-15T21:30:00Z')).toBe('16.07 01:30')
+    // Chrome has no az numeric pattern and answers in the root locale's order — «12-07 12:40», December read as July.
+    const rootLocale = vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue('12-07 12:40')
+    try {
+      expect(fmtDateTime('2026-12-07T08:40:00Z')).toBe('07.12 12:40')
+    } finally {
+      rootLocale.mockRestore()
+    }
   })
 })
 

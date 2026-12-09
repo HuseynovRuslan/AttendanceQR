@@ -94,6 +94,12 @@ public class Tenant
     /// See <c>TenantFeatures</c> for the key catalogue and the resolver.</summary>
     public string? DisabledFeatures { get; set; }
 
+    /// <summary>Comma-separated OPT-IN feature keys that are turned ON for this company (e.g.
+    /// "hourly_leave,site_visits"). Empty/null = every opt-in feature off, which is what every existing and
+    /// every new company starts with. Switched one key at a time by the operator, each change audited; turning
+    /// one off hides it and refuses its endpoints but deletes nothing. See <c>TenantFeatures</c>.</summary>
+    public string? EnabledFeatures { get; set; }
+
     // The other companies in this customer's group, comma-separated — the choices the employee form
     // offers under «Sənəd üzrə şirkət» (Employee.PaperEmployer). Empty or null and that field falls
     // back to a plain text box, so a tenant that never sets this loses nothing.

@@ -311,8 +311,25 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("CheckOutAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("CheckOutFaceMatchScore")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CheckOutFaceMatchStatus")
+                        .HasColumnType("integer");
+
                     b.Property<bool?>("CheckOutMockLocation")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("CheckOutPhotoKey")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("CheckOutPhotoMissing")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime?>("CheckOutPhotoTakenAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("CheckoutReminderSentAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -844,10 +861,16 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.Property<int>("LateMinutes")
                         .HasColumnType("integer");
 
+                    b.Property<int>("LeaveMinutes")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("LocationId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("OvertimeMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PaidLeaveMinutes")
                         .HasColumnType("integer");
 
                     b.Property<int>("Status")
@@ -858,6 +881,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
+
+                    b.Property<int>("UnpaidLeaveMinutes")
+                        .HasColumnType("integer");
 
                     b.Property<int>("WorkedMinutes")
                         .HasColumnType("integer");
@@ -1404,6 +1430,77 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("GlobalAnnouncements");
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.HourlyLeave", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClientRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DecidedByEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("EndsAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsPaid")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Minutes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("RequestedByEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("StartsAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "EmployeeId", "ClientRequestId")
+                        .IsUnique()
+                        .HasFilter("\"ClientRequestId\" IS NOT NULL");
+
+                    b.HasIndex("TenantId", "EmployeeId", "Date");
+
+                    b.HasIndex("TenantId", "Status", "Date");
+
+                    b.ToTable("HourlyLeaves", (string)null);
                 });
 
             modelBuilder.Entity("AttendanceQR.Domain.Entities.JobPosition", b =>
@@ -2070,6 +2167,49 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.ToTable("OperatorProfiles");
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingCheckOutPhoto", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("NextAttemptUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UploadedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RecordId")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "NextAttemptUtc");
+
+                    b.ToTable("PendingCheckOutPhotos");
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingPhotoUpload", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2730,6 +2870,117 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.ToTable("ShiftPlanChangeItems");
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.SiteVisit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("AccuracyMeters")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime>("ClientReportedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ClientVisitId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("ClockAdjusted")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("FaceCheckAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("FaceCheckedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("FaceScore")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("FaceStatus")
+                        .HasColumnType("integer");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid?>("LocationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("LowAccuracy")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("MockLocation")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("NextFaceCheckAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("PhotoKey")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Review")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ReviewNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedByEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("StructureId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("SyncedLate")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("VisitedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("WasOffline")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "VisitedAtUtc");
+
+                    b.HasIndex("TenantId", "EmployeeId", "ClientVisitId")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "EmployeeId", "VisitedAtUtc");
+
+                    b.HasIndex("TenantId", "FaceStatus", "Review");
+
+                    b.HasIndex(new[] { "TenantId", "VisitedAtUtc" }, "IX_SiteVisits_NeedsReview")
+                        .HasFilter("\"Review\" = 0 AND \"FaceStatus\" <> 0 AND (\"FaceStatus\" <> 1 OR \"SyncedLate\")");
+
+                    b.ToTable("SiteVisits", (string)null);
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.Structure", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2885,6 +3136,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<string>("EnabledFeatures")
+                        .HasColumnType("text");
 
                     b.Property<string>("GroupCompanies")
                         .HasColumnType("text");
@@ -3341,6 +3595,21 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.HourlyLeave", b =>
+                {
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.JobPosition", b =>
                 {
                     b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
@@ -3548,6 +3817,15 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingCheckOutPhoto", b =>
+                {
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.PendingPhotoUpload", b =>
                 {
                     b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
@@ -3656,6 +3934,21 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("LocationId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.SiteVisit", b =>
+                {
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
                         .WithMany()

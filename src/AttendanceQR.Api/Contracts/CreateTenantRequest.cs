@@ -76,6 +76,11 @@ public record TenantPlanRequest(
     // when it passes — see Tenant.TrialEndsAtUtc.
     DateTime? TrialEndsAtUtc = null);
 
+/// <summary>Switch ONE opt-in feature (TenantFeatures.OptIn) on or off for a company. One key per call, so two
+/// operators changing different features at once cannot overwrite each other, and never part of
+/// <see cref="TenantPlanRequest"/>, whose full replace would let an older console switch these off.</summary>
+public record TenantFeatureRequest(bool Enabled = false);
+
 /// <summary>Mark a company's bill for a period paid/unpaid. Year/Month default to the current month;
 /// Amount defaults to the tenant's negotiated/ formula price.</summary>
 public record BillingMarkRequest(

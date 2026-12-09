@@ -15,9 +15,12 @@ import {
   type DeviceBinding,
   type InviteResult,
 } from '../../api/admin'
-import { getEmployeeAttendance, getPhotoUrl, adminUpdateRecord, adminCreateRecord, adminClearCheckout, adminDeleteRecord } from '../../api/attendance'
+import { getEmployeeAttendance, getCheckOutPhotoUrl, getPhotoUrl, adminUpdateRecord, adminCreateRecord, adminClearCheckout, adminDeleteRecord } from '../../api/attendance'
 import type { AttendanceRecord, PhotoUrlResponse } from '../../api/attendance'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
+import { ExitCheckTag } from '../../components/ExitCheckTag'
+import { exitCheckView } from '../../lib/exitSelfie'
+import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
@@ -123,8 +126,10 @@ export function EmployeeProfilePage() {
   // to the employees list. Same admin endpoints the list used.
   // Per-record selfie viewer — "Şəklə bax" on a row opens that day's check-in photo (vs the
   // reference) in the same modal the today board and photo audit use.
-  const [photoModal, setPhotoModal] = useState<{ title: string; photo: PhotoUrlResponse } | null>(null)
+  const [photoModal, setPhotoModal] = useState<{ title: string; photo: PhotoUrlResponse; caption?: string } | null>(null)
   const [photoBusyId, setPhotoBusyId] = useState<string | null>(null)
+  // «Çıxış selfisi»: whether the company has the exit face check on now — its exit photographs open only then.
+  const exitModuleOn = useCompanyFeature(COMPANY_FEATURE.ExitFaceCheck)
   const [editRecId, setEditRecId] = useState<string | null>(null)
   /** A correction to one's own day sent for a second approval — said, not shown as an error. */
   const [recNote, setRecNote] = useState<string | null>(null)
@@ -381,6 +386,30 @@ export function EmployeeProfilePage() {
     }
   }
 
+  /** «Çıxış selfisi»: a flagged exit's photograph beside the reference, in the same modal. */
+  async function viewExitPhoto(r: AttendanceRecord) {
+    setPhotoBusyId(`exit:${r.recordId}`)
+    setRecErr(null)
+    const { status, data } = await getCheckOutPhotoUrl(r.recordId)
+    setPhotoBusyId(null)
+    if (status === 200 && data && 'hasPhoto' in data && data.checkOutPhotoUrl) {
+      setPhotoModal({
+        title: `${emp?.fullName ?? ''} · ${fmtDate(r.attendanceDate)}`,
+        caption: 'Çıxış',
+        photo: {
+          hasPhoto: true,
+          checkInPhotoUrl: data.checkOutPhotoUrl,
+          checkInPhotoTakenAtUtc: data.checkOutPhotoTakenAtUtc,
+          referencePhotoUrl: data.referencePhotoUrl,
+          faceMatchScore: data.faceMatchScore,
+          faceMatchStatus: data.faceMatchStatus,
+        },
+      })
+    } else {
+      setRecErr(status === 410 ? 'Çıxış şəklinin saxlanma müddəti bitib' : 'Çıxış şəkli açılmadı')
+    }
+  }
+
   async function createRecord() {
     // The record keeps the date the shift BEGAN; only the check-out may fall on the next morning.
     // See manualRecordTimes — a night built from one date is what made this form refuse nights.
@@ -535,6 +564,10 @@ export function EmployeeProfilePage() {
                 <Stat label="Ödənişsiz" value={summary.unpaidDays ?? 0} metric="unpaid" open={openMetric} onOpen={setOpenMetric} />
               )}
               <Stat label="İcazə" value={summary.permissionDays} metric="permission" open={openMetric} onOpen={setOpenMetric} />
+              {/* Hourly leave, in hours, beside «Saat» — never inside it. Hidden at zero, like Ezamiyyət. */}
+              {(summary.hourlyLeaveHours ?? 0) > 0 && (
+                <Stat label="Saatlıq icazə" value={(summary.hourlyLeaveHours ?? 0).toFixed(1)} metric="hourlyLeave" open={openMetric} onOpen={setOpenMetric} />
+              )}
               {/* Apart from leave: on Ezamiyyət the person WAS working, away from a poster.
                   Folded into the leave figure, a driver on a month-long route read as a month
                   of annual holiday on their own card. Hidden at zero — most people never have one. */}
@@ -707,7 +740,18 @@ export function EmployeeProfilePage() {
                       </td>
                       <td data-label="Status"><RecordBadge r={r} /></td>
                       <td className="mono" data-label="Giriş">{fmtTime(r.checkInAtUtc)}</td>
-                      <td className="mono" data-label="Çıxış">{fmtTime(r.checkOutAtUtc)}</td>
+                      <td className="mono" data-label="Çıxış">
+                        {fmtTime(r.checkOutAtUtc)}
+                        {/* «Çıxış selfisi»: the exit's own face check — a missing selfie with its reason, never a tick. */}
+                        {r.checkOutAtUtc && !r.isFieldDay && (
+                          <ExitCheckTag
+                            status={r.checkOutFaceMatchStatus}
+                            score={r.checkOutFaceMatchScore}
+                            missing={r.checkOutPhotoMissing}
+                            moduleOn={exitModuleOn}
+                          />
+                        )}
+                      </td>
                       <td className="mono" data-label="Müddət">{r.checkInAtUtc && r.checkOutAtUtc ? fmtDuration(r.checkInAtUtc, r.checkOutAtUtc) : '—'}</td>
                       <td>
                         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
@@ -717,6 +761,15 @@ export function EmployeeProfilePage() {
                           {r.checkInAtUtc && !r.isFieldDay && mayViewPhotos && (
                             <button className="btn btn-sm" disabled={photoBusyId === r.recordId} onClick={() => void viewRecordPhoto(r)}>
                               <IconCamera /> {photoBusyId === r.recordId ? '…' : 'Şəklə bax'}
+                            </button>
+                          )}
+                          {/* Every exit whose selfie is in storage, whatever its verdict, while the company has the
+                              module on (owner, 08.12.2026) — the server checks the same, with the photo right and the
+                              scope. A photo past its retention answers «müddəti bitib». */}
+                          {!r.isFieldDay && mayViewPhotos
+                            && exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, !!r.hasCheckOutPhoto, exitModuleOn)?.canOpen && (
+                            <button className="btn btn-sm" disabled={photoBusyId === `exit:${r.recordId}`} onClick={() => void viewExitPhoto(r)}>
+                              <IconCamera /> {photoBusyId === `exit:${r.recordId}` ? '…' : 'Çıxış şəkli'}
                             </button>
                           )}
                           {/* Every control here addresses an AttendanceRecord by id. A field day has
@@ -819,6 +872,7 @@ export function EmployeeProfilePage() {
           checkInTakenAtUtc={photoModal.photo.checkInPhotoTakenAtUtc}
           faceMatchStatus={photoModal.photo.faceMatchStatus}
           faceMatchScore={photoModal.photo.faceMatchScore}
+          photoCaption={photoModal.caption}
           onClose={() => setPhotoModal(null)}
         />
       )}
@@ -862,7 +916,7 @@ const METRIC_LABEL: Record<string, string> = {
   workDays: 'İş günləri', hours: 'İş saatları', late: 'Gecikmələr',
   absent: 'Qayıb günləri', incomplete: 'Natamam günlər',
   leave: 'Məzuniyyət', sick: 'Xəstəlik', unpaid: 'Ödənişsiz məzuniyyət',
-  permission: 'İcazə', trip: 'Ezamiyyət',
+  permission: 'İcazə', trip: 'Ezamiyyət', hourlyLeave: 'Saatlıq icazə',
 }
 
 /**
@@ -893,6 +947,7 @@ function daysForMetric(days: EmployeeDay[], metric: string): EmployeeDay[] {
     // by `ofType`. Its type now travels on the row, which is the only thing separating it from an
     // ordinary Sunday.
     case 'rest': return days.filter((d) => d.status === 'DayOff' && d.leaveType === 'Rest')
+    case 'hourlyLeave': return days.filter((d) => (d.hourlyLeaveMinutes ?? 0) > 0)
     default: return []
   }
 }
@@ -903,6 +958,8 @@ function dayDetail(d: EmployeeDay, metric: string): string {
   if (metric === 'absent') return 'Giriş yoxdur'
   if (metric === 'incomplete') return `Giriş ${ci} · çıxış yoxdur`
   if (metric === 'hours') return `${ci}–${co} · ${(d.workedMinutes / 60).toFixed(1)} saat`
+  if (metric === 'hourlyLeave')
+    return `${ci}–${co} · işlənib ${(d.workedMinutes / 60).toFixed(1)} saat · icazə ${((d.hourlyLeaveMinutes ?? 0) / 60).toFixed(1)} saat`
   if (['leave', 'sick', 'unpaid', 'permission', 'trip', 'rest'].includes(metric))
     return leaveVisual(d.leaveType)?.label ?? (d.status === 'Permission' ? 'İcazə' : 'Məzuniyyət')
   return `${ci}–${co}`

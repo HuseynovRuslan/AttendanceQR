@@ -224,6 +224,21 @@ public class RecordDeleteScopeTests
     }
 
     [Fact]
+    public async Task The_exit_selfie_goes_with_the_record_too()
+    {
+        // «Çıxış selfisi» keeps the check-out's photograph under a key of its own; deleting the day must not orphan it.
+        using var h = new Harness();
+        var rec = h.Record(h.SameBranchEmployeeId, h.BranchA, TenantA, photoKey: "checkins/2026/09/01/x.webp");
+        rec.CheckOutPhotoKey = "checkins/2026/09/01/x-exit.webp";
+        h.Db.SaveChanges();
+
+        await h.AsAdmin.Delete(rec.Id, new AttendanceCorrectionRequest("Gecə növbəsinin səhv günü"));
+
+        Assert.Equal(new[] { "checkins/2026/09/01/x.webp", "checkins/2026/09/01/x-exit.webp" }, h.Photo.Deleted);
+        Assert.False(h.Exists(rec.Id));
+    }
+
+    [Fact]
     public async Task Deleting_writes_an_audit_line_that_says_what_was_removed()
     {
         // Once the row is gone this is the only place that says a day existed — so it has to carry the

@@ -51,13 +51,18 @@ public sealed class RequireFeatureFilter : IAsyncActionFilter
             return;
         }
 
-        // Tenants carries no query filter (it is the registry), so this reads the resolved tenant directly.
-        var disabledCsv = await _db.Tenants
+        // Tenants carries no query filter (it is the registry), so this reads the resolved tenant directly. Read on
+        // every request, never cached: switching a feature off in the console takes effect on the next call.
+        var flags = await _db.Tenants
             .Where(t => t.Id == _tenant.TenantId)
-            .Select(t => t.DisabledFeatures)
+            .Select(t => new { t.DisabledFeatures, t.EnabledFeatures })
             .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
 
-        if (!TenantFeatures.IsEnabled(disabledCsv, _featureKey))
+        // No row: an opt-out feature behaves as it always has (on), an opt-in one stays off — fail-closed.
+        var enabled = flags is null
+            ? !TenantFeatures.IsOptIn(_featureKey)
+            : TenantFeatures.IsEnabled(flags.DisabledFeatures, flags.EnabledFeatures, _featureKey);
+        if (!enabled)
         {
             context.Result = new ObjectResult(new { error = "FeatureDisabled", feature = _featureKey })
             {

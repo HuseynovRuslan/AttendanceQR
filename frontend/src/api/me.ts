@@ -31,6 +31,8 @@ export interface MyAccess {
   displayRole?: DisplayRole
   /** The company has a Structure Manager: its role pickers say Timekeeper. */
   roleHierarchy?: boolean
+  /** The company's opt-in features that are switched on (see lib/companyFeatures). */
+  features?: string[]
 }
 
 export function getMyAccess() {

@@ -70,6 +70,9 @@ export const PANEL_PAGES: PanelPage[] = [
   { path: 'shift-mismatch', label: 'Növbə uyğunsuzluğu', roles: BOTH, perms: ['schedules.view'] },
   { path: 'geofence-fit', label: 'Radius uyğunsuzluğu', roles: BOTH, perms: ['locations.view'] },
   { path: 'field-visits', label: 'Sahə ziyarətləri', roles: BOTH, perms: ['field_visits.view'] },
+  // «Ziyarətlər» — the opt-in site-visit module (position + live selfie), apart from the field tasks above. Same right;
+  // only companies that have it switched on see the row (AdminLayout), the server refuses the rest ([RequireFeature]).
+  { path: 'site-visits', label: 'Ziyarətlər', roles: BOTH, perms: ['field_visits.view'] },
   { path: 'tasks', label: 'Tapşırıqlar', roles: BOTH, perms: ['tasks.use'] },
 
   // ── People ─────────────────────────────────────────────────────────────────────────────────────
@@ -85,6 +88,9 @@ export const PANEL_PAGES: PanelPage[] = [
   // renders as "Qeyd yoxdur", a confident empty register rather than an error, and this is the
   // register that decides whether a day counts as unexcused absence.
   { path: 'leaves', label: 'Məzuniyyət / İcazə', roles: BOTH, perms: ['leaves.view'] },
+  // Hourly leave («saatlıq icazə»): the same register's right, read for the hours of one day. Only companies that have
+  // it switched on see the row (AdminLayout); the server refuses the rest ([RequireFeature]).
+  { path: 'hourly-leaves', label: 'Saatlıq icazələr', roles: BOTH, perms: ['leaves.view'] },
   { path: 'birthdays', label: 'Doğum günləri', roles: BOTH, perms: ['employees.view'] },
   { path: 'pin-resets', label: 'PIN sıfırlama', roles: BOTH, perms: ['employees.reset_pin'] },
   { path: 'device-changes', label: 'Cihazlar', roles: BOTH, perms: ['devices.view'] },

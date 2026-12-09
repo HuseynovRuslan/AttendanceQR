@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { getMyAccess, type MyAccess } from '../api/me'
+import { rememberCompanyFeatures } from '../lib/companyFeatures'
 import { useAuth } from './AuthContext'
 import type { Role } from '../lib/jwt'
 
@@ -31,7 +32,10 @@ export function AccessProvider({ children }: { children: ReactNode }) {
       .then((r) => {
         if (mine !== seq.current) return
         // A failure leaves the last good answer in place: a dropped request must not empty the menu.
-        if (r.status === 200 && r.data && 'panel' in r.data) setAccess(r.data)
+        if (r.status === 200 && r.data && 'panel' in r.data) {
+          setAccess(r.data)
+          if (Array.isArray(r.data.features)) rememberCompanyFeatures(r.data.features)
+        }
       })
       .catch(() => {})
       .finally(() => {
