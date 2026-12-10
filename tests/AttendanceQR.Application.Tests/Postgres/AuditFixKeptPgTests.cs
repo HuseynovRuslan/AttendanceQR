@@ -508,6 +508,120 @@ public class AuditFixKeptPgTests
         Assert.Equal(Selfie, kept[k2.Id].Photo);
     }
 
+    // ─── end to end: the scan path keeps it, the desk decides it (both halves of the fixes together) ─────────────
+
+    private const string ScanSelfie = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDA==";
+
+    private static object? Hint(object row, string name) => row.GetType().GetProperty(name)!.GetValue(row);
+
+    [PgFact]
+    public async Task S16_end_to_end_the_overtaken_night_arrival_is_kept_and_one_decision_makes_the_night_whole()
+    {
+        // The auditor's S16 through the real scan path and the real desk: a night worker (20:00–08:00) whose 19:50
+        // arrival waited in the phone's queue while the 08:05 exit went out live.
+        await using var rig = await PgScanRig.CreateAsync();
+        var admin = await AddAdminAsync(rig);
+        await ShiftAsync(rig, new TimeOnly(20, 0), new TimeOnly(8, 0));
+
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", PgScanRig.Action(await rig.Controller(db, Utc(Next, 8, 5)).Scan(rig.Scan(Guid.NewGuid()))));
+        IActionResult queued;
+        await using (var db = rig.Db())
+            queued = await rig.Controller(db, Utc(Next, 8, 6)).Scan(
+                rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Utc(Day, 19, 50), photoBase64: ScanSelfie));
+        Assert.Equal((409, "OutOfOrder", (object?)true, (object?)KeptScanReason.OutOfOrder),
+            (Status(queued), PgScanRig.Error(queued), PgScanRig.Field(queued, "kept"), PgScanRig.Field(queued, "keptReason")));
+        Guid morningId;
+        await using (var check = rig.Db())
+            morningId = (await check.AttendanceRecords.AsNoTracking().SingleAsync(r => r.EmployeeId == rig.EmployeeId)).Id;
+
+        // The desk offers the one-click decision — and not «move the arrival», twelve hours away.
+        object row;
+        await using (var db = rig.Db())
+            row = Assert.Single(Rows(await Desk(db, admin, Utc(Next, 9)).KeptScans()));
+        Assert.Equal((true, false, (object?)morningId),
+            ((bool)Hint(row, "canCheckInAndOut")!, (bool)Hint(row, "canCheckIn")!, Hint(Hint(row, "related")!, "recordId")));
+
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await Desk(db, admin, Utc(Next, 9)).KeptScanDecision((Guid)Hint(row, "keptScanId")!,
+                new KeptScanDecisionRequest(KeptScanDecisionRequest.CheckInAndOut, null, "Axşam gəlib, səhər çıxıb")));
+
+        Guid nightId;
+        await using (var check = rig.Db())
+        {
+            var records = await check.AttendanceRecords.AsNoTracking().Where(r => r.EmployeeId == rig.EmployeeId).ToListAsync();
+            var night = Assert.Single(records, r => r.VoidedAtUtc == null);
+            nightId = night.Id;
+            Assert.Equal((Day, (DateTime?)Utc(Day, 19, 50), (DateTime?)Utc(Next, 8, 5)),
+                (night.AttendanceDate, night.CheckInAtUtc, night.CheckOutAtUtc));
+            var aside = Assert.Single(records, r => r.VoidedAtUtc != null);
+            Assert.Equal((morningId, (Guid?)admin), (aside.Id, aside.VoidedByEmployeeId));
+            var kept = await check.KeptScans.AsNoTracking().SingleAsync();
+            Assert.Equal((KeptScanResolution.CheckInAndOut, (Guid?)night.Id), (kept.Resolution, kept.ResultRecordId));
+            Assert.Equal(night.Id, (await check.PendingPhotoUploads.IgnoreQueryFilters().AsNoTracking().SingleAsync()).RecordId);
+        }
+
+        // That evening the next night starts as any night does, and closes in the morning.
+        await using (var db = rig.Db())
+            Assert.Equal("CheckIn", PgScanRig.Action(await rig.Controller(db, Utc(Next, 19, 55)).Scan(rig.Scan(Guid.NewGuid()))));
+        await using (var db = rig.Db())
+            Assert.Equal("CheckOut", PgScanRig.Action(await rig.Controller(db, Utc(Next.AddDays(1), 8, 2)).Scan(rig.Scan(Guid.NewGuid()))));
+        await using (var check = rig.Db())
+        {
+            var live = await check.AttendanceRecords.AsNoTracking()
+                .Where(r => r.EmployeeId == rig.EmployeeId && r.VoidedAtUtc == null).OrderBy(r => r.CheckInAtUtc).ToListAsync();
+            Assert.Equal(new[] { nightId, live[1].Id }, live.Select(r => r.Id).ToArray());
+            Assert.Equal((Next, (DateTime?)Utc(Next.AddDays(1), 8, 2)), (live[1].AttendanceDate, live[1].CheckOutAtUtc));
+        }
+    }
+
+    [PgFact]
+    public async Task AUD22_end_to_end_the_first_deferred_exit_chosen_on_the_review_carries_its_accuracy_and_mock_mark()
+    {
+        // A 24-hour duty 08:00–07:59 on a one-on, two-off rotation from Day; the scan the next day after noon is past the
+        // handover margin, so the scan path defers it (AfterHandover) — and now keeps what it carried (AUD-22).
+        await using var rig = await PgScanRig.CreateAsync();
+        var admin = await AddAdminAsync(rig);
+        await using (var db = rig.Db())
+        {
+            var location = await db.Locations.SingleAsync(l => l.Id == rig.LocationId);
+            (location.ShiftStart, location.ShiftEnd, location.WorkDaysMask) = (new TimeOnly(8, 0), new TimeOnly(7, 59), 127);
+            var e = await db.Employees.SingleAsync(x => x.Id == rig.EmployeeId);
+            (e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor) = (3, 1, Day);
+            await db.SaveChangesAsync();
+        }
+        // 08:45 — so the chosen 12:30 next day stays inside the 28 hours a hand-typed stretch may run (ManualTimeRules).
+        var record = await AddRecordAsync(rig, Day, Utc(Day, 8, 45));
+
+        await using (var db = rig.Db())
+            Assert.Equal(AttendanceReview.CheckOutDeferred, PgScanRig.Action(await rig.Controller(db, Utc(Next, 12, 30)).Scan(
+                rig.Scan(Guid.NewGuid(), photoBase64: ScanSelfie) with { Accuracy = 12, MockLocation = true })));
+        await using (var db = rig.Db())
+            Assert.Equal(AttendanceReview.CheckOutDeferred, PgScanRig.Action(await rig.Controller(db, Utc(Next, 12, 50)).Scan(
+                rig.Scan(Guid.NewGuid()) with { Accuracy = 40 })));
+
+        // The review: the first time proposed is chosen.
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await Desk(db, admin, Utc(Next, 14)).ResolveReview(record.Id,
+                new ReviewDecisionRequest(ReviewDecisionRequest.CheckOut, Utc(Next, 12, 30), "12:30-da çıxıb")));
+
+        await using (var check = rig.Db())
+        {
+            var closed = await check.AttendanceRecords.AsNoTracking().SingleAsync(r => r.Id == record.Id);
+            Assert.Equal(((DateTime?)Utc(Next, 12, 30), (int?)12, (bool?)true),
+                (closed.CheckOutAtUtc, closed.CheckOutAccuracyMeters, closed.CheckOutMockLocation));
+            Assert.NotNull(closed.ReviewResolvedAtUtc);
+            var kept = await check.KeptScans.AsNoTracking().OrderBy(k => k.ScanAtUtc).ToListAsync();
+            Assert.Equal(2, kept.Count);
+            Assert.Equal((KeptScanReason.CheckOutDeferred, KeptScanResolution.CheckOut, (Guid?)record.Id),
+                (kept[0].Reason, kept[0].Resolution, kept[0].ResultRecordId));
+            Assert.Null(kept[0].Photo);
+            // The later candidate is still in front of a person, with its own evidence.
+            Assert.Equal((KeptScanReason.DeferredAgain, (DateTime?)null, (int?)40),
+                (kept[1].Reason, kept[1].ResolvedAtUtc, kept[1].AccuracyMeters));
+        }
+    }
+
     // ─── stubs ────────────────────────────────────────────────────────────────────────────────────────
 
     private sealed class FixedClock(DateTime utcNow) : TimeProvider
