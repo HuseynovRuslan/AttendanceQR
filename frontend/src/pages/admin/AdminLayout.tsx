@@ -64,7 +64,7 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/daily-report': { title: 'Rəhbərlik hesabatı', sub: 'Gündəlik davamiyyət xülasəsi Telegram-a — PDF və link' },
   '/admin/my-leaves': { title: 'Məzuniyyət / İcazə', sub: 'Öz işçiləriniz üçün icazə və məzuniyyət' },
   '/admin/hourly-leaves': { title: 'Saatlıq icazələr', sub: 'İş günü ərzində bir neçə saatlıq icazə müraciətləri və qərarlar' },
-  '/admin/site-visits': { title: 'Ziyarətlər', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
+  '/admin/site-visits': { title: 'Ziyarət qeydləri', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
   '/admin/positions': { title: 'Vəzifələr', sub: 'İşçi əlavə edərkən seçilən vəzifələrin siyahısı' },
   '/admin/access': { title: 'Səlahiyyətlər', sub: 'Kimə hansı rol, harada — verilən hüquq növbəti açılışdan qüvvədədir' },
   '/admin/approvals': { title: 'Təsdiq mərkəzi', sub: 'Müraciətlər, qərarlar və onların tarixçəsi' },
@@ -249,8 +249,8 @@ function AdminLayoutFrame() {
         // Admin + Manager (no gate) — the endpoints enforce the role.
         { to: '/admin/field-visits', label: 'Sahə ziyarətləri', Icon: IconMapPin },
         // Opt-in: a site visit recorded by the visitor (position + live selfie) — apart from the field tasks above. Its own
-        // icon: two pins one under the other, «Sahə ziyarətləri» and «Ziyarətlər», read as the same screen twice.
-        ...(siteVisitsOn ? [{ to: '/admin/site-visits', label: 'Ziyarətlər', Icon: IconCamera }] : []),
+        // icon: two pins one under the other, «Sahə ziyarətləri» and «Ziyarət qeydləri», read as the same screen twice.
+        ...(siteVisitsOn ? [{ to: '/admin/site-visits', label: 'Ziyarət qeydləri', Icon: IconCamera }] : []),
         { to: '/admin/problems', label: 'Problemlər', Icon: IconAlert },
         // Manager too, and scoped to their branches by the endpoint: a wrong shift is fixed by
         // whoever knows when the crew actually works, which is the branch manager.
