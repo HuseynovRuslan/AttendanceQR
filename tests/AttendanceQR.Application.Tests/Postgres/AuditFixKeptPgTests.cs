@@ -622,6 +622,90 @@ public class AuditFixKeptPgTests
         }
     }
 
+    // ─── independent review of 10.12.2026 ────────────────────────────────────────────────────────────
+
+    private static async Task<IActionResult> ScanAsync(PgScanRig rig, DateTime serverUtc, DateTime? takenUtc = null)
+    {
+        await using var db = rig.Db();
+        return await rig.Controller(db, serverUtc).Scan(
+            rig.Scan(Guid.NewGuid(), offline: takenUtc is not null, takenUtc: takenUtc));
+    }
+
+    [PgFact]
+    public async Task An_after_midnight_arrival_the_live_exit_overtook_is_kept_under_last_night_and_decided_into_it()
+    {
+        // 22:00–06:00. The 00:30 arrival waits in the phone's queue; the 06:10 exit goes out live, finds no night open and,
+        // in the night's second half, opens the morning. Sent in order the 00:30 was last night's arrival — so it is kept
+        // under last night, and «Gəliş idi» writes last night, not a stretch on the morning after (Qayıb on the night).
+        await using var rig = await PgScanRig.CreateAsync();
+        var admin = await AddAdminAsync(rig);
+        await ShiftAsync(rig, new TimeOnly(22, 0), new TimeOnly(6, 0));
+
+        Assert.Equal("CheckIn", PgScanRig.Action(await ScanAsync(rig, Utc(Next, 6, 10))));
+        var queued = await ScanAsync(rig, Utc(Next, 6, 11), Utc(Next, 0, 30));
+        Assert.Equal(("OutOfOrder", (object?)true), (PgScanRig.Error(queued), PgScanRig.Field(queued, "kept")));
+        await using (var check = rig.Db())
+        {
+            var kept = await check.KeptScans.AsNoTracking().SingleAsync();
+            Assert.Equal((KeptScanReason.OutOfOrder, Day, Utc(Next, 0, 30)), (kept.Reason, kept.AttendanceDate, kept.ScanAtUtc));
+        }
+
+        object row;
+        await using (var db = rig.Db())
+            row = Assert.Single(Rows(await Desk(db, admin, Utc(Next, 9)).KeptScans()));
+        Assert.True((bool)Hint(row, "canCheckInAndOut")!);
+        await using (var db = rig.Db())
+            Assert.IsType<OkObjectResult>(await Desk(db, admin, Utc(Next, 9)).KeptScanDecision((Guid)Hint(row, "keptScanId")!,
+                new KeptScanDecisionRequest(KeptScanDecisionRequest.CheckInAndOut, null, "Gecə 00:30-da gəlib")));
+
+        await using (var check = rig.Db())
+        {
+            var records = await check.AttendanceRecords.AsNoTracking().Where(r => r.EmployeeId == rig.EmployeeId).ToListAsync();
+            var night = Assert.Single(records, r => r.VoidedAtUtc == null);
+            Assert.Equal((Day, (DateTime?)Utc(Next, 0, 30), (DateTime?)Utc(Next, 6, 10)),
+                (night.AttendanceDate, night.CheckInAtUtc, night.CheckOutAtUtc));
+            Assert.Equal(Next, Assert.Single(records, r => r.VoidedAtUtc != null).AttendanceDate);
+        }
+    }
+
+    [PgFact]
+    public async Task A_queued_evening_arrival_on_a_day_with_an_open_stretch_and_an_open_morning_after_closes_nothing()
+    {
+        // 20:00–08:00. The day already holds an open stretch (a morning written from a night's exit, not decided yet) and
+        // the next morning holds an open one too. The queued 19:50 arrival sent after that next morning is kept beside it —
+        // it no longer closes the day's open stretch as «08:05 → 19:50».
+        await using var rig = await PgScanRig.CreateAsync();
+        await ShiftAsync(rig, new TimeOnly(20, 0), new TimeOnly(8, 0));
+        var stray = await AddRecordAsync(rig, Day, Utc(Day, 8, 5));
+        var morning = await AddRecordAsync(rig, Next, Utc(Next, 8, 5));
+
+        var queued = await ScanAsync(rig, Utc(Next, 8, 6), Utc(Day, 19, 50));
+
+        Assert.Equal(("OutOfOrder", (object?)KeptScanReason.OutOfOrder), (PgScanRig.Error(queued), PgScanRig.Field(queued, "keptReason")));
+        await using var check = rig.Db();
+        var records = await check.AttendanceRecords.AsNoTracking().Where(r => r.EmployeeId == rig.EmployeeId).ToListAsync();
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Null(r.CheckOutAtUtc));
+        Assert.Contains(records, r => r.Id == stray.Id);
+        Assert.Equal(morning.Id, (await check.KeptScans.AsNoTracking().SingleAsync()).RelatedRecordId);
+    }
+
+    [PgFact]
+    public async Task The_one_click_arrival_and_exit_is_not_offered_for_a_scan_within_the_hour_before_the_arrival()
+    {
+        // 07:55 queued, 08:10 live: the 07:55 is most likely the arrival itself — «Giriş et» is offered, not «Gəliş idi»,
+        // whose one click would close the live stretch at 08:10.
+        await using var rig = await PgScanRig.CreateAsync();
+        var admin = await AddAdminAsync(rig);
+        await ShiftAsync(rig, new TimeOnly(9, 0), new TimeOnly(18, 0));
+        Assert.Equal("CheckIn", PgScanRig.Action(await ScanAsync(rig, Utc(Day, 8, 10))));
+        Assert.Equal("OutOfOrder", PgScanRig.Error(await ScanAsync(rig, Utc(Day, 8, 20), Utc(Day, 7, 55))));
+
+        await using var db = rig.Db();
+        var row = Assert.Single(Rows(await Desk(db, admin, Utc(Day, 9)).KeptScans()));
+        Assert.Equal((true, false), ((bool)Hint(row, "canCheckIn")!, (bool)Hint(row, "canCheckInAndOut")!));
+    }
+
     // ─── stubs ────────────────────────────────────────────────────────────────────────────────────────
 
     private sealed class FixedClock(DateTime utcNow) : TimeProvider

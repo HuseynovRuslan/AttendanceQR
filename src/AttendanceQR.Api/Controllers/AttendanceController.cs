@@ -1338,6 +1338,13 @@ public class AttendanceController : ControllerBase
 
         if (record.CheckOutAtUtc is null)
         {
+            // The same queued evening arrival, on a day that still holds an open stretch — yesterday's night kept the same
+            // way, its morning not decided yet. Neither that stretch's exit nor a night opened beside tomorrow's open morning
+            // (AUD-03, the second night in a row with no signal — independent review of 10.12.2026).
+            if (request.Offline && nowLocal.Hour >= NightScanRules.MorningBefore
+                && await QueuedNightOvertakenAsync(employee, location, shift, today, nowUtc) is { } overtookNight)
+                return await OutOfOrderAsync(overtookNight, nowUtc, overtookNight.CheckInAtUtc!.Value, ip);
+
             // The evening arrival of a night worker is an ARRIVAL — even when a stray open record is
             // sitting there from this morning.
             //
@@ -1382,8 +1389,12 @@ public class AttendanceController : ControllerBase
             // minus sign fell into the double-tap test below, and «TooSoonToCheckOut» is what the phone
             // files as «already recorded»: the earlier arrival and its selfie were dropped in silence,
             // and the person stayed late on the tabel. See OutOfOrderAsync.
+            // Kept under the day it would have been filed under had it come in order: an after-midnight arrival in the
+            // first half of last night's shift is last night's (LastNightsArrivalDayAsync), so the decision that makes it
+            // the arrival writes that night, not this morning (independent review of 10.12.2026).
             if (request.Offline && record.CheckInAtUtc is DateTime openedAt && nowUtc < openedAt)
-                return await OutOfOrderAsync(record, nowUtc, openedAt, ip);
+                return await OutOfOrderAsync(record, nowUtc, openedAt, ip,
+                    await LastNightsArrivalDayAsync(employee, location, shift, today, nowLocal));
 
             // Reject an accidental rapid second scan instead of checking the employee straight back
             // out. A genuine check-out is many minutes/hours later; a scan seconds after check-in is
@@ -1525,13 +1536,14 @@ public class AttendanceController : ControllerBase
     /// arrival — and a person makes it the arrival with one decision, or dismisses it; it can decide whether somebody
     /// was late. The audit line carries both times, in Baku.
     /// </summary>
-    private async Task<IActionResult> OutOfOrderAsync(AttendanceRecord related, DateTime scanUtc, DateTime recordedUtc, string? ip)
+    private async Task<IActionResult> OutOfOrderAsync(AttendanceRecord related, DateTime scanUtc, DateTime recordedUtc, string? ip,
+        DateOnly? day = null)
     {
         var scan = TimeZoneInfo.ConvertTimeFromUtc(scanUtc, _timeZone);
         var recorded = TimeZoneInfo.ConvertTimeFromUtc(recordedUtc, _timeZone);
         var detail = string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"skan {scan:dd.MM HH:mm}, qeyddəki giriş {recorded:HH:mm}");
-        var (kept, answer) = await KeepScanAsync(KeptScanReason.OutOfOrder, related, scanUtc, detail, ip);
+        var (kept, answer) = await KeepScanAsync(KeptScanReason.OutOfOrder, related, scanUtc, detail, ip, day);
         if (answer is not null)
             return answer;
         return Conflict(new
@@ -1680,11 +1692,11 @@ public class AttendanceController : ControllerBase
     /// the ledger answers before the scan reaches here.
     /// </summary>
     private async Task<(KeptScan? Kept, IActionResult? Answer)> KeepScanAsync(
-        string reason, AttendanceRecord? related, DateTime nowUtc, string detail, string? ip)
+        string reason, AttendanceRecord? related, DateTime nowUtc, string detail, string? ip, DateOnly? day = null)
     {
         var (request, employee, _, _, _) = _scan
             ?? throw new InvalidOperationException("A scan is kept only once it is known who, where and when");
-        var kept = StageKeptScan(reason, related, nowUtc);
+        var kept = StageKeptScan(reason, related, nowUtc, day);
         var ledger = StageLedgerRow(request.ClientScanId, employee.Id, KeptForReview, related?.Id, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.ScanKeptForReview,
             AttendanceQR.Domain.SafeText.Truncate($"Kept|{reason}|{detail}", 1000), ip);
@@ -1709,7 +1721,7 @@ public class AttendanceController : ControllerBase
     }
 
     /// <summary>The kept row for this request's scan, added to the next save (not saved here).</summary>
-    private KeptScan StageKeptScan(string reason, AttendanceRecord? related, DateTime nowUtc)
+    private KeptScan StageKeptScan(string reason, AttendanceRecord? related, DateTime nowUtc, DateOnly? day = null)
     {
         var (request, employee, location, qrless, serverNow) = _scan
             ?? throw new InvalidOperationException("A scan is kept only once it is known who, where and when");
@@ -1717,7 +1729,7 @@ public class AttendanceController : ControllerBase
         {
             EmployeeId = employee.Id,
             LocationId = location.Id,
-            AttendanceDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone)),
+            AttendanceDate = day ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone)),
             ScanAtUtc = nowUtc,
             ReceivedAtUtc = serverNow,
             Offline = request.Offline,
@@ -1973,6 +1985,30 @@ public class AttendanceController : ControllerBase
         if (answer is not null)
             return answer;
         return Conflict(new { error = "OutOfOrder", kept = true, keptScanId = kept!.Id, keptReason = reason, scanAtUtc = nowUtc });
+    }
+
+    /// <summary>
+    /// Last night's date when a scan taken at <paramref name="nowLocal"/> on <paramref name="today"/> would have been last
+    /// night's arrival had it come in order — the very rule the scan path files such an arrival by (the after-midnight
+    /// branch: NightScanRules.MayBeArrivalForLastNightsShift and LastNightIsFreeAsync); otherwise null. For a queued scan
+    /// kept beside a stretch it came before (OutOfOrderAsync): a 00:30 arrival for a 22:00 shift, sent after the 06:10 exit
+    /// went out live and opened this morning, belongs to last night, and so does the stretch a person makes of it
+    /// (independent review of 10.12.2026). Reads nothing for a scan from noon on.
+    /// </summary>
+    private async Task<DateOnly?> LastNightsArrivalDayAsync(
+        Employee employee, Location location, EffectiveShift shift, DateOnly today, DateTime nowLocal)
+    {
+        if (nowLocal.Hour >= NightScanRules.MorningBefore)
+            return null;
+        var yesterday = today.AddDays(-1);
+        var nightShift = await ResolveShiftAsync(employee, location, yesterday);
+        var (nightStart, nightEnd) = nightShift.HoursOn(yesterday);
+        return NightScanRules.MayBeArrivalForLastNightsShift(
+                   TimeOnly.FromDateTime(nowLocal), nightShift.IsWorkingDay(yesterday), nightStart, nightEnd,
+                   shift.IsWorkingDay(today), shift.HoursOn(today).Start)
+               && await LastNightIsFreeAsync(employee, yesterday)
+            ? yesterday
+            : null;
     }
 
     /// <summary>

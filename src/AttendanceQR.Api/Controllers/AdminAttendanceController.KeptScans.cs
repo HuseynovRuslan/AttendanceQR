@@ -107,8 +107,11 @@ public partial class AdminAttendanceController
                 canCheckIn = live && x.ScanAtUtc < rec!.CheckInAtUtc && rec.CheckInAtUtc - x.ScanAtUtc < EarlierArrivalHint,
                 canCheckOut = live && x.ScanAtUtc > rec!.CheckInAtUtc && x.ScanAtUtc != rec.CheckOutAtUtc,
                 // The arrival of the OPEN stretch it came before, whose recorded arrival was its exit — a queued 08:55 the live
-                // 18:05 exit overtook and was written as an arrival — within one stretch's reach (AUD-14).
+                // 18:05 exit overtook and was written as an arrival — within one stretch's reach (AUD-14). Not
+                // for a scan within the hour before it — that one is most likely the arrival itself («Giriş et», canCheckIn), and
+                // one click here would close the live stretch at its arrival (independent review of 10.12.2026).
                 canCheckInAndOut = live && rec!.CheckOutAtUtc == null && x.ScanAtUtc < rec.CheckInAtUtc
+                                   && rec.CheckInAtUtc - x.ScanAtUtc >= EarlierArrivalHint
                                    && rec.CheckInAtUtc - x.ScanAtUtc <= ManualTimeRules.MaxSpan,
                 // The same rule the write applies (KeptScanDecision → CorrectorAsync), so the screen can say who must decide.
                 decidable = x.EmployeeId != me
