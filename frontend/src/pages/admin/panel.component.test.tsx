@@ -387,7 +387,7 @@ describe('an opt-in module in the menu', () => {
       ['Manager', LEGACY_MANAGER, 'Filial meneceri (köhnə qayda)', 'legacy_manager', 'Branch'],
     ] as const) {
       const { container } = await renderPanel(role, access(role, [...perms], name, template, [B1], scope))
-      await waitFor(() => expect(visitsLink(container)?.textContent).toBe('Ziyarətlər2'))
+      await waitFor(() => expect(visitsLink(container)?.textContent).toBe('Ziyarət qeydləri2'))
       // The old field-task screen is untouched and stays where it was.
       expect(sidebar(container).links).toContain('Sahə ziyarətləri')
       cleanup()

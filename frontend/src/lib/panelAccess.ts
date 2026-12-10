@@ -72,7 +72,7 @@ export const PANEL_PAGES: PanelPage[] = [
   { path: 'field-visits', label: 'Sahə ziyarətləri', roles: BOTH, perms: ['field_visits.view'] },
   // «Ziyarətlər» — the opt-in site-visit module (position + live selfie), apart from the field tasks above. Same right;
   // only companies that have it switched on see the row (AdminLayout), the server refuses the rest ([RequireFeature]).
-  { path: 'site-visits', label: 'Ziyarətlər', roles: BOTH, perms: ['field_visits.view'] },
+  { path: 'site-visits', label: 'Ziyarət qeydləri', roles: BOTH, perms: ['field_visits.view'] },
   { path: 'tasks', label: 'Tapşırıqlar', roles: BOTH, perms: ['tasks.use'] },
 
   // ── People ─────────────────────────────────────────────────────────────────────────────────────

@@ -48,7 +48,7 @@ public static class TenantFeatures
     /// <summary>Every opt-IN feature, with its label and a one-line description for the super-admin UI.</summary>
     public static readonly IReadOnlyList<(string Key, string Label, string Description)> OptIn = new[]
     {
-        (SiteVisits, "Sahə ziyarəti", "İşçi ziyarəti selfi (üz yoxlaması) və GPS ilə qeyd edir. Davamiyyətə təsir etmir."),
+        (SiteVisits, "Ziyarət qeydləri", "İşçi ziyarəti selfi (üz yoxlaması) və GPS ilə qeyd edir. Davamiyyətə təsir etmir."),
         (HourlyLeave, "Saatlıq icazə", "İşçi bir neçə saatlıq icazə istəyir, səlahiyyətli rəhbər təsdiqləyir."),
         (ExitFaceCheck, "Çıxışda üz yoxlaması", "İşdən çıxışda da selfi çəkilir və üz yoxlanılır."),
     };

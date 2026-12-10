@@ -270,7 +270,7 @@ export function MenuPage() {
         {/* Company opt-in: only where the operator switched hourly leave on for this company. */}
         {hourlyLeaveOn && <MenuRow to="/hourly-leave" Icon={IconClock} label="Saatlıq icazə" />}
         {/* Company opt-in: a visit to a client or a site — position + live selfie, separate from «Səyyar». */}
-        {siteVisitsOn && <MenuRow to="/site-visits" Icon={IconMapPin} label="Ziyarətlər" />}
+        {siteVisitsOn && <MenuRow to="/site-visits" Icon={IconMapPin} label="Ziyarət qeydləri" />}
         <MenuRow to="/stats" Icon={IconClock} label="Skan tarixçəsi" />
         {/* This device's push and, for whoever may see others' attendance, which check-ins, check-outs and late
             arrivals they hear about — a page of its own, no longer a faint line under the menu. */}
