@@ -860,6 +860,25 @@ public class AttendanceController : ControllerBase
     /// </summary>
     private (ScanRequest Request, Employee Employee, Location Location, bool Qrless, DateTime ServerNow)? _scan;
 
+    /// <summary>
+    /// Set when this request's scan was kept and the selfie it carried was NOT stored with it — why (KeptScanBudget
+    /// .PhotoLimit / PhotoTooLarge / PhotoUnreadable). The answer then says so (<see cref="WithPhotoNotKept"/>). Set only once
+    /// the kept row is saved.
+    /// </summary>
+    private string? _keptPhotoNotKept;
+
+    /// <summary>The scan's answer with «photoKept: false» and why beside what it already says — every phone reads the
+    /// answer's own fields as before and ignores these two.</summary>
+    private static IActionResult WithPhotoNotKept(IActionResult answer, string why)
+    {
+        if (answer is not ObjectResult { Value: { } value } result)
+            return answer;
+        var body = value.GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue(value));
+        body["photoKept"] = false;
+        body["photoNotKept"] = why;
+        return new ObjectResult(body) { StatusCode = result.StatusCode };
+    }
+
     /// <summary>What the ledger records a kept scan as — its replay is answered «recorded», with this (≤ 16 characters).</summary>
     internal const string KeptForReview = "KeptForReview";
 
@@ -901,7 +920,25 @@ public class AttendanceController : ControllerBase
         {
             var answer = await ScanAsync(request, employeeId, ip);
             await _scanWork.CommitAsync();
-            return answer;
+            // A kept scan whose selfie was not stored is never answered as if it had been (YENİ-1).
+            return _keptPhotoNotKept is { } why ? WithPhotoNotKept(answer, why) : answer;
+        }
+        catch (KeptScanLimitException limit)
+        {
+            // YENİ-1: this person already has KeptScanBudget.MaxPerWindow kept scans within KeptScanBudget.Window. Nothing
+            // of this scan is written — the transaction is rolled back below — and the answer is one the phone keeps the
+            // scan on and sends again, with its own time, position and selfie, so a real scan is never lost to the bound,
+            // nor told it was recorded. Which status: a LIVE scan gets 503, which every app (and the 4960d50 bundle) puts
+            // in its queue as if the network had dropped. A scan sent FROM the queue gets 507 instead — a 503 there stops
+            // the drain for every profile on the phone, a crew phone's other workers included, while any other 5xx holds
+            // only this person's own taps (in order) and retries them; the oldest kept scan leaves the window before the
+            // phone's hour of patience is up, and the scan gets in. Retry-After says when.
+            var seconds = (int)Math.Clamp(Math.Ceiling(limit.RetryAfter.TotalSeconds), 1, KeptScanBudget.Window.TotalSeconds);
+            Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var status = request.Offline ? StatusCodes.Status507InsufficientStorage : StatusCodes.Status503ServiceUnavailable;
+            _logger.LogWarning("Scan of {EmployeeId}: {Max} kept scans within {Minutes} min; nothing kept, answered {Status}",
+                employeeId, KeptScanBudget.MaxPerWindow, KeptScanBudget.Window.TotalMinutes, status);
+            return StatusCode(status, new { error = "KeptScanLimit", retryAfterSeconds = seconds });
         }
         catch (Exception ex) when (DbWaits.IsLockTimeout(ex))
         {
@@ -1696,10 +1733,10 @@ public class AttendanceController : ControllerBase
     {
         var (request, employee, _, _, _) = _scan
             ?? throw new InvalidOperationException("A scan is kept only once it is known who, where and when");
-        var kept = StageKeptScan(reason, related, nowUtc, day);
+        var (kept, photoNotKept) = await StageKeptScanAsync(reason, related, nowUtc, day);
         var ledger = StageLedgerRow(request.ClientScanId, employee.Id, KeptForReview, related?.Id, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.ScanKeptForReview,
-            AttendanceQR.Domain.SafeText.Truncate($"Kept|{reason}|{detail}", 1000), ip);
+            AttendanceQR.Domain.SafeText.Truncate($"Kept|{reason}|{detail}{PhotoNotKeptNote(photoNotKept)}", 1000), ip);
         try
         {
             await _db.SaveChangesAsync();
@@ -1717,14 +1754,53 @@ public class AttendanceController : ControllerBase
             throw;
         }
         await CommitScanWorkAsync();
+        _keptPhotoNotKept = photoNotKept;
         return (kept, null);
     }
 
-    /// <summary>The kept row for this request's scan, added to the next save (not saved here).</summary>
-    private KeptScan StageKeptScan(string reason, AttendanceRecord? related, DateTime nowUtc, DateOnly? day = null)
+    /// <summary>The audit line's note that a kept scan's selfie was not stored, and why («» when it was, or none came).</summary>
+    private static string PhotoNotKeptNote(string? why) => why switch
+    {
+        null => "",
+        KeptScanBudget.PhotoLimit => $"|şəkil saxlanılmadı: qərar gözləyən {KeptScanBudget.MaxWaitingPhotos} şəkil həddi",
+        KeptScanBudget.PhotoTooLarge => $"|şəkil saxlanılmadı: {KeptScanBudget.MaxPhotoBytes / 1024} KB-dan böyükdür",
+        _ => "|şəkil saxlanılmadı: oxunmadı",
+    };
+
+    /// <summary>
+    /// The kept row for this request's scan, added to the next save (not saved here) — within the person's budget
+    /// (KeptScanBudget, independent re-audit 10.12.2026, YENİ-1), counted here under the person's scan lock, so scans sent
+    /// side by side are counted one after another. Throws <see cref="KeptScanLimitException"/>, before anything is staged,
+    /// when the person already has KeptScanBudget.MaxPerWindow kept scans within its window. Returns, beside the row, why the
+    /// selfie the scan carried was not stored with it, if it was not.
+    /// </summary>
+    private async Task<(KeptScan Kept, string? PhotoNotKept)> StageKeptScanAsync(
+        string reason, AttendanceRecord? related, DateTime nowUtc, DateOnly? day = null)
     {
         var (request, employee, location, qrless, serverNow) = _scan
             ?? throw new InvalidOperationException("A scan is kept only once it is known who, where and when");
+
+        var since = serverNow - KeptScanBudget.Window;
+        var recent = _db.KeptScans.Where(k => k.EmployeeId == employee.Id && k.ReceivedAtUtc > since);
+        if (await recent.CountAsync() >= KeptScanBudget.MaxPerWindow)
+            throw new KeptScanLimitException(await recent.MinAsync(k => k.ReceivedAtUtc) + KeptScanBudget.Window - serverNow);
+
+        byte[]? photo = null;
+        string? photoNotKept = null;
+        if (!string.IsNullOrWhiteSpace(request.PhotoBase64))
+        {
+            var waitingPhotos = await _db.KeptScans.CountAsync(
+                k => k.EmployeeId == employee.Id && k.ResolvedAtUtc == null && k.Photo != null);
+            if (waitingPhotos >= KeptScanBudget.MaxWaitingPhotos)
+            {
+                photoNotKept = KeptScanBudget.PhotoLimit;
+                _logger.LogWarning("Kept scan of {EmployeeId}: photo not stored, {Waiting} kept photos await a decision",
+                    employee.Id, waitingPhotos);
+            }
+            else
+                (photo, photoNotKept) = KeptPhoto(request.PhotoBase64, employee.Id);
+        }
+
         var kept = new KeptScan
         {
             EmployeeId = employee.Id,
@@ -1742,32 +1818,42 @@ public class AttendanceController : ControllerBase
             MockLocation = _place.Mock,
             Reason = reason,
             RelatedRecordId = related?.Id,
-            Photo = KeptPhoto(request.PhotoBase64, employee.Id),
+            Photo = photo,
         };
         _db.KeptScans.Add(kept);
-        return kept;
+        return (kept, photoNotKept);
     }
 
     /// <summary>
-    /// The selfie a kept scan carried, as bytes for its row — under the same bounds a check-in's photo has (a real one is
-    /// 40–100 KB; at most 2 MB). Never throws: a photo that cannot be read costs the photo, never the kept scan.
+    /// The selfie a kept scan carried, as bytes for its row, as it came — up to KeptScanBudget.MaxPhotoBytes (the app's
+    /// own selfie is 30–60 KB, see there), else not stored: «TooLarge», and a payload whose base64 alone says so is not
+    /// even decoded. Never throws: a photo that cannot be read costs the photo («Unreadable»), never the kept scan.
     /// </summary>
-    private byte[]? KeptPhoto(string? photoBase64, Guid employeeId)
+    private (byte[]? Photo, string? NotKept) KeptPhoto(string photoBase64, Guid employeeId)
     {
-        if (string.IsNullOrWhiteSpace(photoBase64))
-            return null;
+        // Base64 is 4 characters for 3 bytes; the slack covers a «data:image/jpeg;base64,» prefix and line breaks.
+        if (photoBase64.Length / 4L * 3 > KeptScanBudget.MaxPhotoBytes + 1024)
+        {
+            _logger.LogWarning("Kept scan of {EmployeeId}: photo not stored, ~{Bytes} bytes", employeeId, photoBase64.Length / 4L * 3);
+            return (null, KeptScanBudget.PhotoTooLarge);
+        }
         try
         {
             var bytes = DecodeImage(photoBase64);
-            if (bytes.Length > 0 && bytes.Length <= 2 * 1024 * 1024)
-                return bytes;
-            _logger.LogWarning("Kept scan of {EmployeeId}: photo skipped ({Bytes} bytes decoded)", employeeId, bytes.Length);
+            if (bytes.Length > KeptScanBudget.MaxPhotoBytes)
+            {
+                _logger.LogWarning("Kept scan of {EmployeeId}: photo not stored, {Bytes} bytes", employeeId, bytes.Length);
+                return (null, KeptScanBudget.PhotoTooLarge);
+            }
+            if (bytes.Length > 0)
+                return (bytes, null);
+            _logger.LogWarning("Kept scan of {EmployeeId}: photo skipped (nothing decoded)", employeeId);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Kept scan of {EmployeeId}: photo could not be read", employeeId);
         }
-        return null;
+        return (null, KeptScanBudget.PhotoUnreadable);
     }
 
     /// <summary>A day's stretches as the clock on the wall reads them — what NightScanRules.MayOpenNightAfterMorningBlocks
@@ -2581,15 +2667,20 @@ public class AttendanceController : ControllerBase
         // carried — the selfie when one was sent, the position, its accuracy, the mock-location mark, the offline marks —
         // so the first candidate reaches the person deciding with the same evidence as a later one. The answer is the
         // same 200 «CheckOutDeferred» older phones read.
-        var another = _scan is null ? null
-            : StageKeptScan(waiting ? KeptScanReason.DeferredAgain : KeptScanReason.CheckOutDeferred, record, nowUtc);
+        // Within the person's budget (YENİ-1): at the window's limit this throws before anything is saved, and the scan —
+        // this deferral too — is answered «try again later», never «recorded» (Scan's KeptScanLimitException).
+        KeptScan? another = null;
+        string? photoNotKept = null;
+        if (_scan is not null)
+            (another, photoNotKept) = await StageKeptScanAsync(
+                waiting ? KeptScanReason.DeferredAgain : KeptScanReason.CheckOutDeferred, record, nowUtc);
         var span = record.CheckInAtUtc is DateTime began ? nowUtc - began : TimeSpan.Zero;
         var ledger = StageLedger(clientScanId, employee.Id, AttendanceReview.CheckOutDeferred, record, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.CheckOutDeferred,
             $"CheckOutDeferred|{why}|record {record.Id}|{record.AttendanceDate:yyyy-MM-dd} giriş {record.CheckInAtUtc:yyyy-MM-dd HH:mm} UTC"
             + $"|skan {nowUtc:yyyy-MM-dd HH:mm} UTC|{(int)span.TotalHours} saat {span.Minutes} dəq"
             + (_offline is { } off ? $"|oflayn, server {off.ReceivedAtUtc:yyyy-MM-dd HH:mm} UTC, {off.Flags}" : "")
-            + (waiting ? "|əvvəlki təklif saxlanıldı" : ""), ip);
+            + (waiting ? "|əvvəlki təklif saxlanıldı" : "") + PhotoNotKeptNote(photoNotKept), ip);
         try
         {
             await _db.SaveChangesAsync();
@@ -2612,6 +2703,7 @@ public class AttendanceController : ControllerBase
             throw;
         }
         await CommitScanWorkAsync();
+        _keptPhotoNotKept = photoNotKept;
 
         return Ok(new
         {
