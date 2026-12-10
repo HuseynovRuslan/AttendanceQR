@@ -125,10 +125,11 @@ public class KeptScanPgTests
     }
 
     [PgFact]
-    public async Task A_burst_of_taps_after_a_finished_day_is_kept_once_and_opens_nothing()
+    public async Task A_burst_of_taps_after_a_finished_day_is_kept_tap_by_tap_and_opens_nothing()
     {
-        // Five taps at once (a frozen screen, a person pressing until something happens): one kept scan; the others repeat
-        // it inside its cool-off — each on the ledger, none a second kept row, none a stray day.
+        // Five taps at once (a frozen screen, a person pressing until something happens). Each is a new tap of its own, so
+        // each is a kept row of its own with its own selfie (audit 09.12.2026, RQ-08 — it used to be one row and the rest
+        // answered as its repeat); each on the ledger, none a stray day.
         await using var rig = await PgScanRig.CreateAsync();
         await FinishedDayAsync(rig);
         var dbs = Enumerable.Range(0, 5).Select(_ => rig.Db()).ToList();
@@ -139,14 +140,14 @@ public class KeptScanPgTests
                 () => rig.Controller(db, Utc(Day, 19, 0)).Scan(rig.Scan(ids[i])))).ToArray());
 
             Assert.All(answers, a => Assert.True(Kept(a), $"answered {PgScanRig.Error(a) ?? PgScanRig.Action(a)} without kept"));
-            Assert.Single(answers.Select(a => PgScanRig.Field(a, "keptScanId")).Distinct());
+            Assert.Equal(5, answers.Select(a => PgScanRig.Field(a, "keptScanId")).Distinct().Count());
         }
         finally
         {
             foreach (var db in dbs) await db.DisposeAsync();
         }
         await using var check = rig.Db();
-        Assert.Equal(1, await check.KeptScans.CountAsync(k => k.EmployeeId == rig.EmployeeId));
+        Assert.Equal(5, await check.KeptScans.CountAsync(k => k.EmployeeId == rig.EmployeeId && ids.Contains(k.ClientScanId!.Value)));
         Assert.Equal(5, await check.ProcessedScans.CountAsync(p => ids.Contains(p.ClientScanId)));
         Assert.Equal(1, await check.AttendanceRecords.CountAsync(r => r.EmployeeId == rig.EmployeeId));
     }
@@ -305,14 +306,18 @@ public class KeptScanPgTests
             () => rig.Controller(second, Utc(Day, 20, 30)).Scan(rig.Scan(Guid.NewGuid(), offline: true, takenUtc: Utc(Day, 19, 56))));
 
         Assert.Equal(1, answers.Count(a => PgScanRig.Action(a) == "CheckIn"));
-        // The other repeats the arrival inside its cool-off — refused as the double tap, nothing kept.
+        // The other falls inside the arrival's cool-off — never its exit. Since the audit of 09.12.2026 (RQ-01) such a tap
+        // is kept for a person (TooSoonAfterArrival) rather than dropped; a duplicate arrival is still only refused.
         Assert.Equal(1, answers.Count(a => PgScanRig.Error(a) is "TooSoonToCheckOut" or "DuplicateCheckIn"));
+        var tooSoon = answers.Count(a => PgScanRig.Error(a) == "TooSoonToCheckOut");
+        Assert.All(answers.Where(a => PgScanRig.Error(a) == "TooSoonToCheckOut"), a => Assert.True(Kept(a)));
         await using var check = rig.Db();
         var records = await check.AttendanceRecords.AsNoTracking().Where(r => r.EmployeeId == rig.EmployeeId)
             .OrderBy(r => r.CheckInAtUtc).ToListAsync();
         Assert.Equal(2, records.Count);
         Assert.Null(records[1].CheckOutAtUtc);
-        Assert.Equal(0, await check.KeptScans.CountAsync());
+        Assert.Equal(tooSoon, await check.KeptScans.CountAsync(k => k.Reason == KeptScanReason.TooSoonAfterArrival));
+        Assert.Equal(tooSoon, await check.KeptScans.CountAsync());
     }
 
     // ─── retention: a kept scan's selfie lives no longer than a check-in's ─────────────────────────────

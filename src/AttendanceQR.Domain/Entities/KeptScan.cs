@@ -15,8 +15,12 @@ namespace AttendanceQR.Domain.Entities;
 /// «Problemlər» (AdminAttendanceController — kept-scans), and that decision goes through the same guards a hand-typed
 /// time does.
 ///
-/// True duplicates are NOT kept: a tap inside the five-minute cool-off of an event already on the books, a replay the
-/// ledger knows, and two requests racing for the same arrival — the event they repeat is recorded.
+/// Every NEW tap the path cannot write is a row of its own — with its own time, position and selfie — even minutes after
+/// another kept scan, and a tap inside the five-minute cool-off after an arrival too (TooSoonAfterArrival), though it is
+/// never counted as the exit (independent audit 09.12.2026, RQ-01 and RQ-08). True duplicates are NOT kept: the same tap
+/// sent again (its ClientScanId — the ledger answers it as recorded), a tap inside the cool-off of an event on the books
+/// that is answered as its repeat (an exit's «AlreadyCompleted», «TooSoonAfterCheckOut»), and two requests racing for the
+/// same arrival — the event they repeat is recorded.
 /// </summary>
 public class KeptScan : ITenantScoped
 {

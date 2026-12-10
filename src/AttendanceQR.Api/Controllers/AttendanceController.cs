@@ -1057,12 +1057,17 @@ public class AttendanceController : ControllerBase
             // the Problems screen and warns the employee. The client keeps its own age pre-filter, but
             // only ONE side decides — the client cannot know this server's clock, and a phone running
             // slow would otherwise sit in a band where it believes an item is fresh and we disagree.
-            if (clientUtc > serverNow.AddMinutes(10) || clientUtc < serverNow.AddHours(-OfflineTrustWindowHours))
+            if (clientUtc < serverNow.AddHours(-OfflineTrustWindowHours))
             {
                 await WriteAuditAsync(employee.Id, AuditEventType.CheckInRejected,
                     $"OfflineTooOld|{clientUtc:yyyy-MM-dd}", ip);
                 return BadRequest(new { error = "OfflineTooOld" });
             }
+            // A time that has not happened yet is a phone whose clock runs ahead — the scan itself was real. It used to be
+            // refused with the too-old answer above and was never written. Still never written by itself: it is kept for a
+            // person, at the best estimate of when it was taken (independent audit 09.12.2026, AUD-13).
+            if (clientUtc > serverNow.AddMinutes(10))
+                return await KeepClockAheadAsync(request, employee.Id, clientUtc, serverNow, ip);
             nowUtc = clientUtc;
         }
         // SEC-003. Inside the window an offline scan is still written at the phone's time — somebody who really had no
@@ -1150,10 +1155,7 @@ public class AttendanceController : ControllerBase
                         return await OutOfOrderAsync(openNight, nowUtc, nightOpened, ip);
                     if (openNight.CheckInAtUtc is DateTime nightIn
                         && nowUtc - nightIn < TimeSpan.FromMinutes(MinCheckoutMinutes))
-                    {
-                        await WriteAuditAsync(employee.Id, AuditEventType.CheckOutRejected, "TooSoonToCheckOut", ip);
-                        return Conflict(new { error = "TooSoonToCheckOut", minutes = MinCheckoutMinutes });
-                    }
+                        return await KeepTooSoonAsync(openNight, nowUtc, ip);
                     // The same «are you leaving?» the day path asks (EarlyCheckOutRules). A night can now be
                     // opened AFTER midnight — an arrival filed under last night — and a «did it work?» tap
                     // twenty minutes later used to land here and close the whole night in silence; the real
@@ -1324,6 +1326,12 @@ public class AttendanceController : ControllerBase
                 }
             }
 
+            // A queued evening arrival that tomorrow morning's live exit overtook: kept, never a second open stretch
+            // (AUD-03 — see QueuedNightOvertakenAsync).
+            if (request.Offline && nowLocal.Hour >= NightScanRules.MorningBefore
+                && await QueuedNightOvertakenAsync(employee, location, shift, today, nowUtc) is { } overtookNight)
+                return await OutOfOrderAsync(overtookNight, nowUtc, overtookNight.CheckInAtUtc!.Value, ip);
+
             return await CheckInAsync(employee, location, shift, today, nowUtc, ip, request.PhotoBase64,
                 request.Latitude, request.Longitude, request.ClientScanId, request.Offline, serverNow, qrless: qrless);
         }
@@ -1379,13 +1387,11 @@ public class AttendanceController : ControllerBase
 
             // Reject an accidental rapid second scan instead of checking the employee straight back
             // out. A genuine check-out is many minutes/hours later; a scan seconds after check-in is
-            // a double-tap ("did it work?"), so keep them checked IN and tell them.
+            // a double-tap ("did it work?"), so keep them checked IN and tell them. The tap itself is
+            // kept for a person, in case it was a real exit (KeepTooSoonAsync).
             if (record.CheckInAtUtc is DateTime checkIn
                 && nowUtc - checkIn < TimeSpan.FromMinutes(MinCheckoutMinutes))
-            {
-                await WriteAuditAsync(employee.Id, AuditEventType.CheckOutRejected, "TooSoonToCheckOut", ip);
-                return Conflict(new { error = "TooSoonToCheckOut", minutes = MinCheckoutMinutes });
-            }
+                return await KeepTooSoonAsync(record, nowUtc, ip);
 
             // Soon after arriving, a scan is a check-out only when the employee said so — the phone asks
             // and sends the answer. Without it this is a «did it work?» retry, most often one queued with
@@ -1462,6 +1468,10 @@ public class AttendanceController : ControllerBase
 
             if (dayLastOut is null || nowUtc > dayLastOut.Value)
             {
+                // The same queued evening arrival, after a morning stretch on its own day (AUD-03).
+                if (request.Offline && nowLocal.Hour >= NightScanRules.MorningBefore
+                    && await QueuedNightOvertakenAsync(employee, location, shift, today, nowUtc) is { } overtookNight)
+                    return await OutOfOrderAsync(overtookNight, nowUtc, overtookNight.CheckInAtUtc!.Value, ip);
                 await WriteAuditAsync(employee.Id, AuditEventType.CheckInSuccess,
                     reopenAfterFieldVisit ? "ReopenedAfterFieldVisit"
                     : nightAfterMorning ? "NightOpenedAfterMorningBlock" : "SecondBlockOpened", ip);
@@ -1559,6 +1569,100 @@ public class AttendanceController : ControllerBase
     }
 
     /// <summary>
+    /// A new tap inside the five-minute cool-off after <paramref name="arrival"/> (MinCheckoutMinutes). The cool-off
+    /// stands: the tap is never the exit, and the answer is still «TooSoonToCheckOut», which every phone explains. But it
+    /// was recorded nowhere, and it may have been a real exit — so it is kept for a person (independent audit 09.12.2026,
+    /// RQ-01). The same tap sent again is answered by the ledger, never kept twice.
+    /// </summary>
+    private async Task<IActionResult> KeepTooSoonAsync(AttendanceRecord arrival, DateTime nowUtc, string? ip)
+    {
+        var (kept, answer) = await KeepScanAsync(KeptScanReason.TooSoonAfterArrival, arrival, nowUtc,
+            $"skan {Local(nowUtc)}, giriş {Local(arrival.CheckInAtUtc)} — {MinCheckoutMinutes} dəqiqə keçməyib", ip);
+        if (answer is not null)
+            return answer;
+        return Conflict(new
+        {
+            error = "TooSoonToCheckOut", minutes = MinCheckoutMinutes,
+            kept = true, keptScanId = kept!.Id, keptReason = KeptScanReason.TooSoonAfterArrival, scanAtUtc = nowUtc,
+        });
+    }
+
+    /// <summary>
+    /// An offline scan timed more than ten minutes ahead of this server: the phone's clock runs fast, and its time cannot
+    /// be written. It used to be refused («OfflineTooOld») and the scan was lost. Now it is KEPT for a person (independent
+    /// audit 09.12.2026, AUD-13) — never written to the attendance by itself — at the best estimate of when it was taken:
+    /// when the phone says when it SENT the scan (SEC-003, ClientSentAtUtc), its clock's lead at sending is taken off the
+    /// scan's time; that estimate is used only when it falls inside the offline window and not after this receipt, else
+    /// the receipt itself. Its offline marks always carry ClockSkew; the audit line keeps the phone's own two times.
+    /// The answer keeps the code an older phone reads.
+    /// </summary>
+    private async Task<IActionResult> KeepClockAheadAsync(
+        ScanRequest request, Guid employeeId, DateTime phoneScanUtc, DateTime serverNow, string? ip)
+    {
+        var phoneSentUtc = AsUtc(request.ClientSentAtUtc);
+        var scanAt = serverNow;
+        if (phoneSentUtc is DateTime sent)
+        {
+            // In ticks: a crafted time must not overflow into a 500 — it only fails to give an estimate.
+            var estimate = phoneScanUtc.Ticks - (sent - serverNow).Ticks;
+            if (estimate >= serverNow.AddHours(-OfflineTrustWindowHours).Ticks && estimate <= serverNow.Ticks)
+                scanAt = new DateTime(estimate, DateTimeKind.Utc);
+        }
+        var assessed = await AssessOfflineAsync(employeeId, request, scanAt, serverNow);
+        _offline = assessed with { Flags = assessed.Flags | OfflineScanFlags.ClockSkew };
+        // The phone's own times with their year: a clock set ahead may be a year ahead.
+        string Phone(DateTime? utc) => utc is DateTime u
+            ? TimeZoneInfo.ConvertTimeFromUtc(u, _timeZone).ToString("dd.MM.yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : "—";
+        var detail = $"skan ~{Local(scanAt)}, telefonun saatı ilə: skan {Phone(phoneScanUtc)}, göndərmə {Phone(phoneSentUtc)}; "
+                     + $"server aldı {Local(serverNow)}";
+        var (kept, answer) = await KeepScanAsync(KeptScanReason.ClockAhead, null, scanAt, detail, ip);
+        if (answer is not null)
+            return answer;
+        return Conflict(new
+        {
+            error = "OfflineTooOld", kept = true, keptScanId = kept!.Id, keptReason = KeptScanReason.ClockAhead, scanAtUtc = scanAt,
+        });
+    }
+
+    /// <summary>
+    /// A queued arrival filed under <paramref name="night"/> that the NEXT morning's live scan overtook (independent audit
+    /// 09.12.2026, AUD-03). A night worker's 19:50 arrival waits on a phone with no signal; at 08:05 the exit goes out live,
+    /// finds no night open and opens a stretch on the new day; at 08:06 the queue sends the 19:50 — which opened the night
+    /// as a second open stretch beside it, and the night's real exit stayed an arrival. Returns that morning's stretch when
+    /// all of these hold, and the caller keeps the scan beside it (OutOfOrderAsync) — a person makes the two one night with
+    /// one decision; otherwise null, and the arrival is written as it always was:
+    ///   • <paramref name="nightShift"/> crosses into the next morning on <paramref name="night"/>;
+    ///   • the next day holds an OPEN, non-voided stretch whose arrival is later than this scan and on that morning (before
+    ///     NightScanRules.MorningBefore);
+    ///   • the next day's own morning shift does not claim that arrival (NightScanRules.TodaysMorningShiftClaims) — then it
+    ///     is that day's start, not this night's exit.
+    /// Asked only for an offline scan, which alone can arrive after a later one.
+    /// </summary>
+    private async Task<AttendanceRecord?> QueuedNightOvertakenAsync(
+        Employee employee, Location location, EffectiveShift nightShift, DateOnly night, DateTime scanUtc)
+    {
+        if (!nightShift.CrossesIntoNextMorningOn(night))
+            return null;
+        var morning = night.AddDays(1);
+        var opened = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.EmployeeId == employee.Id && r.AttendanceDate == morning && r.CheckOutAtUtc == null
+                        && r.VoidedAtUtc == null && r.CheckInAtUtc != null && r.CheckInAtUtc > scanUtc)
+            .OrderBy(r => r.CheckInAtUtc)
+            .FirstOrDefaultAsync();
+        if (opened is null)
+            return null;
+        var openedLocal = TimeZoneInfo.ConvertTimeFromUtc(opened.CheckInAtUtc!.Value, _timeZone);
+        if (DateOnly.FromDateTime(openedLocal) != morning || openedLocal.Hour >= NightScanRules.MorningBefore)
+            return null;
+        var morningShift = await ResolveShiftAsync(employee, location, morning);
+        return NightScanRules.TodaysMorningShiftClaims(
+            TimeOnly.FromDateTime(openedLocal), morningShift.IsWorkingDay(morning), morningShift.HoursOn(morning).Start)
+            ? null
+            : opened;
+    }
+
+    /// <summary>
     /// The owner's rule of 08.12.2026 (round 2): «real skan heç bir halda səssizcə itirilməsin; sistem avtomatik qərar
     /// verə bilmirsə, orijinal skanı saxlasın və adminin yoxlamasına göndərsin». Where the scan path cannot decide by
     /// itself what a scan means, it decides nothing: the scan is KEPT as it came (KeptScan — its time, the branch, the
@@ -1569,25 +1673,21 @@ public class AttendanceController : ControllerBase
     /// answered as recorded («KeptForReview») and never kept twice. Returns the kept row; or, when ANOTHER request
     /// recorded this very scan id in the meantime (a different person — this person's own are serialised by the scan
     /// lock), the ledger's answer for it, and nothing is kept.
+    ///
+    /// Every NEW tap is a row of its own — minutes after a scan already kept too, with its own time, position and selfie
+    /// (independent audit 09.12.2026, RQ-08). It used to be answered as a repeat of the kept one, its selfie dropped,
+    /// while the phone deleted its copy on that answer. A repeat is only the same tap sent again (its ClientScanId), which
+    /// the ledger answers before the scan reaches here.
     /// </summary>
     private async Task<(KeptScan? Kept, IActionResult? Answer)> KeepScanAsync(
         string reason, AttendanceRecord? related, DateTime nowUtc, string detail, string? ip)
     {
         var (request, employee, _, _, _) = _scan
             ?? throw new InvalidOperationException("A scan is kept only once it is known who, where and when");
-        // A tap inside the cool-off of a scan of this person already kept and still waiting repeats it — the «did it
-        // work?» of a kept scan, or the same tap sent twice from two queues. Not kept twice: answered as that one, and the
-        // ledger records this tap beside it, so its own replay is answered too.
-        var coolOff = TimeSpan.FromMinutes(MinCheckoutMinutes);
-        var (from, to) = (nowUtc - coolOff, nowUtc + coolOff);
-        var repeated = await _db.KeptScans.AsNoTracking()
-            .Where(k => k.EmployeeId == employee.Id && k.ResolvedAtUtc == null && k.ScanAtUtc > from && k.ScanAtUtc < to)
-            .OrderBy(k => k.ScanAtUtc)
-            .FirstOrDefaultAsync();
-        var kept = repeated is null ? StageKeptScan(reason, related, nowUtc) : null;
+        var kept = StageKeptScan(reason, related, nowUtc);
         var ledger = StageLedgerRow(request.ClientScanId, employee.Id, KeptForReview, related?.Id, nowUtc);
-        var line = StageAudit(employee.Id, AuditEventType.ScanKeptForReview, AttendanceQR.Domain.SafeText.Truncate(
-            repeated is null ? $"Kept|{reason}|{detail}" : $"Kept|{reason}|təkrar, saxlanılmış skan {repeated.Id}|{detail}", 1000), ip);
+        var line = StageAudit(employee.Id, AuditEventType.ScanKeptForReview,
+            AttendanceQR.Domain.SafeText.Truncate($"Kept|{reason}|{detail}", 1000), ip);
         try
         {
             await _db.SaveChangesAsync();
@@ -1605,7 +1705,7 @@ public class AttendanceController : ControllerBase
             throw;
         }
         await CommitScanWorkAsync();
-        return (kept ?? repeated, null);
+        return (kept, null);
     }
 
     /// <summary>The kept row for this request's scan, added to the next save (not saved here).</summary>
@@ -1762,10 +1862,7 @@ public class AttendanceController : ControllerBase
                 // The same two guards a fixed shift's check-out has: a double-tap minutes after arriving is not an
                 // exit, and within two hours the phone asks «are you leaving?» first (EarlyCheckOutRules).
                 if (nowUtc - open!.CheckInAtUtc!.Value < TimeSpan.FromMinutes(MinCheckoutMinutes))
-                {
-                    await WriteAuditAsync(employee.Id, AuditEventType.CheckOutRejected, "TooSoonToCheckOut", ip);
-                    return Conflict(new { error = "TooSoonToCheckOut", minutes = MinCheckoutMinutes });
-                }
+                    return await KeepTooSoonAsync(open, nowUtc, ip);
                 if (EarlyCheckOutRules.NeedsConfirmation(open.CheckInAtUtc, nowUtc, request.ConfirmEarlyCheckOut))
                 {
                     // From the phone's queue nobody can be asked: kept for a person (KeepUnconfirmedExitAsync).
@@ -1831,7 +1928,8 @@ public class AttendanceController : ControllerBase
     /// sessions already on the books, or null when the session may open. Looks at the person's non-voided sessions that
     /// hold the scan's time (closed ones — an open stale session is left beside, as ever) or begin after it within a
     /// session's reach:
-    ///   • inside the cool-off of one's arrival or exit — the double tap of that event, which is on the books;
+    ///   • inside the cool-off of one's exit — the double tap of that event, which is on the books; of one's arrival — the
+    ///     same, but the tap is kept for a person too (TooSoonAfterArrival — KeepTooSoonAsync);
     ///   • inside a closed session — kept for a person (InsideDay);
     ///   • a session beginning after it — kept for a person (OutOfOrder): that session's earlier arrival, or a stretch of
     ///     its own before it (a queued night sent after the next morning's live session); a person decides, with both.
@@ -1851,11 +1949,8 @@ public class AttendanceController : ControllerBase
             return null;
 
         bool Near(DateTime? t) => t is DateTime x && (nowUtc - x).Duration() < coolOff;
-        if (near.FirstOrDefault(r => Near(r.CheckInAtUtc)) is not null)
-        {
-            await WriteAuditAsync(employee.Id, AuditEventType.CheckOutRejected, "TooSoonToCheckOut", ip);
-            return Conflict(new { error = "TooSoonToCheckOut", minutes = MinCheckoutMinutes });
-        }
+        if (near.FirstOrDefault(r => Near(r.CheckInAtUtc)) is { } arrival)
+            return await KeepTooSoonAsync(arrival, nowUtc, ip);
         if (near.FirstOrDefault(r => Near(r.CheckOutAtUtc)) is not null)
         {
             await WriteAuditAsync(employee.Id, AuditEventType.CheckInRejected, "TooSoonAfterCheckOut", ip);
@@ -2444,16 +2539,14 @@ public class AttendanceController : ControllerBase
         }
         // The first time proposed stays — but a LATER scan may be the real exit, and the review shows only the first. So
         // each further one is kept too (KeptScan — DeferredAgain, 08.12.2026, round 2): every candidate time is in front of
-        // the person who decides, not only in the audit log.
-        // Inside the cool-off of the time proposed, or of a scan already kept beside it, it is the «did it work?» of that
-        // one — on the books already.
-        var coolOff = TimeSpan.FromMinutes(MinCheckoutMinutes);
-        var another = waiting && _scan is not null
-                      && (nowUtc - record.ProposedCheckOutAtUtc!.Value).Duration() >= coolOff
-                      && !await _db.KeptScans.AnyAsync(k => k.RelatedRecordId == record.Id && k.ResolvedAtUtc == null
-                                                            && k.ScanAtUtc > nowUtc - coolOff && k.ScanAtUtc < nowUtc + coolOff)
-            ? StageKeptScan(KeptScanReason.DeferredAgain, record, nowUtc)
-            : null;
+        // the person who decides, not only in the audit log. Every NEW scan, minutes after the last one too (independent
+        // audit 09.12.2026, RQ-08); the same scan sent again is answered by the ledger before it reaches here.
+        // The FIRST one is kept as well (CheckOutDeferred, AUD-22): the review holds its time, the kept row what it
+        // carried — the selfie when one was sent, the position, its accuracy, the mock-location mark, the offline marks —
+        // so the first candidate reaches the person deciding with the same evidence as a later one. The answer is the
+        // same 200 «CheckOutDeferred» older phones read.
+        var another = _scan is null ? null
+            : StageKeptScan(waiting ? KeptScanReason.DeferredAgain : KeptScanReason.CheckOutDeferred, record, nowUtc);
         var span = record.CheckInAtUtc is DateTime began ? nowUtc - began : TimeSpan.Zero;
         var ledger = StageLedger(clientScanId, employee.Id, AttendanceReview.CheckOutDeferred, record, nowUtc);
         var line = StageAudit(employee.Id, AuditEventType.CheckOutDeferred,
@@ -2681,17 +2774,19 @@ public class AttendanceController : ControllerBase
                 _logger.LogWarning(failed, "Offline scan: could not look for later scans of {EmployeeId}; not marked for it", employeeId);
         }
 
-        // The app sends ISO strings with «Z»; one sent with an offset binds as Local and is converted, not relabelled.
-        static DateTime? Utc(DateTime? t) => t is DateTime v
-            ? v.Kind == DateTimeKind.Local ? v.ToUniversalTime() : DateTime.SpecifyKind(v, DateTimeKind.Utc)
-            : null;
         var flags = OfflineScanRules.Assess(scanAtUtc, receivedAtUtc,
-            Utc(request.ClientSentAtUtc), Utc(request.LastServerTimeUtc), otherScan);
+            AsUtc(request.ClientSentAtUtc), AsUtc(request.LastServerTimeUtc), otherScan);
         if (flags != OfflineScanFlags.None)
             _logger.LogInformation("Offline scan of {EmployeeId} at {ScanAt:o} received {ReceivedAt:o}: {Flags}",
                 employeeId, scanAtUtc, receivedAtUtc, flags);
         return new OfflineAssessment(receivedAtUtc, flags);
     }
+
+    /// <summary>A time the phone stated, as UTC. The app sends ISO strings with «Z»; one sent with an offset binds as Local
+    /// and is converted, not relabelled.</summary>
+    private static DateTime? AsUtc(DateTime? t) => t is DateTime v
+        ? v.Kind == DateTimeKind.Local ? v.ToUniversalTime() : DateTime.SpecifyKind(v, DateTimeKind.Utc)
+        : null;
 
     /// <summary>
     /// SEC-003: when this request is a doubtful offline scan, re-opens the record's review (a doubtful side arrived that
