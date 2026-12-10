@@ -9,7 +9,7 @@ import { fmtDate } from './format'
 export const PAYROLL_NOTE_TEXT: Record<PayrollNoteCode, string> = {
   Prorated: 'Maaş əmək müddətinə düşən iş günlərinə mütənasib hesablanıb (işə qəbul / işdən çıxma tarixi)',
   NoHireDate:
-    'Hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır; işə qəbul tarixi yazılmayıb — maaş dövrün əvvəlindən hesablanıb',
+    'İşə qəbul tarixi qeyd olunmayıb — dövrün əvvəlindən işləmiş sayılır, halbuki hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır (yeni işçi ola bilər); maaş dövrün əvvəlindən hesablanıb — yoxlayın, tarixi işçi profilində daxil edin',
   NoTerminationDate: 'Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — maaş dövrün sonuna qədər hesablanıb',
   WorkedOutsideEmployment: 'İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra iş günü var — ödənilməyib',
   AbsentOutsideEmployment: 'İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra qayıb var — çıxılmayıb',
@@ -20,11 +20,13 @@ export const PAYROLL_NOTE_TEXT: Record<PayrollNoteCode, string> = {
   UnpaidLeaveWithoutDays:
     'Keçmiş iş günlərində ödənişsiz məzuniyyət var, amma gün qeydi yoxdur (məs. deaktiv hesab) — çıxılmayıb, yoxlayın',
   EmploymentUnknown:
-    'İşə qəbul tarixi yazılmayıb — əmək müddəti məlum deyil; maaş dövrün əvvəlindən işləmiş kimi hesablanıb (tarix təxmin edilmir)',
+    'İşə qəbul tarixi qeyd olunmayıb — əmək müddəti məlum deyil; dövrün əvvəlindən işləmiş sayılır, maaş belə hesablanıb (tarix təxmin edilmir) — yoxlayın',
   MissingDayRows:
     'Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın',
   OtherBranchDays:
     'Dövrdə başqa filialda qeydə alınmış günlər var — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin',
+  PendingDecisions:
+    'Qərar gözlənilir (saxlanılmış skan / yoxlama gözləyən qeyd) — qərar veriləndə gün yenidən hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın',
 }
 
 /** A note somebody should act on before paying. «Prorated» is information — the dates were entered and used. */
@@ -38,7 +40,16 @@ export function isPayrollWarning(code: PayrollNoteCode): boolean {
  */
 export function payrollNoteText(
   code: string,
-  row?: Pick<PayrollRow, 'missingDayRows' | 'unpaidLeaveWithoutDayRows' | 'otherBranchDays'>,
+  row?: Pick<
+    PayrollRow,
+    | 'missingDayRows'
+    | 'unpaidLeaveWithoutDayRows'
+    | 'otherBranchDays'
+    | 'pendingKeptScans'
+    | 'pendingReviews'
+    | 'pendingDecisions'
+    | 'months'
+  >,
 ): string {
   if (code === 'MissingDayRows' && (row?.missingDayRows ?? 0) > 0)
     return `${row!.missingDayRows} iş günü üçün davamiyyət qeydi yoxdur — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə bilər), yoxlayın`
@@ -46,7 +57,45 @@ export function payrollNoteText(
     return `${row!.unpaidLeaveWithoutDayRows} keçmiş iş günü qeydə alınmış ödənişsiz məzuniyyətə düşür, amma gün qeydi yoxdur (məs. deaktiv hesab) — maaşa daxildir, çıxılmayıb, yoxlayın`
   if (code === 'OtherBranchDays' && (row?.otherBranchDays ?? 0) > 0)
     return `${row!.otherBranchDays} gün başqa filialda qeydə alınıb — maaş o filialın cədvəlində də hesablanır; yalnız şirkət üzrə ümumi hesabatdan ödəyin`
+  if (code === 'PendingDecisions' && row && pendingDecisionCount(row) > 0) {
+    const parts = pendingDecisionParts(row)
+    return `${pendingDecisionCount(row)} qərar gözlənilir${parts ? ` (${parts})` : ''} — qərar veriləndə gün yenidən hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın`
+  }
+  // A period across months: with no hire date every month of it is paid from its 1st — a person who started in the last
+  // month is paid the months before too (RQ-07). Said on the line, never guessed into a date.
+  if (code === 'NoHireDate' && (row?.months?.length ?? 0) > 1)
+    return `${PAYROLL_NOTE_TEXT.NoHireDate}; dövr ${row!.months!.length} ayı əhatə edir — işə sonrakı ayda başlayıbsa, əvvəlki aylar da ödənilir`
   return (PAYROLL_NOTE_TEXT as Record<string, string>)[code] ?? code
+}
+
+/**
+ * AUD-05: what still waits for a person's decision on a line — kept scans and records a scan set aside, nobody has
+ * decided yet. A warning beside the pay, never in it (ExcelReportExporter's «Gözləyən qərar» column).
+ */
+export function pendingDecisionCount(
+  row: Pick<PayrollRow, 'pendingKeptScans' | 'pendingReviews' | 'pendingDecisions'>,
+): number {
+  return row.pendingDecisions ?? (row.pendingKeptScans ?? 0) + (row.pendingReviews ?? 0)
+}
+
+/** «1 saxlanılmış skan, 2 yoxlama gözləyən qeyd» — the two lists on «Problemlər» (ExcelReportExporter.PendingDecisionParts). */
+export function pendingDecisionParts(row: Pick<PayrollRow, 'pendingKeptScans' | 'pendingReviews'>): string {
+  const parts: string[] = []
+  if ((row.pendingKeptScans ?? 0) > 0) parts.push(`${row.pendingKeptScans} saxlanılmış skan`)
+  if ((row.pendingReviews ?? 0) > 0) parts.push(`${row.pendingReviews} yoxlama gözləyən qeyd`)
+  return parts.join(', ')
+}
+
+/** The notes that say no hire date is entered: the line counts the person as employed from the period's start (RQ-07). */
+export function isHireDateUnknown(code: string): boolean {
+  return code === 'NoHireDate' || code === 'EmploymentUnknown'
+}
+
+/** The calendar months a period touches — 2 for 2026-11-01 … 2026-12-31 (ExcelReportExporter.MonthsSpanned). */
+export function monthsSpanned(from: string, to: string): number {
+  const [fy, fm] = from.split('-').map(Number)
+  const [ty, tm] = to.split('-').map(Number)
+  return (ty! - fy!) * 12 + tm! - fm! + 1
 }
 
 /**

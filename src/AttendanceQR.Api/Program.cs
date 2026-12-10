@@ -452,19 +452,10 @@ bool IsAllowedOrigin(string origin)
            && (u.Host.Equals("qrlog.az", StringComparison.OrdinalIgnoreCase)
                || u.Host.EndsWith(".qrlog.az", StringComparison.OrdinalIgnoreCase));
 }
+// The rest of the policy — the response headers a cross-origin page may read (Server-Timing, Date, and the payroll
+// export's Content-Disposition), the preflight cache — is SpaCors.Configure, where a test builds the same policy.
 builder.Services.AddCors(options =>
-    options.AddPolicy(SpaCorsPolicy, policy =>
-        policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()
-            // A cross-origin page reads only the response headers it is told it may. The phone reads this one to tell
-            // the server's time from the line's (see ServerTiming).
-            .WithExposedHeaders(ServerTiming.Header,
-                // SEC-003: the server's own clock, which the phone keeps (lib/serverClock.ts) and sends with a queued scan —
-                // a scan timed before a server time the phone had already seen was taken on a clock moved back.
-                "Date")
-            // Before every signed-in call the browser asks whether it may (OPTIONS) — one more round trip. Told
-            // nothing, it forgets the answer after five seconds and asks again, which a weak line feels on every
-            // call. Chrome keeps it for two hours at most, Safari for ten minutes.
-            .SetPreflightMaxAge(TimeSpan.FromHours(2))));
+    options.AddPolicy(SpaCorsPolicy, policy => SpaCors.Configure(policy, IsAllowedOrigin)));
 
 builder.Services
     // A value that does not fit its column answers 400 TextTooLong/NumberTooLarge with the field and its limit,

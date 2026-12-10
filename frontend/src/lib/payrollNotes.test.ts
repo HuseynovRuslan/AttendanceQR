@@ -4,11 +4,15 @@ import {
   actualPeriodText,
   hasForecast,
   isEmploymentUnknown,
+  isHireDateUnknown,
   isOtherBranch,
   isPayrollWarning,
   monthBounds,
+  monthsSpanned,
   payrollNoteText,
   PAYROLL_NOTE_TEXT,
+  pendingDecisionCount,
+  pendingDecisionParts,
   unknownEmploymentCount,
   unpaidCell,
 } from './payrollNotes'
@@ -82,6 +86,62 @@ describe('unknown employment period (round 2, item 3)', () => {
         {},
       ]),
     ).toBe(2)
+  })
+})
+
+describe('decisions still waiting (independent audit 09.12.2026, AUD-05)', () => {
+  it('says how many decisions wait and in which list, as the sheet does', () => {
+    // The same sentence as ExcelReportExporter.PayrollNoteText (PayrollAuditRegressionTests pins the sheet's).
+    expect(payrollNoteText('PendingDecisions', { pendingKeptScans: 1, pendingReviews: 2, pendingDecisions: 3 })).toBe(
+      '3 qərar gözlənilir (1 saxlanılmış skan, 2 yoxlama gözləyən qeyd) — qərar veriləndə gün yenidən hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın',
+    )
+    expect(payrollNoteText('PendingDecisions', { pendingKeptScans: 1, pendingReviews: 0 })).toBe(
+      '1 qərar gözlənilir (1 saxlanılmış skan) — qərar veriləndə gün yenidən hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın',
+    )
+    // Without the count, the general sentence.
+    expect(payrollNoteText('PendingDecisions')).toBe(PAYROLL_NOTE_TEXT.PendingDecisions)
+    expect(payrollNoteText('PendingDecisions', { pendingKeptScans: 0, pendingReviews: 0 })).toBe(PAYROLL_NOTE_TEXT.PendingDecisions)
+    expect(isPayrollWarning('PendingDecisions')).toBe(true)
+  })
+
+  it('counts a line’s decisions from the total, or from its two parts on their own', () => {
+    expect(pendingDecisionCount({ pendingKeptScans: 1, pendingReviews: 2, pendingDecisions: 3 })).toBe(3)
+    expect(pendingDecisionCount({ pendingKeptScans: 2, pendingReviews: 1 })).toBe(3)
+    expect(pendingDecisionCount({})).toBe(0)
+    expect(pendingDecisionParts({ pendingKeptScans: 0, pendingReviews: 4 })).toBe('4 yoxlama gözləyən qeyd')
+  })
+})
+
+describe('no hire date (RQ-07)', () => {
+  it('says the hire date is not entered and the line counts from the period’s start, asking for a check', () => {
+    expect(PAYROLL_NOTE_TEXT.EmploymentUnknown).toBe(
+      'İşə qəbul tarixi qeyd olunmayıb — əmək müddəti məlum deyil; dövrün əvvəlindən işləmiş sayılır, maaş belə hesablanıb (tarix təxmin edilmir) — yoxlayın',
+    )
+    // The same sentences as ExcelReportExporter.PayrollNoteText (PayrollAuditRegressionTests pins the sheet's).
+    expect(PAYROLL_NOTE_TEXT.NoHireDate).toBe(
+      'İşə qəbul tarixi qeyd olunmayıb — dövrün əvvəlindən işləmiş sayılır, halbuki hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır (yeni işçi ola bilər); maaş dövrün əvvəlindən hesablanıb — yoxlayın, tarixi işçi profilində daxil edin',
+    )
+    expect(PAYROLL_NOTE_TEXT.PendingDecisions).toBe(
+      'Qərar gözlənilir (saxlanılmış skan / yoxlama gözləyən qeyd) — qərar veriləndə gün yenidən hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın',
+    )
+  })
+
+  it('says, over several months, that the months before a start are paid too — one month says nothing of it', () => {
+    const twoMonths = { months: [{}, {}] as never }
+    expect(payrollNoteText('NoHireDate', twoMonths)).toBe(
+      `${PAYROLL_NOTE_TEXT.NoHireDate}; dövr 2 ayı əhatə edir — işə sonrakı ayda başlayıbsa, əvvəlki aylar da ödənilir`,
+    )
+    expect(payrollNoteText('NoHireDate', { months: [{}] as never })).toBe(PAYROLL_NOTE_TEXT.NoHireDate)
+    expect(payrollNoteText('NoHireDate')).toBe(PAYROLL_NOTE_TEXT.NoHireDate)
+  })
+
+  it('knows the hire-date notes and how many months a period touches', () => {
+    expect(isHireDateUnknown('NoHireDate')).toBe(true)
+    expect(isHireDateUnknown('EmploymentUnknown')).toBe(true)
+    expect(isHireDateUnknown('NoTerminationDate')).toBe(false)
+    expect(monthsSpanned('2026-12-01', '2026-12-31')).toBe(1)
+    expect(monthsSpanned('2026-11-01', '2026-12-31')).toBe(2)
+    expect(monthsSpanned('2026-12-15', '2027-01-14')).toBe(2)
   })
 })
 

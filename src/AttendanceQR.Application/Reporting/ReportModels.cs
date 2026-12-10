@@ -237,6 +237,9 @@ public sealed record PayrollRow(
     /// <item><c>OtherBranchDays</c> — <see cref="OtherBranchDays"/> days of the period have a day row at a branch
     /// outside this report's scope: the line still pays them, so the same salary is in that branch's table too. Pay it
     /// from the company-wide report only (decision list Q-12).</item>
+    /// <item><c>PendingDecisions</c> — <see cref="PendingDecisions"/> things in the period still wait for a person's
+    /// decision (a kept scan, a record a scan set aside): the line is priced as the days stand now, and a decision rebuilds
+    /// its day, which may change the money. Check before the final pay (independent audit 09.12.2026, AUD-05).</item>
     /// </list>
     /// </summary>
     IReadOnlyList<string>? Notes = null,
@@ -267,7 +270,20 @@ public sealed record PayrollRow(
     /// among them (a working day with no row here is paid — <see cref="MissingDayRows"/>), so the same salary is counted
     /// again in that branch's table. Always 0 on the company-wide report. A count only: the branch is never named, so a
     /// manager learns how many days, never where.</summary>
-    int OtherBranchDays = 0);
+    int OtherBranchDays = 0,
+    // ── Independent audit 09.12.2026, AUD-05: a WARNING beside the pay, never a change to it. ──
+    /// <summary>Scans the scan path kept for a person (KeptScan) whose day is in the period and that nobody has decided
+    /// yet. In a branch view only those on days this line holds here — the rule <see cref="OfflineSuspectDays"/> follows.
+    /// </summary>
+    int PendingKeptScans = 0,
+    /// <summary>Records of the period a scan set aside (AttendanceReview — a deferred check-out, a parked morning) that
+    /// nobody has decided yet; scoped as <see cref="PendingKeptScans"/>.</summary>
+    int PendingReviews = 0)
+{
+    /// <summary>What still waits for a person's decision on this line: <see cref="PendingKeptScans"/> +
+    /// <see cref="PendingReviews"/>. The money above is priced as the days stand now; a decision rebuilds its day.</summary>
+    public int PendingDecisions => PendingKeptScans + PendingReviews;
+}
 
 /// <summary>One calendar month of a payroll line. A period across two months is two of these, each on its own norm
 /// and daily rate. The forecast fields mean what they mean on <see cref="PayrollRow"/>, for this month's part of the
@@ -317,7 +333,10 @@ public sealed record PayrollReport(
     /// branch view: shown and exported as «yekun ödəniş deyil», so it is never paid from or added up with another. Only a
     /// label — not one figure of any report changes with it, and no accounting rule does.
     /// </summary>
-    bool FinalPayroll = false);
+    bool FinalPayroll = false,
+    /// <summary>Σ <see cref="PayrollRow.PendingDecisions"/> — independent audit 09.12.2026, AUD-05. Informational, like
+    /// <see cref="TotalOfflineSuspectDays"/>: every total above is computed exactly as without it, and it blocks nothing.</summary>
+    int TotalPendingDecisions = 0);
 
 /// <summary>One employee's live status for a single day (the "today" board).</summary>
 public sealed record DayAttendanceRow(
