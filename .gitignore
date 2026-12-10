@@ -489,6 +489,11 @@ src/AttendanceQR.Api/appsettings.Development.json
 
 # Docker Compose local env
 /.env
+# Server-only environment files: staging's secrets live in /opt/attendanceqr/.env.staging (ops/README.md,
+# «Staging»). Only the *.example copies belong in git — and ops/staging-autodeploy.sh refuses a branch that
+# commits one.
+.env.staging
+.env.hr
 .coolify-tmp/
 
 # SSH askpass helper — holds the server password, must never be committed
