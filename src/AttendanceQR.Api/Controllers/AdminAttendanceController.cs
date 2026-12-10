@@ -214,7 +214,8 @@ public partial class AdminAttendanceController : ControllerBase
     ///   • <c>CheckOut</c> with a time: the stretch gets its real end. A parked morning comes back from its system void with
     ///     it; a deferred stretch is closed with it. Either way the time is held to exactly what typing it in the edit is
     ///     held to (ManualTimeGuard — at most 28 hours, its own day, over none of the person's other stretches), so a
-    ///     proposed 30-hour close is never applied by a click: a longer duty is split by hand.
+    ///     proposed 30-hour close is never applied by a click: a longer duty is split by hand. A deferred stretch closed at
+    ///     the time of an exit scan kept beside it takes what that scan carried, and the kept scan is decided with it.
     ///   • <c>Dismiss</c>: it was nothing — a parked morning was the repeat of the night's exit and stays voided; a
     ///     deferred scan was not this stretch's end, and the stretch stays on «Çıxışı unudulan günlər» like any other.
     /// Never on one's own day, and only within the caller's correction scope; under the person's lock, the record judged as
@@ -250,6 +251,8 @@ public partial class AdminAttendanceController : ControllerBase
         var before = Times(record);
         var kind = record.ReviewReason!;
         var parked = AttendanceReview.IsParked(record);
+        // A deferred stretch closed at the time one of its kept exit scans was taken: that scan, decided with it.
+        KeptScan? exitScan = null;
 
         if (request.Outcome == ReviewDecisionRequest.CheckOut)
         {
@@ -282,6 +285,10 @@ public partial class AdminAttendanceController : ControllerBase
                 if (location is null)
                     return BadRequest(new { error = "LocationNotFound" });
                 await ApplyTimesAsync(record, location, null, checkOut, requesterId);
+                // The exit chosen is the time an exit scan kept beside the stretch was taken — the deferred one or a later
+                // one: it carries what that scan carried, and the kept scan is decided with it (AUD-22).
+                if (kind == AttendanceReview.CheckOutDeferred)
+                    exitScan = await SettleDeferredExitAsync(record, checkOut, requesterId, reason, ct);
             }
         }
         AttendanceReview.Resolve(record, requesterId, DateTime.UtcNow);
@@ -289,7 +296,8 @@ public partial class AdminAttendanceController : ControllerBase
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
         await WriteAuditAsync(record.EmployeeId, requesterId, record.Id, ip,
             $"review {kind} → {request.Outcome}: {record.AttendanceDate:yyyy-MM-dd}, {before} → {Times(record)}"
-            + (record.ProposedCheckOutAtUtc is DateTime p ? $" (skanın vaxtı {p:yyyy-MM-dd HH:mm} UTC)" : ""), reason);
+            + (record.ProposedCheckOutAtUtc is DateTime p ? $" (skanın vaxtı {p:yyyy-MM-dd HH:mm} UTC)" : "")
+            + (exitScan is null ? "" : $", kept scan {exitScan.Id} → CheckOut"), reason);
         await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], _logger);
 

@@ -379,6 +379,7 @@ export function resolveReview(recordId: string, outcome: 'CheckOut' | 'Dismiss',
 export type KeptScanReason =
   | 'AfterDayClosed' | 'InsideDay' | 'AfterNightClosed' | 'OutOfOrder' | 'EarlyExitUnconfirmed'
   | 'LongSessionUnanswered' | 'ForgottenCheckOutToday' | 'DeferredAgain'
+  | 'CheckOutDeferred' | 'TooSoonAfterArrival' | 'ClockAhead'
 
 /** A kept scan still waiting for a person — GET /api/admin/attendance/kept-scans. */
 export interface KeptScanRow {
@@ -395,6 +396,8 @@ export interface KeptScanRow {
   /** SEC-003 doubts about an offline scan's phone time, as the server names them; null when none. */
   offlineFlags: string | null
   reason: KeptScanReason
+  /** A selfie this caller may open — false where it has none, and where the caller may not see the person's face (the
+   *  ordinary selfie's rule: «attendance.photos.view» over the person's own branch). */
   hasPhoto: boolean
   accuracyMeters: number | null
   mockLocation: boolean | null
@@ -410,6 +413,9 @@ export interface KeptScanRow {
   /** Hints: may its time become that stretch's arrival / exit (the server judges again when it is decided). */
   canCheckIn: boolean
   canCheckOut: boolean
+  /** Hint: it may be the arrival of the OPEN stretch it came before, whose recorded arrival was then its exit (a queued
+   *  arrival the live exit overtook) — within one stretch's reach. Absent (an older server) reads as no. */
+  canCheckInAndOut?: boolean
   /** May THIS caller decide it — the rule the write applies. */
   decidable: boolean
 }
@@ -418,7 +424,7 @@ export function getKeptScans() {
   return apiRequest<KeptScanRow[]>('/api/admin/attendance/kept-scans')
 }
 
-export type KeptScanOutcome = 'Dismiss' | 'CheckIn' | 'CheckOut' | 'NewStretch'
+export type KeptScanOutcome = 'Dismiss' | 'CheckIn' | 'CheckOut' | 'NewStretch' | 'CheckInAndOut'
 
 /** A person decides a kept scan. NewStretch may carry the exit typed for it; every time is held to the hand-typed limits. */
 export function resolveKeptScan(keptScanId: string, outcome: KeptScanOutcome, reason: string, checkOutAtUtc?: string) {

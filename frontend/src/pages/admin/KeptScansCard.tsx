@@ -1,10 +1,21 @@
 import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
-import { correctionError, useCorrectionReason } from '../../components/CorrectionReason'
+import { CORRECTION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import {
   fetchKeptScanPhoto, getKeptScans, resolveKeptScan, type KeptScanOutcome, type KeptScanRow,
 } from '../../api/attendance'
+import { useHolds } from '../../auth/AccessContext'
 import { fmtDate, fmtDateTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
+
+/** The label of «this was the arrival; the arrival on the books was the exit» (AUD-14). */
+const CHECK_IN_AND_OUT_LABEL = 'Gəliş idi — qeyddəki giriş çıxışdır'
+
+/** The refusals only this card's decisions get, on top of every correction's. */
+const KEPT_ERROR: Record<string, string> = {
+  ...CORRECTION_ERROR,
+  RecordNotOpen: 'Qeydin çıxışı artıq yazılıb — onun girişi həqiqi gəlişdir. Başqa qərar seçin.',
+  ScanNotBeforeArrival: 'Skan qeyddəki girişdən əvvəl deyil — o qeydin gəlişi ola bilməz.',
+}
 
 /** Why the scan path kept it, in the admin's words — what it could not decide, and what is likely. */
 export function keptWhy(r: KeptScanRow): string {
@@ -25,6 +36,12 @@ export function keptWhy(r: KeptScanRow): string {
       return 'Elastik qrafik: işçi «yeni gəliş» dedi, amma bu günün sessiyası açıq qalıb. Əvvəl həmin sessiyanın çıxışını yazın.'
     case 'DeferredAgain':
       return 'Uzun açıq qeyd üçün növbəti çıxış skanı. İlk təklif «Yoxlama gözləyən qeydlər»dədir.'
+    case 'CheckOutDeferred':
+      return 'Təxirə salınmış çıxışın ilk skanı. Vaxtı «Yoxlama gözləyən qeydlər»də təklif olunub — şəkli və GPS-i buradadır.'
+    case 'TooSoonAfterArrival':
+      return 'Girişdən 5 dəqiqə ərzində skan — çıxış sayılmadı. Təkrar toxunuş ola bilər; real çıxış idisə, «Çıxış et».'
+    case 'ClockAhead':
+      return 'Telefonun saatı irəli idi (vaxt təxminidir) — skanın vaxtı serverin saatından qabaqda idi. Vaxtı yoxlayıb qərar verin.'
   }
 }
 
@@ -34,6 +51,21 @@ function relatedText(r: KeptScanRow): string {
   if (!rel) return '—'
   const span = `${rel.checkInAtUtc ? fmtDateTime(rel.checkInAtUtc) : '—'} → ${rel.checkOutAtUtc ? fmtDateTime(rel.checkOutAtUtc) : 'açıq'}`
   return rel.voided ? `${span} (ləğv edilib)` : span
+}
+
+/**
+ * What «Gəliş idi — qeyddəki giriş çıxışdır» will write, said before it is written: one stretch from the scan to the
+ * recorded arrival. On the same day the open record itself gets those times; when the scan is on the evening before the
+ * open record's day (a night), the stretch is written on the scan's day and the morning's record is voided.
+ */
+function checkInAndOutText(r: KeptScanRow): string {
+  const rel = r.related
+  if (!rel?.checkInAtUtc) return ''
+  const span = `giriş ${fmtDateTime(r.scanAtUtc)}, çıxış ${fmtDateTime(rel.checkInAtUtc)}`
+  return r.attendanceDate < rel.attendanceDate
+    ? `${r.employeeName}: ${fmtDate(r.attendanceDate)} gününə blok yazılacaq — ${span}. `
+      + `${fmtDate(rel.attendanceDate)} tarixli açıq qeyd ləğv ediləcək (onun girişi bu blokun çıxışıdır).`
+    : `${r.employeeName}, ${fmtDate(rel.attendanceDate)}: qeyd belə olacaq — ${span}.`
 }
 
 /**
@@ -49,6 +81,10 @@ export function KeptScansCard() {
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const correction = useCorrectionReason()
+  // A selfie is its own right, as on the ordinary attendance screens (TodayPage, the person's card): in Enforced a
+  // timekeeper or an observer follows the day without the face. The server says the same per row (hasPhoto) and refuses
+  // the photo itself to anybody else.
+  const mayViewPhotos = useHolds('attendance.photos.view', true)
 
   async function load() {
     const { status, data } = await getKeptScans()
@@ -77,6 +113,7 @@ export function KeptScansCard() {
       title: outcome === 'Dismiss' ? 'Skanı rədd et'
         : outcome === 'CheckIn' ? 'Giriş vaxtı kimi yaz'
         : outcome === 'CheckOut' ? 'Çıxış vaxtı kimi yaz'
+        : outcome === 'CheckInAndOut' ? CHECK_IN_AND_OUT_LABEL
         : 'Yeni blok yarat',
       detail: outcome === 'Dismiss'
         ? `${r.employeeName}, ${fmtDateTime(r.scanAtUtc)}: bu skan davamiyyətdə heç nəyi dəyişməyəcək.`
@@ -84,8 +121,10 @@ export function KeptScansCard() {
           ? `${r.employeeName}, ${day}: girişi ${fmtDateTime(r.scanAtUtc)} kimi yazılsın?`
           : outcome === 'CheckOut'
             ? `${r.employeeName}, ${day}: çıxışı ${fmtDateTime(r.scanAtUtc)} kimi yazılsın?`
-            : `${r.employeeName}, ${fmtDate(r.attendanceDate)}: yeni blok — giriş ${fmtDateTime(r.scanAtUtc)}, `
-              + (exit ? `çıxış ${fmtDateTime(exit)}.` : 'çıxış növbəti skanla yazılacaq.'),
+            : outcome === 'CheckInAndOut'
+              ? checkInAndOutText(r)
+              : `${r.employeeName}, ${fmtDate(r.attendanceDate)}: yeni blok — giriş ${fmtDateTime(r.scanAtUtc)}, `
+                + (exit ? `çıxış ${fmtDateTime(exit)}.` : 'çıxış növbəti skanla yazılacaq.'),
       confirmLabel: 'Təsdiq et',
       cancelLabel: 'Geri qayıt',
     })
@@ -98,9 +137,9 @@ export function KeptScansCard() {
       setRows((prev) => prev.filter((x) => x.keptScanId !== r.keptScanId))
       return
     }
-    setMessage(correctionError(res.data, 'Alınmadı, yenidən cəhd edin.'))
+    setMessage(correctionError(res.data, 'Alınmadı, yenidən cəhd edin.', KEPT_ERROR))
     const code = (res.data as { error?: string } | null)?.error
-    if (code === 'AlreadyResolved' || code === 'KeptScanNotFound') void load()
+    if (code === 'AlreadyResolved' || code === 'KeptScanNotFound' || code === 'RecordNotOpen') void load()
   }
 
   if (rows.length === 0) return null
@@ -139,7 +178,7 @@ export function KeptScansCard() {
                       {r.mockLocation && <span className="pill pill-warn">saxta GPS</span>}
                       {r.accuracyMeters != null && <span className="pill">GPS ±{r.accuracyMeters} m</span>}
                     </div>
-                    {r.hasPhoto && (
+                    {r.hasPhoto && mayViewPhotos && (
                       photos[r.keptScanId] === undefined
                         ? <button className="btn btn-sm" style={{ marginTop: 4 }} onClick={() => void showPhoto(r)}>Şəkil</button>
                         : photos[r.keptScanId]
@@ -163,6 +202,12 @@ export function KeptScansCard() {
                         {r.canCheckOut && (
                           <button className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => void decide(r, 'CheckOut')}>
                             Çıxış et
+                          </button>
+                        )}
+                        {r.canCheckInAndOut && (
+                          <button className="btn btn-sm btn-primary" disabled={busy !== null}
+                            onClick={() => void decide(r, 'CheckInAndOut')}>
+                            {CHECK_IN_AND_OUT_LABEL}
                           </button>
                         )}
                         <button className="btn btn-sm" disabled={busy !== null} onClick={() => void decide(r, 'NewStretch')}>
