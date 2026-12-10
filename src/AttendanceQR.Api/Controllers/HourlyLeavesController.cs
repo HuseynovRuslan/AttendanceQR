@@ -125,9 +125,11 @@ public class HourlyLeavesController : ControllerBase
         if (tx is not null)
             await tx.CommitAsync(ct);
 
+        // The reason stays out of the push: it can be about someone's health, and a push travels through the
+        // browser vendor's push service and shows on a lock screen. The approver reads it in the panel.
         var approvers = await HourlyLeaveRules.ApproversAsync(_db, employee, ct);
         await HourlyLeaveViews.NotifyAsync(_notifier, approvers, "Saatlıq icazə müraciəti",
-            $"{employee.FullName}: {HourlyLeaveViews.Span(leave, _timeZone)} · {SafeText.Truncate(leave.Reason, 60)}",
+            $"{employee.FullName}: {HourlyLeaveViews.Span(leave, _timeZone)}",
             "/admin/hourly-leaves", _timeZone, respectNight: true, _clock.GetUtcNow().UtcDateTime, _logger);
 
         return StatusCode(StatusCodes.Status201Created,

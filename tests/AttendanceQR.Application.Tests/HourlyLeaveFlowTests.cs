@@ -47,6 +47,7 @@ public class HourlyLeaveFlowTests
         var push = Assert.Single(r.Push.Sent);
         Assert.Equal(new[] { "M1", "M4" }, push.To.Select(r.W.Name).OrderBy(x => x));
         Assert.Equal("/admin/hourly-leaves", push.Url);
+        Assert.DoesNotContain("Həkim", push.Title + push.Body);   // the reason never travels in a push
         Assert.Single(r.Audit(AuditEventType.HourlyLeaveRequested));
     }
 
