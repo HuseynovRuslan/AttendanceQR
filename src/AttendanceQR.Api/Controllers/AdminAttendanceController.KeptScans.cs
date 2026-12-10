@@ -22,24 +22,27 @@ public partial class AdminAttendanceController
 {
     /// <summary>
     /// GET /api/admin/attendance/kept-scans — the kept scans still waiting, oldest first (each is a day's pay to somebody).
-    /// The same scope as the open-records and review lists: a manager sees the scans taken at their branches.
+    /// A manager sees those of the PEOPLE of their branches — by the person's own branch, wherever the scan was taken: the
+    /// people the bell counts for them (AdminNotificationsController, «ScanReview») and the people they may decide for
+    /// (CorrectorAsync). Never somebody else's person because the scan was taken at their poster (independent audit
+    /// 09.12.2026, AUD-01 and AUD-17).
     /// </summary>
     [Permission(AccessPermissions.AttendanceView)]
     [HttpGet("kept-scans")]
     public async Task<IActionResult> KeptScans()
     {
         var ct = HttpContext.RequestAborted;
-        var managed = User.Role() == EmployeeRole.Manager
-            ? await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct)
+        var me = User.EmployeeId();
+        var role = User.Role();
+        var managed = role == EmployeeRole.Manager
+            ? await LocationScopeRules.ManagedLocationIdsAsync(_db, me, ct)
             : null;
 
-        // A manager sees the scans taken at their branches and those of their branches' people, wherever they were taken —
-        // the people the bell counts for them (AdminNotificationsController).
         var rows = await (
             from k in _db.KeptScans.AsNoTracking()
             where k.ResolvedAtUtc == null
             join e in _db.Employees on k.EmployeeId equals e.Id
-            where managed == null || managed.Contains(k.LocationId) || managed.Contains(e.LocationId)
+            where managed == null || managed.Contains(e.LocationId)
             orderby k.ScanAtUtc
             select new
             {
@@ -61,7 +64,14 @@ public partial class AdminAttendanceController
             : await _db.AttendanceRecords.AsNoTracking().Where(r => relatedIds.Contains(r.Id))
                 .ToDictionaryAsync(r => r.Id, ct);
 
-        var me = User.EmployeeId();
+        // The selfie is offered only where the caller may open it — the photo's own rule (KeptScanPhoto), asked once per
+        // person: a timekeeper or an observer follows the day without the face, and their screen shows no photo that
+        // would only be refused.
+        var faces = new Dictionary<Guid, bool>();
+        foreach (var person in rows.Where(r => r.HasPhoto).Select(r => r.EmployeeId).Distinct())
+            faces[person] = await LocationScopeRules.CanAccessEmployeeAsync(_db, me, role, person, ct,
+                AccessPermissions.AttendancePhotosView);
+
         return Ok(rows.Select(x =>
         {
             var rec = x.RelatedRecordId is Guid rid && related.TryGetValue(rid, out var found) ? found : null;
@@ -78,7 +88,7 @@ public partial class AdminAttendanceController
                 offline = x.Offline,
                 offlineFlags = x.OfflineFlags == OfflineScanFlags.None ? null : x.OfflineFlags.ToString(),
                 reason = x.Reason,
-                hasPhoto = x.HasPhoto,
+                hasPhoto = x.HasPhoto && faces.GetValueOrDefault(x.EmployeeId),
                 accuracyMeters = x.AccuracyMeters,
                 mockLocation = x.MockLocation,
                 qrless = x.Qrless,
@@ -96,6 +106,10 @@ public partial class AdminAttendanceController
                 // morning's session), not its arrival — moved there, the morning would run from last night.
                 canCheckIn = live && x.ScanAtUtc < rec!.CheckInAtUtc && rec.CheckInAtUtc - x.ScanAtUtc < EarlierArrivalHint,
                 canCheckOut = live && x.ScanAtUtc > rec!.CheckInAtUtc && x.ScanAtUtc != rec.CheckOutAtUtc,
+                // The arrival of the OPEN stretch it came before, whose recorded arrival was its exit — a queued 08:55 the live
+                // 18:05 exit overtook and was written as an arrival — within one stretch's reach (AUD-14).
+                canCheckInAndOut = live && rec!.CheckOutAtUtc == null && x.ScanAtUtc < rec.CheckInAtUtc
+                                   && rec.CheckInAtUtc - x.ScanAtUtc <= ManualTimeRules.MaxSpan,
                 // The same rule the write applies (KeptScanDecision → CorrectorAsync), so the screen can say who must decide.
                 decidable = x.EmployeeId != me
                             && (managed is null
@@ -107,25 +121,34 @@ public partial class AdminAttendanceController
 
     /// <summary>
     /// GET /api/admin/attendance/kept-scans/{id}/photo — the selfie a kept scan carried, while it waits. Served from the
-    /// row itself (it never went to storage: it belonged to no record), never cached; the same scope as the list.
+    /// row itself (it never went to storage: it belonged to no record), never cached.
+    ///
+    /// A face is opened by the rule of the ordinary check-in selfie (AttendanceController.PhotoUrl), nothing wider: the
+    /// right «attendance.photos.view», over the PERSON — the branch they belong to — never over the branch whose poster the
+    /// scan was taken at (independent audit 09.12.2026, AUD-01 and AUD-02). A manager reaches the faces of the people they
+    /// manage and nobody else's; a timekeeper or an observer sees the person's day, not their face. Another company's scan
+    /// is not found at all (the tenant filter).
     /// </summary>
-    [Permission(AccessPermissions.AttendanceView)]
+    [Permission(AccessPermissions.AttendancePhotosView)]
     [HttpGet("kept-scans/{keptScanId:guid}/photo")]
     public async Task<IActionResult> KeptScanPhoto(Guid keptScanId)
     {
         var ct = HttpContext.RequestAborted;
-        var row = await (
-                from k in _db.KeptScans.AsNoTracking()
-                where k.Id == keptScanId
-                join e in _db.Employees on k.EmployeeId equals e.Id
-                select new { k.LocationId, HomeLocationId = e.LocationId, k.Photo })
+        var person = await _db.KeptScans.AsNoTracking()
+            .Where(k => k.Id == keptScanId)
+            .Select(k => (Guid?)k.EmployeeId)
             .FirstOrDefaultAsync(ct);
-        if (row?.Photo is not { Length: > 0 } bytes)
+        if (person is not Guid employeeId)
             return NotFound(new { error = "PhotoNotFound" });
-        if (User.Role() == EmployeeRole.Manager
-            && await LocationScopeRules.ManagedLocationIdsAsync(_db, User.EmployeeId(), ct) is var managed
-            && !managed.Contains(row.LocationId) && !managed.Contains(row.HomeLocationId))
+        if (!await LocationScopeRules.CanAccessEmployeeAsync(_db, User.EmployeeId(), User.Role(), employeeId, ct,
+                AccessPermissions.AttendancePhotosView))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "OutOfScope" });
+        var photo = await _db.KeptScans.AsNoTracking()
+            .Where(k => k.Id == keptScanId)
+            .Select(k => k.Photo)
+            .FirstOrDefaultAsync(ct);
+        if (photo is not { Length: > 0 } bytes)
+            return NotFound(new { error = "PhotoNotFound" });
         Response.Headers.CacheControl = "no-store";
         return File(bytes, ImageType(bytes));
     }
@@ -134,9 +157,16 @@ public partial class AdminAttendanceController
     /// POST /api/admin/attendance/kept-scans/{id}/resolve — a person decides a kept scan.
     ///   • <c>Dismiss</c>: it was nothing (a confused tap, a repeat). The attendance does not change.
     ///   • <c>CheckIn</c>: its time becomes the arrival of the stretch it was kept beside (an earlier arrival from the queue).
-    ///   • <c>CheckOut</c>: its time becomes that stretch's exit (an unconfirmed early exit that was real; a later exit).
+    ///   • <c>CheckOut</c>: its time becomes that stretch's exit (an unconfirmed early exit that was real; a later exit), with
+    ///     what the scan carried about that moment (<see cref="ExitScan"/>).
     ///   • <c>NewStretch</c>: a stretch written from it — arrival at its time, at its branch, with its position and selfie;
     ///     the exit typed by the person, or none (the next scan closes it).
+    ///   • <c>CheckInAndOut</c>: it was the arrival of the OPEN stretch it came before, and that stretch's recorded arrival
+    ///     was in fact its exit — a queued arrival the live exit overtook and was written as an arrival (independent audit
+    ///     09.12.2026, AUD-14 and AUD-03). One decision writes the stretch [this scan → the recorded arrival]: on the same
+    ///     day the stretch itself is given those times; across a night (this scan on the evening before) a stretch of that
+    ///     evening is written from it and the morning's record is set aside, voided by the person deciding — never two
+    ///     decisions and a void typed separately.
     /// Never on one's own day, only within the caller's correction scope, a reason always; every time held to what typing it
     /// in is held to (ManualTimeGuard). Under the person's lock, the kept row and the stretch judged as they stand after any
     /// scan or edit that held it first: a second decision on the same scan is «AlreadyResolved».
@@ -149,7 +179,7 @@ public partial class AdminAttendanceController
         if (CorrectionReason.Clean(request.Reason) is not { } reason)
             return BadRequest(new { error = CorrectionReason.Required });
         if (request.Outcome is not (KeptScanDecisionRequest.Dismiss or KeptScanDecisionRequest.CheckIn
-            or KeptScanDecisionRequest.CheckOut or KeptScanDecisionRequest.NewStretch))
+            or KeptScanDecisionRequest.CheckOut or KeptScanDecisionRequest.NewStretch or KeptScanDecisionRequest.CheckInAndOut))
             return BadRequest(new { error = "InvalidOutcome" });
 
         var kept = await _db.KeptScans.FirstOrDefaultAsync(k => k.Id == keptScanId, ct);
@@ -172,6 +202,9 @@ public partial class AdminAttendanceController
         var scan = ManualTimeRules.AsUtc(kept.ScanAtUtc);
         AttendanceRecord? result = null;
         string? before = null;
+        // CheckInAndOut across a night: the morning's record whose arrival was the exit, set aside — and its times before.
+        AttendanceRecord? setAside = null;
+        string? setAsideBefore = null;
 
         if (request.Outcome is KeptScanDecisionRequest.CheckIn or KeptScanDecisionRequest.CheckOut)
         {
@@ -202,6 +235,9 @@ public partial class AdminAttendanceController
                         judgeCheckInDay: false, zeroLengthAllowed: false, ct: ct) is { } error)
                     return BadRequest(new { error });
                 await ApplyTimesAsync(record, location, null, scan, requesterId);
+                // The exit IS this scan: how sure the phone was, the mock mark and its offline receipt go with its time, as
+                // a scanned check-out writes them (independent audit 09.12.2026, AUD-22).
+                ExitScan.Of(kept).WriteTo(record);
             }
             result = record;
         }
@@ -212,9 +248,7 @@ public partial class AdminAttendanceController
             var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == kept.EmployeeId, ct);
             if (employee is null)
                 return NotFound(new { error = "EmployeeNotFound" });
-            // At the branch the scan was taken at, when it still exists — as the scan would have filed it.
-            var location = await _db.Locations.FirstOrDefaultAsync(l => l.Id == kept.LocationId, ct)
-                           ?? await _db.Locations.FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
+            var location = await KeptScanLocationAsync(kept, employee, ct);
             if (location is null)
                 return BadRequest(new { error = "LocationNotFound" });
             if (checkOut is null)
@@ -241,45 +275,82 @@ public partial class AdminAttendanceController
                     judgeCheckInDay: true, zeroLengthAllowed: false, ct: ct) is { } error)
                 return BadRequest(new { error });
 
-            var record = await NewRecordAsync(employee, location, date, scan, checkOut, requesterId);
-            record.LocationId = location.Id;
-            record.CheckInLatitude = kept.Latitude;
-            record.CheckInLongitude = kept.Longitude;
-            record.CheckInAccuracyMeters = kept.AccuracyMeters;
-            record.CheckInMockLocation = kept.MockLocation;
-            if (kept.Offline)
-            {
-                record.WasOffline = true;
-                record.SubmittedAtUtc = kept.ReceivedAtUtc;
-                record.CheckInReceivedAtUtc = kept.ReceivedAtUtc;
-                record.CheckInOfflineFlags = kept.OfflineFlags;
-            }
-            _db.AttendanceRecords.Add(record);
-            // The selfie it carried becomes the stretch's arrival photo: the upload worker takes it from the durable
-            // queue as it takes a scan's (a poll, at the latest).
-            if (kept.Photo is { Length: > 0 } photo)
-                _db.PendingPhotoUploads.Add(new PendingPhotoUpload
-                {
-                    RecordId = record.Id, EmployeeId = record.EmployeeId, Bytes = photo, NextAttemptUtc = DateTime.UtcNow,
-                });
+            result = await StretchFromKeptAsync(kept, employee, location, checkOut, requesterId);
             before = Times(null, null);
-            result = record;
+        }
+        else if (request.Outcome == KeptScanDecisionRequest.CheckInAndOut)
+        {
+            var record = kept.RelatedRecordId is Guid rid
+                ? await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == rid, ct)
+                : null;
+            if (record is null)
+                return Conflict(new { error = "RelatedRecordMissing" });
+            if (record.VoidedAtUtc is not null)
+                return Conflict(new { error = "AlreadyVoided" });
+            // Only an OPEN stretch: a closed one's recorded arrival is an arrival, its exit is on the books.
+            if (record.CheckOutAtUtc is not null)
+                return Conflict(new { error = RecordNotOpen });
+            if (ManualTimeRules.AsUtc(record.CheckInAtUtc) is not DateTime arrival || scan >= arrival)
+                return BadRequest(new { error = ScanNotBeforeArrival });
+            if (arrival - scan > ManualTimeRules.MaxSpan)
+                return BadRequest(new { error = ManualTimeRules.SpanTooLong });
+            // What the recorded arrival carried about its moment — that scan was the exit. Read before anything moves.
+            var exit = ExitScan.ArrivalOf(record);
+
+            if (kept.AttendanceDate >= record.AttendanceDate)
+            {
+                // One day: the stretch itself runs from this scan to its recorded arrival. It keeps its own photo, as
+                // «Giriş et» does; its arrival takes this scan's position and marks, its exit the recorded arrival's.
+                var location = await _db.Locations.FirstOrDefaultAsync(l => l.Id == record.LocationId, ct);
+                if (location is null)
+                    return BadRequest(new { error = "LocationNotFound" });
+                if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                        record.CheckInAtUtc, null, scan, arrival, _timeZone,
+                        judgeCheckInDay: true, zeroLengthAllowed: false, ct: ct) is { } error)
+                    return BadRequest(new { error });
+                before = Times(record);
+                await ApplyTimesAsync(record, location, scan, arrival, requesterId);
+                ArrivalFrom(record, kept);
+                exit.WriteTo(record);
+                result = record;
+            }
+            else
+            {
+                // Across a night — this scan on the evening before, the open record on the morning after: the evening's
+                // stretch is written from this scan, as «Yeni blok» writes one, closed at the recorded arrival; the morning's
+                // record goes. Judged without that record, which this decision sets aside.
+                var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == kept.EmployeeId, ct);
+                if (employee is null)
+                    return NotFound(new { error = "EmployeeNotFound" });
+                var location = await KeptScanLocationAsync(kept, employee, ct);
+                if (location is null)
+                    return BadRequest(new { error = "LocationNotFound" });
+                if (await ManualTimeGuard.RefusalAsync(_db, kept.EmployeeId, kept.AttendanceDate, record.Id,
+                        null, null, scan, arrival, _timeZone,
+                        judgeCheckInDay: true, zeroLengthAllowed: false, ct: ct) is { } error)
+                    return BadRequest(new { error });
+
+                result = await StretchFromKeptAsync(kept, employee, location, arrival, requesterId);
+                exit.WriteTo(result);
+                before = Times(null, null);
+                setAsideBefore = Times(record);
+                SetAside(record, requesterId, reason);
+                setAside = record;
+            }
         }
 
-        kept.ResolvedAtUtc = DateTime.UtcNow;
-        kept.ResolvedByEmployeeId = requesterId;
-        kept.Resolution = request.Outcome switch
+        Settle(kept, request.Outcome switch
         {
             KeptScanDecisionRequest.CheckIn => KeptScanResolution.CheckIn,
             KeptScanDecisionRequest.CheckOut => KeptScanResolution.CheckOut,
             KeptScanDecisionRequest.NewStretch => KeptScanResolution.NewStretch,
+            KeptScanDecisionRequest.CheckInAndOut => KeptScanResolution.CheckInAndOut,
             _ => KeptScanResolution.Dismissed,
-        };
-        kept.ResultRecordId = result?.Id;
-        kept.ResolutionNote = SafeText.Truncate(reason, 500);
-        kept.Photo = null;
+        }, result?.Id, requesterId, reason);
 
-        DateOnly[] dates = result is null ? [] : [result.AttendanceDate];
+        DateOnly[] dates = result is null ? []
+            : setAside is null ? [result.AttendanceDate]
+            : [result.AttendanceDate, setAside.AttendanceDate];
         try
         {
             await PlanRebuilds.SaveWithNotesAsync(_db, dates, ct);
@@ -290,8 +361,13 @@ public partial class AdminAttendanceController
         }
         var scanText = $"skan {kept.ScanAtUtc:yyyy-MM-dd HH:mm} UTC ({kept.Reason}{(kept.Offline ? ", oflayn" : "")})";
         if (result is not null)
+            // One line for the whole decision — across a night, the stretch written and the record set aside together.
             await WriteAuditAsync(kept.EmployeeId, requesterId, result.Id, ip,
-                $"kept scan {kept.Id} → {request.Outcome}: {result.AttendanceDate:yyyy-MM-dd}, {before} → {Times(result)}, {scanText}",
+                $"kept scan {kept.Id} → {request.Outcome}: {result.AttendanceDate:yyyy-MM-dd}, {before} → {Times(result)}"
+                + (setAside is null ? ""
+                    : $"; record {setAside.Id} {setAside.AttendanceDate:yyyy-MM-dd}, {setAsideBefore} ləğv edildi "
+                      + "(onun girişi bu blokun çıxışıdır)")
+                + $", {scanText}",
                 reason);
         else
         {
@@ -316,12 +392,152 @@ public partial class AdminAttendanceController
         });
     }
 
+    /// <summary>«Gəliş idi»: the stretch it would be made the arrival of has its exit already — its arrival is an arrival.</summary>
+    private const string RecordNotOpen = "RecordNotOpen";
+
+    /// <summary>«Gəliş idi»: the kept scan is not before the stretch's recorded arrival, so it cannot be that stretch's arrival.</summary>
+    private const string ScanNotBeforeArrival = "ScanNotBeforeArrival";
+
     /// <summary>
     /// How much earlier than a stretch's arrival a kept scan may be and still be offered as that arrival («Giriş et»). An
     /// offline tap the live one overtook is minutes before it (07:55 queued, 08:10 live); hours before, it is a stretch of
     /// its own. Only the hint — the decision itself is held to the hand-typed limits whatever is chosen.
     /// </summary>
     private static readonly TimeSpan EarlierArrivalHint = TimeSpan.FromHours(1);
+
+    /// <summary>The branch a stretch written from a kept scan is filed at: the one the scan was taken at, when it still
+    /// exists — as the scan would have filed it — else the person's own.</summary>
+    private async Task<Location?> KeptScanLocationAsync(KeptScan kept, Employee employee, CancellationToken ct) =>
+        await _db.Locations.FirstOrDefaultAsync(l => l.Id == kept.LocationId, ct)
+        ?? await _db.Locations.FirstOrDefaultAsync(l => l.Id == employee.LocationId, ct);
+
+    /// <summary>
+    /// A stretch written from a kept scan («Yeni blok», and «Gəliş idi» across a night): on the scan's company day, at
+    /// <paramref name="location"/>, arrival at its time with what it carried (<see cref="ArrivalFrom"/>), the exit
+    /// <paramref name="checkOut"/> or none. The selfie it carried becomes the stretch's arrival photo: the upload worker
+    /// takes it from the durable queue as it takes a scan's (a poll, at the latest). Added, not saved.
+    /// </summary>
+    private async Task<AttendanceRecord> StretchFromKeptAsync(
+        KeptScan kept, Employee employee, Location location, DateTime? checkOut, Guid requesterId)
+    {
+        var record = await NewRecordAsync(employee, location, kept.AttendanceDate, ManualTimeRules.AsUtc(kept.ScanAtUtc),
+            checkOut, requesterId);
+        record.LocationId = location.Id;
+        ArrivalFrom(record, kept);
+        _db.AttendanceRecords.Add(record);
+        if (kept.Photo is { Length: > 0 } photo)
+            _db.PendingPhotoUploads.Add(new PendingPhotoUpload
+            {
+                RecordId = record.Id, EmployeeId = record.EmployeeId, Bytes = photo, NextAttemptUtc = DateTime.UtcNow,
+            });
+        return record;
+    }
+
+    /// <summary>A stretch's arrival taken from a kept scan: where the phone stood, how sure it was, the mock mark, and — sent
+    /// from the queue — when the server received it and what it doubted about the phone's time (SEC-003), as a scanned
+    /// offline check-in writes them.</summary>
+    private static void ArrivalFrom(AttendanceRecord record, KeptScan kept)
+    {
+        record.CheckInLatitude = kept.Latitude;
+        record.CheckInLongitude = kept.Longitude;
+        record.CheckInAccuracyMeters = kept.AccuracyMeters;
+        record.CheckInMockLocation = kept.MockLocation;
+        if (kept.Offline)
+        {
+            record.WasOffline = true;
+            record.SubmittedAtUtc = kept.ReceivedAtUtc;
+            record.CheckInReceivedAtUtc = kept.ReceivedAtUtc;
+            record.CheckInOfflineFlags = kept.OfflineFlags;
+        }
+    }
+
+    /// <summary>
+    /// What a scan carried about the moment it was taken, for the EXIT side of a stretch it closes: how sure the phone was
+    /// of where it stood, the mock-location mark, and — sent from the queue — when the server received it and what it
+    /// doubted about the phone's time (SEC-003), as a scanned offline check-out writes them (AttendanceController
+    /// .CheckOutAsync). A time decided by a person is the scan's own time here, so what the scan said of it goes with it
+    /// (independent audit 09.12.2026, AUD-22).
+    /// </summary>
+    private readonly record struct ExitScan(int? AccuracyMeters, bool? MockLocation, DateTime? ReceivedAtUtc, OfflineScanFlags Flags)
+    {
+        /// <summary>A kept scan made a stretch's exit.</summary>
+        public static ExitScan Of(KeptScan kept) => new(kept.AccuracyMeters, kept.MockLocation,
+            kept.Offline ? kept.ReceivedAtUtc : null, kept.Offline ? kept.OfflineFlags : OfflineScanFlags.None);
+
+        /// <summary>A stretch's recorded arrival, which was in fact its exit («Gəliş idi»). Its receipt is there only when it
+        /// came from the queue (AttendanceController writes it for an offline check-in alone).</summary>
+        public static ExitScan ArrivalOf(AttendanceRecord record) => new(record.CheckInAccuracyMeters, record.CheckInMockLocation,
+            record.CheckInReceivedAtUtc, record.CheckInReceivedAtUtc is null ? OfflineScanFlags.None : record.CheckInOfflineFlags);
+
+        public void WriteTo(AttendanceRecord record)
+        {
+            record.CheckOutAccuracyMeters = AccuracyMeters;
+            record.CheckOutMockLocation = MockLocation;
+            if (ReceivedAtUtc is not null)
+            {
+                record.WasOffline = true;
+                record.SubmittedAtUtc = ReceivedAtUtc;
+            }
+            record.CheckOutReceivedAtUtc = ReceivedAtUtc;
+            record.CheckOutOfflineFlags = ReceivedAtUtc is null ? OfflineScanFlags.None : Flags;
+        }
+    }
+
+    /// <summary>
+    /// «Gəliş idi» across a night: the morning's record whose arrival was the evening's exit, set aside the way a person's
+    /// own «Ləğv et» sets a day aside (void-fraud) — voided, by the person deciding, with the decision's reason; the row,
+    /// its selfie and what it carried stay, every computation skips it, and «Bərpa et» can bring it back. And closed at its
+    /// own check-in, as a parked morning is (AttendanceReview.MorningParked): a voided row left OPEN would hold the day's
+    /// one open slot, and the person's next scan that day would be taken as its exit — the reason «Ləğv et» refuses an open
+    /// record (VoidOpenRecord). A deferred check-out waiting beside it is decided with it.
+    /// </summary>
+    private static void SetAside(AttendanceRecord record, Guid requesterId, string reason)
+    {
+        record.CheckOutAtUtc = record.CheckInAtUtc;
+        record.VoidedAtUtc = DateTime.UtcNow;
+        record.VoidedByEmployeeId = requesterId;
+        record.VoidReason = reason;
+        AttendanceReview.Resolve(record, requesterId, DateTime.UtcNow);
+    }
+
+    /// <summary>A kept scan decided: who, when, what, the stretch it wrote or changed, the reason — and its selfie gone from
+    /// the row (a stretch written from it took it to the photo queue first).</summary>
+    private static void Settle(KeptScan kept, string resolution, Guid? resultRecordId, Guid requesterId, string note)
+    {
+        kept.ResolvedAtUtc = DateTime.UtcNow;
+        kept.ResolvedByEmployeeId = requesterId;
+        kept.Resolution = resolution;
+        kept.ResultRecordId = resultRecordId;
+        kept.ResolutionNote = SafeText.Truncate(note, 500);
+        kept.Photo = null;
+    }
+
+    /// <summary>
+    /// A deferred stretch (AttendanceReview.CheckOutDeferred) closed through its review (ResolveReview) at the moment one of
+    /// the exit scans kept beside it was taken — the first one (KeptScanReason.CheckOutDeferred) or a later one
+    /// (DeferredAgain): that exit IS the scan, so it carries what the scan carried (<see cref="ExitScan"/>), and the kept row
+    /// is decided with it — «CheckOut», as its own card would have decided it — instead of waiting on «Problemlər» for a
+    /// time already written (independent audit 09.12.2026, AUD-22). The review's screen sends the time cut to the minute,
+    /// so the scan's own minute is the scan. Any other kept scan beside the stretch stays for a person. Null when the time
+    /// chosen is none of them. Not saved here.
+    /// </summary>
+    private async Task<KeptScan?> SettleDeferredExitAsync(
+        AttendanceRecord record, DateTime checkOut, Guid requesterId, string reason, CancellationToken ct)
+    {
+        var waiting = await _db.KeptScans
+            .Where(k => k.RelatedRecordId == record.Id && k.ResolvedAtUtc == null
+                        && (k.Reason == KeptScanReason.CheckOutDeferred || k.Reason == KeptScanReason.DeferredAgain))
+            .OrderBy(k => k.ScanAtUtc)
+            .ToListAsync(ct);
+        var exit = waiting.FirstOrDefault(k => ManualTimeRules.AsUtc(k.ScanAtUtc) == checkOut)
+                   ?? waiting.FirstOrDefault(k => ManualTimeRules.SameMinute(checkOut, k.ScanAtUtc));
+        if (exit is null)
+            return null;
+        ExitScan.Of(exit).WriteTo(record);
+        Settle(exit, KeptScanResolution.CheckOut, record.Id, requesterId,
+            $"Qərar «Yoxlama gözləyən qeydlər»də verildi: çıxış bu skanın vaxtı ilə yazıldı. Səbəb: {reason}");
+        return exit;
+    }
 
     /// <summary>The image type of a selfie from its first bytes — the phone sends JPEG (Safari cannot encode WebP), an older
     /// one WebP.</summary>
