@@ -692,10 +692,12 @@ export function getPayroll(from: string, to: string, locationId?: string) {
   return apiRequest<PayrollReport | { error: string }>(`/api/reports/payroll?${q}`)
 }
 
-/** The file name of an attachment, from its Content-Disposition — null when there is none to read. */
+/** The file name of an attachment, from its Content-Disposition — null when there is none to read. The RFC 5987 form
+ *  (`filename*=UTF-8''…`, with or without a language tag) wins over the plain `filename=`, as ASP.NET sends both. The
+ *  header reaches a page on another origin only because the API exposes it (SpaCors, AUD-04). */
 export function attachmentName(header: string | null | undefined): string | null {
   if (!header) return null
-  const star = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  const star = /filename\*=UTF-8'[^']*'([^;]+)/i.exec(header)
   if (star) {
     try {
       return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''))
