@@ -3024,10 +3024,29 @@ function deferredCard(data: Pick<ScanResponse, 'scanAtUtc' | 'checkInAtUtc'>): C
  * card says so, with what happens next, so nobody scans again for it. Where the old answer told the person something true
  * («Bu gün tamamlanıb»), it still does.
  */
-function keptCard(data: Pick<ScanResponse, 'scanAtUtc' | 'keptReason' | 'checkInAtUtc'>): Card {
+function keptCard(data: Pick<ScanResponse, 'scanAtUtc' | 'keptReason' | 'checkInAtUtc' | 'minutes'>): Card {
   const at = data.scanAtUtc ? fmtTime(data.scanAtUtc, '') : ''
   const kept = `Bu skan${at ? ` (saat ${at})` : ''} ayrıca saxlanıldı`
   switch (data.keptReason) {
+    // A tap inside the five minutes after the arrival (independent audit 09.12.2026, RQ-01): the arrival stands and this
+    // is not the exit — the card an older phone shows for «TooSoonToCheckOut» — and the tap is kept in case it was one.
+    case 'TooSoonAfterArrival':
+      return {
+        tone: 'green',
+        title: 'Giriş artıq qeydə alınıb',
+        detail: `Çıxış üçün ${data.minutes ?? 5} dəqiqədən sonra skan edin.`,
+        note: `${kept} — real çıxış idisə, rəhbəriniz yoxlayıb qeyd edəcək.`,
+        final: true,
+      }
+    // An offline scan timed ahead of the server (AUD-13): kept, never written by itself — the phone's clock is wrong.
+    case 'ClockAhead':
+      return {
+        tone: 'yellow',
+        title: 'Telefonun saatı səhvdir',
+        detail: 'Skanınız saxlanıldı — rəhbəriniz yoxlayıb qeyd edəcək.',
+        note: 'Telefonun tarix və saatını düzəldin (Parametrlər → Tarix və saat → avtomatik). Təkrar skan etməyin.',
+        final: true,
+      }
     case 'AfterDayClosed':
     case 'AfterNightClosed':
     case 'InsideDay':
