@@ -82,7 +82,10 @@ Bir tranzaksiyalı EF miqrasiyası saxlanılıb, çünki o atomikdir: ya hamıs�
 
 Diqqət: köhnə kod işlədiyi müddətdə gələn oflayn skanlar işarələnmir. Bu zaman serverin qəbul vaxtı da yazılmır.
 
-**Bazanı geri qaytarmaq** yalnız sütunlar özü problem yaradırsa lazımdır:
+**Bazanı geri qaytarmaq** yalnız sütunlar özü problem yaradırsa lazımdır. Təhlükəsizlik Faza 0 inteqrasiyası ilə birlikdə buraxılanda qayda belədir (10.12.2026):
+- geri qaytarma yalnız kodla aparılır, `Down()` işlədilmir;
+- saxlanılmış skanlar və yeni məlumatlar silinmir;
+- aşağıdakı addım yalnız fövqəladə hal üçündür, sahibin yazılı razılığı ilə və ayrıca dump götürüldükdən sonra.
 
 - Down miqrasiyası da `lock_timeout = 5s` ilə bir tranzaksiyadır. Yalnız bu miqrasiyanın öz geri qaytarma skriptini çıxarıb tətbiq edin:
   ```
