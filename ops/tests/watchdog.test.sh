@@ -811,6 +811,22 @@ alerted "5 unhandled exceptions (HTTP 500) in 15m" && t_ok || t_no "a burst of 5
 alerted "Rekognition" && t_no "face matching is judged from the database now, not from the log" || t_ok
 alerted "1 selfie(s) PERMANENTLY failed to upload" && t_ok || t_no "a photo that failed for good is reported"
 expect_eq "$(grep -c '^docker logs' "$T/events")" "2" "one docker logs a run reads both counts"
+alerted "photo storage is SWITCHED OFF" && t_no "a photo that failed is not a store switched off" || t_ok
+
+# ─── photo storage switched off: the backend repeats its marker every 10 minutes ──────────────────────
+new_sandbox
+echo "fail: PHOTO STORAGE DISABLED: Storage:Minio:Endpoint is empty — selfies are NOT stored; check-ins are still recorded" >>"$T/logs"
+run_watchdog
+alerted "photo storage is SWITCHED OFF" && t_ok || t_no "a switched-off photo store is reported"
+alerted "Storage:Minio:Endpoint is empty" && t_no "the alert names the fault, not the log line verbatim" || t_ok
+expect_eq "$(restarts)" "0" "a switched-off photo store is not a reason to restart the API"
+at 12:05
+run_watchdog
+expect_eq "$(alerts_with "photo storage is SWITCHED OFF")" "1" "the same fault is not reported on every run"
+: >"$T/logs"
+at 12:20
+run_watchdog
+cleared "photo storage configured again" && t_ok || t_no "the store coming back is reported"
 
 printf 'watchdog: %d passed, %d failed\n' "$pass" "$fail"
 # Zero checks run is a broken suite, not a passing one.

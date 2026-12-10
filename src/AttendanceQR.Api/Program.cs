@@ -79,42 +79,11 @@ builder.Services.AddScoped<ITenantContext, TenantContext>();
 builder.Services.AddScoped<IDeviceChangeService, DeviceChangeService>();
 builder.Services.AddScoped<IAttendanceQueryService, AttendanceQueryService>();
 
-// Photo-audit object storage (MinIO via the S3 SDK). The S3 client is a singleton pointed at the
-// MinIO endpoint; path-style addressing is required for MinIO. When Storage:Minio:Endpoint is empty
-// (e.g. local dev without MinIO) we still register a client so DI resolves — it simply targets a
-// placeholder region and is never called (uploads are best-effort and the cleanup job stays idle).
-builder.Services.AddSingleton<IAmazonS3>(sp =>
-{
-    var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MinioOptions>>().Value;
-    var config = new AmazonS3Config
-    {
-        ForcePathStyle = true,
-        // AWS SDK v4 adds a streaming CRC "trailer" checksum by default, which S3-compatible stores
-        // (Cloudflare R2, MinIO, B2) reject ("STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER not
-        // implemented"). Only compute/validate checksums when the operation actually requires them.
-        RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
-        ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
-        // The selfie upload currently runs INSIDE the scan request, and the SDK default is 100s x
-        // several retries — an R2 slowdown at shift start would hang every check-in for minutes
-        // after the attendance row is already committed. 10s x 2 attempts bounds the worst case at
-        // ~20s; a photo that can't make it in that time is dropped, never the scan.
-        Timeout = TimeSpan.FromSeconds(10),
-        MaxErrorRetry = 1,
-    };
-    if (!string.IsNullOrWhiteSpace(opts.Endpoint))
-    {
-        config.ServiceURL = $"{(opts.UseSsl ? "https" : "http")}://{opts.Endpoint}";
-        // SigV4 signing region for the custom endpoint. R2 requires "auto"; MinIO ignores it.
-        if (!string.IsNullOrWhiteSpace(opts.Region))
-            config.AuthenticationRegion = opts.Region;
-    }
-    else
-    {
-        config.RegionEndpoint = Amazon.RegionEndpoint.USEast1; // placeholder so the client constructs; unused
-    }
-    return new AmazonS3Client(new BasicAWSCredentials(opts.AccessKey, opts.SecretKey), config);
-});
-builder.Services.AddScoped<IPhotoStorageService, MinioPhotoStorageService>();
+// Photo-audit object storage (S3-compatible: R2 / MinIO). Fail-closed: incomplete or malformed
+// Storage:Minio settings switch storage OFF — no S3 client exists, every photo read/write fails at once,
+// and the check-in itself is recorded as always. PhotoStorageStatusReporter says so in the log.
+builder.Services.AddPhotoStorage();
+builder.Services.AddHostedService<PhotoStorageStatusReporter>();
 
 // Face audit (AWS Rekognition). Graceful: with no AWS keys the service reports Enabled=false and the
 // worker does nothing (records stay NotChecked) — so this can ship "off" and be enabled via env vars.
@@ -683,10 +652,10 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-// Ensure the photo-audit bucket exists (once, at startup). Non-fatal and skipped entirely when
-// storage is unconfigured — the app still runs; photo upload/read just no-op gracefully.
+// Ensure the photo-audit bucket exists (once, at startup). Non-fatal, and skipped entirely when
+// storage is switched off — the app still runs, and PhotoStorageStatusReporter logs why.
 var minioStartup = app.Configuration.GetSection(MinioOptions.SectionName).Get<MinioOptions>() ?? new MinioOptions();
-if (!string.IsNullOrWhiteSpace(minioStartup.Endpoint))
+if (app.Services.GetRequiredService<PhotoStorageStatus>().Enabled)
 {
     using var storageScope = app.Services.CreateScope();
     var s3 = storageScope.ServiceProvider.GetRequiredService<IAmazonS3>();

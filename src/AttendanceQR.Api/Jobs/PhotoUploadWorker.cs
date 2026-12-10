@@ -245,6 +245,14 @@ public sealed class PhotoUploadWorker : BackgroundService
             if (pending.Attempts >= MaxAttempts)
             {
                 // The retry budget (~5h of outage) is spent. Loud, counted, and the bytes released.
+                // The attendance record itself stays exactly as it is — only the photo is lost. A QR-less check-in may
+                // already carry a face verdict made from this photo inside the request; a «face confirmed» with no
+                // stored photo behind it is a claim nobody can ever check, so it is not shown as one.
+                if (record.FaceMatchStatus == FaceMatchStatus.Ok)
+                {
+                    record.FaceMatchStatus = FaceMatchStatus.Error;
+                    record.FaceMatchScore = null;
+                }
                 db.PendingPhotoUploads.Remove(pending);
                 await db.SaveChangesAsync(ct);
                 _queue.PendingDelta(-1);
