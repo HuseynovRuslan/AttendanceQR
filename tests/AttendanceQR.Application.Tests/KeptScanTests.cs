@@ -242,8 +242,11 @@ public class KeptScanTests
     }
 
     [Fact]
-    public async Task A_did_it_work_tap_after_a_kept_scan_is_answered_as_that_one_and_not_kept_twice()
+    public async Task A_new_tap_minutes_after_a_kept_scan_is_kept_as_its_own_and_its_resend_is_not()
     {
+        // Until the audit of 09.12.2026 (RQ-08) a new tap inside five minutes of a pending kept scan was answered as that
+        // one — and its own selfie and position were lost. A new tap is a row of its own; only the SAME tap sent again is
+        // its repeat, and the ledger answers that.
         using var h = new Harness(new TimeOnly(8, 0), new TimeOnly(17, 0));
         await h.FinishedDayAsync();
 
@@ -251,14 +254,14 @@ public class KeptScanTests
         var again = h.Poster();
         var second = await h.At(Utc(D, 19, 2)).Scan(again);
 
-        Assert.True(IsKept(second));
-        Assert.Equal(Field(first, "keptScanId"), Field(second, "keptScanId"));
-        Assert.Single(h.Kept());
-        // Its own tap is on the ledger beside the first, so its replay is answered too.
-        Assert.Equal("AlreadyRecorded", Action(await h.At(Utc(D, 19, 3)).Scan(again)));
-        // Past the cool-off it is a scan of its own.
-        Assert.True(IsKept(await h.At(Utc(D, 19, 30)).Scan(h.Poster())));
+        Assert.True(IsKept(first) && IsKept(second));
+        Assert.NotEqual(Field(first, "keptScanId"), Field(second, "keptScanId"));
         Assert.Equal(2, h.Kept().Count);
+        // Its own tap is on the ledger, so its replay is answered and not kept again.
+        Assert.Equal("AlreadyRecorded", Action(await h.At(Utc(D, 19, 3)).Scan(again)));
+        Assert.Equal(2, h.Kept().Count);
+        Assert.True(IsKept(await h.At(Utc(D, 19, 30)).Scan(h.Poster())));
+        Assert.Equal(3, h.Kept().Count);
     }
 
     [Fact]
@@ -742,7 +745,8 @@ public class KeptScanTests
     public async Task A_later_exit_beside_a_deferred_one_is_kept_too_and_the_first_time_stays_proposed()
     {
         // A night stretch opened at 02:30 and never closed: the next morning's scans would close it past 28 hours. The
-        // first time is proposed on the record (AttendanceReview); every later one is kept beside it (DeferredAgain).
+        // first time is proposed on the record (AttendanceReview) and, since the audit of 09.12.2026 (AUD-22), kept with
+        // what it carried (CheckOutDeferred); every later one is kept beside it (DeferredAgain).
         using var h = new Harness(new TimeOnly(20, 0), new TimeOnly(8, 0));
         h.Db.AttendanceRecords.Add(new AttendanceRecord
         {
@@ -756,8 +760,10 @@ public class KeptScanTests
 
         var record = Assert.Single(h.Records());
         Assert.Equal(Utc(D1, 7), record.ProposedCheckOutAtUtc);
-        var kept = Assert.Single(h.Kept());
-        Assert.Equal((KeptScanReason.DeferredAgain, Utc(D1, 8, 30), (Guid?)record.Id), (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId));
+        var kept = h.Kept().OrderBy(k => k.ScanAtUtc).ToList();
+        Assert.Equal(2, kept.Count);
+        Assert.Equal((KeptScanReason.CheckOutDeferred, Utc(D1, 7), (Guid?)record.Id), (kept[0].Reason, kept[0].ScanAtUtc, kept[0].RelatedRecordId));
+        Assert.Equal((KeptScanReason.DeferredAgain, Utc(D1, 8, 30), (Guid?)record.Id), (kept[1].Reason, kept[1].ScanAtUtc, kept[1].RelatedRecordId));
     }
 
     private sealed class FixedClock(DateTime utcNow) : TimeProvider

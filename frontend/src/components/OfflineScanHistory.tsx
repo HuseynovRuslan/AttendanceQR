@@ -139,6 +139,12 @@ function verdict(s: ArchivedScan): { text: string; tone: 'ok' | 'muted' | 'bad' 
       }
     case 'kept':
       // The server could not decide what it meant and kept it as it came for a person — not lost, not refused.
+      // Inside the five minutes after the arrival (RQ-01): the arrival stands, this was not taken as the exit.
+      if (s.reason === 'TooSoonAfterArrival')
+        return { text: '⏳ Girişdən az sonra idi — çıxış sayılmadı; saxlanıldı, rəhbəriniz yoxlayacaq', tone: 'muted' }
+      // Timed ahead of the server (AUD-13): the phone's clock was wrong — the scan is kept, never lost.
+      if (s.reason === 'ClockAhead')
+        return { text: '⏳ Telefonun saatı səhv idi — skan saxlanıldı, rəhbəriniz yoxlayacaq', tone: 'muted' }
       return { text: '⏳ Saxlanıldı — rəhbəriniz yoxlayıb qeyd edəcək', tone: 'muted' }
     case 'rejected':
       return { text: `✕ Qəbul edilmədi${s.code && REJECT_CODE_TEXT[s.code] ? ` — ${REJECT_CODE_TEXT[s.code]}` : ''}`, tone: 'bad' }
