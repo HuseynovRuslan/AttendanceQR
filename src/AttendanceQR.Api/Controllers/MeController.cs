@@ -1,4 +1,5 @@
 using AttendanceQR.Domain.Access;
+using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Persistence;
 using AttendanceQR.Infrastructure.Services.Access;
@@ -58,9 +59,18 @@ public class MeController : ControllerBase
                 .ToListAsync(ct)
             : [];
 
+        // The company's opt-in features that are switched on (TenantFeatures.OptIn) — the panel hides what is off.
+        // Read here, with the session, rather than from the anonymous branding call: the Android app runs on a host
+        // that resolves no company, where branding is empty, and a hidden feature must stay hidden there too.
+        var enabledCsv = await _db.Tenants.AsNoTracking()
+            .Where(t => t.Id == _db.CurrentTenantId)
+            .Select(t => t.EnabledFeatures)
+            .FirstOrDefaultAsync(ct);
+
         return Ok(new
         {
             mode = mode.ToString(),
+            features = TenantFeatures.ParseEnabled(enabledCsv),
             // The role today's gates read from the token. Until Phase 5 it, not the model, opens the pages —
             // the panel shows what the model would open beside it, marked as coming after the switch.
             legacyRole = legacyRole.ToString(),

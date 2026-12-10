@@ -136,5 +136,37 @@ public enum AuditEventType
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
     // branch were switched off within two minutes, one of them a person still at work the next day, and nobody could
     // say who had done it. See ActivationAudit.
-    EmployeeActivationChanged = 45
+    EmployeeActivationChanged = 45,
+
+    // 46 to 48 are left to branches not merged yet: 46 is the offline-scan review's (OfflineScanSuspicious), and 47 was
+    // taken by TWO of them at once — the reference-photo reset and the employment-dates record — so one of those moves
+    // to 48 when they meet. Ours start at 49, so that all of them can land in any order without renumbering any of
+    // ours. A number that has reached a database is never reused: AuditEventTypeTests holds every value to one name,
+    // so a merge that keeps both sides of a clash fails the build instead — git does not see one when a branch writes
+    // its number in the middle of the list, as one of those two does.
+
+    // The platform operator switched one of the company's opt-in features (TenantFeatures.OptIn) on or off. Written
+    // into the COMPANY's own audit, in the same save as the change, so the customer can see what the platform changed
+    // in their account; EmployeeId is null (the operator is not one of the company's people), Reason names the
+    // feature, which way, and who did it. The operator console keeps its own row too (SuperAdminAuditLog).
+    CompanyFeatureChanged = 49,
+
+    // An hourly leave («saatlıq icazə») was asked for. Written against the person, in the same save as the request;
+    // the reason names the day, the hours, the minutes and the employee's reason.
+    HourlyLeaveRequested = 50,
+
+    // An hourly leave was decided: approved (paid or unpaid), rejected, revoked, entered directly by a manager, or
+    // withdrawn by the employee. Written against the person whose leave it is, in the same save as the decision; the
+    // reason names which, the day and hours, the decider and their note.
+    HourlyLeaveDecided = 51,
+
+    // A manager accepted or rejected a site visit («sahə ziyarəti») — one the face check could not confirm by itself,
+    // or one that reached the server more than a day after the phone says it was made. Written against the visitor;
+    // the reason names the visit's day and time, the face status, the decision and the note.
+    SiteVisitReviewed = 52,
+
+    // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
+    // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
+    // the attempt. No photo is kept.
+    SiteVisitRefused = 53
 }

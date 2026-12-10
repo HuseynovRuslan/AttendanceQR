@@ -46,4 +46,23 @@ public class DailySummary : ITenantScoped
     /// <summary>Minutes the check-in came before shift start. Separate from overtime on purpose —
     /// see AttendanceCalculator.DayComputation.</summary>
     public int EarlyArriveMinutes { get; set; }
+
+    /// <summary>
+    /// Approved hourly leave («saatlıq icazə») on this day, in minutes — paid and unpaid together, whatever the person
+    /// did during it. Three figures are kept apart on purpose (AttendanceCalculator.ApplyHourlyLeave):
+    ///   • <see cref="WorkedMinutes"/> — time actually present, never reduced by a leave;
+    ///   • this — the leave granted;
+    ///   • <see cref="PaidLeaveMinutes"/> / <see cref="UnpaidLeaveMinutes"/> — the leave NOT spent at work, split by how
+    ///     it is paid, so time worked inside a granted leave is never counted twice.
+    /// The minutes the day is paid for are WorkedMinutes + PaidLeaveMinutes, computed where they are shown rather than
+    /// stored — a stored total would read 0 on every day written before this column existed.
+    /// </summary>
+    public int LeaveMinutes { get; set; }
+
+    /// <summary>Paid hourly leave on this day that was not spent at work, in minutes. See <see cref="LeaveMinutes"/>.</summary>
+    public int PaidLeaveMinutes { get; set; }
+
+    /// <summary>Unpaid hourly leave on this day that was not spent at work, in minutes — what payroll deducts for.
+    /// See <see cref="LeaveMinutes"/>.</summary>
+    public int UnpaidLeaveMinutes { get; set; }
 }

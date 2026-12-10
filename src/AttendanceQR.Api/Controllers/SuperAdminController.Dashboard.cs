@@ -183,6 +183,8 @@ public partial class SuperAdminController
             monthlyPriceOverride = business ? t.MonthlyPriceOverride : null,
             trialEndsAtUtc = business ? t.TrialEndsAtUtc : null,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
+            // The opt-in features with this company's state — the «Funksiyalar» card's switches.
+            optInFeatures = OptInFeaturesOf(t),
             admins,
             recentActions,
             selfCorrections = new

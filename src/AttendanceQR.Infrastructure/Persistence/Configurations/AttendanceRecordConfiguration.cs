@@ -23,6 +23,15 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
         builder.Property(a => a.FaceMatchStatus)
             .HasConversion<int>();
 
+        // The exit selfie («çıxış selfisi»): its key like the check-in's, its verdict an int that is NULL where the check
+        // did not apply, and the missing-photo reason a short code (ExitPhotoMissing).
+        builder.Property(a => a.CheckOutPhotoKey)
+            .HasMaxLength(256);
+        builder.Property(a => a.CheckOutFaceMatchStatus)
+            .HasConversion<int?>();
+        builder.Property(a => a.CheckOutPhotoMissing)
+            .HasMaxLength(16);
+
         // ONE OPEN record per employee per day — not one record per day.
         //
         // The old rule was "one record per employee per day", and it was never the guarantee that

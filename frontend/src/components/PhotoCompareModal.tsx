@@ -26,6 +26,8 @@ interface PhotoCompareModalProps {
   /** Called after a successful void so the caller can refresh the board behind. */
   onActed?: () => void
   onClose: () => void
+  /** What the right-hand photo is — «Giriş» unless the caller says otherwise (a site visit's selfie, «Ziyarət»). */
+  photoCaption?: string
 }
 
 /**
@@ -35,7 +37,7 @@ interface PhotoCompareModalProps {
  */
 export function PhotoCompareModal({
   title, referenceUrl, checkInUrl, checkInTakenAtUtc, faceMatchStatus, faceMatchScore,
-  recordId, canAct = false, onActed, onClose,
+  recordId, canAct = false, onActed, onClose, photoCaption = 'Giriş',
 }: PhotoCompareModalProps) {
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<string | null>(null)
@@ -194,10 +196,10 @@ export function PhotoCompareModal({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, padding: 16 }}>
           <PhotoCell caption="Referans" url={referenceUrl} emptyText="Referans şəkli yoxdur" alt="Referans şəkli" />
           <PhotoCell
-            caption={`Giriş${checkInTakenAtUtc ? ` · ${fmtTime(checkInTakenAtUtc)}` : ''}`}
+            caption={`${photoCaption}${checkInTakenAtUtc ? ` · ${fmtTime(checkInTakenAtUtc)}` : ''}`}
             url={checkInUrl}
             emptyText="Foto yoxdur"
-            alt="Giriş şəkli"
+            alt={`${photoCaption} şəkli`}
           />
         </div>
 

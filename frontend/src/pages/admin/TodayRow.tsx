@@ -3,7 +3,9 @@ import type { DayAttendanceRow } from '../../api/admin'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { StatusBadge, dayVisual } from '../../components/StatusBadge'
 import { FaceFlagBadge } from '../../components/FaceFlagBadge'
+import { ExitCheckTag } from '../../components/ExitCheckTag'
 import { IconCamera, IconClock, IconPencil } from '../../components/icons'
+import { exitCheckView } from '../../lib/exitSelfie'
 import { fmtTime } from '../../lib/format'
 import { POOR_ACCURACY_METERS } from '../../lib/geo'
 import { initials, shiftHours, shiftTitle } from './todayShift'
@@ -44,10 +46,14 @@ export interface TodayRowProps {
   mayGiveReason: boolean
   assigning: boolean
   photoBusy: boolean
+  /** «Çıxış selfisi»: the company has the exit face check on now (its exit photographs may be opened). */
+  exitModuleOn?: boolean
+  exitPhotoBusy?: boolean
   onPosition: (position: string) => void
   onLocation: (locationId: string) => void
   onReason: (e: MouseEvent, employeeId: string) => void
   onPhoto: (r: DayAttendanceRow) => void
+  onExitPhoto?: (r: DayAttendanceRow) => void
 }
 
 /**
@@ -88,9 +94,14 @@ const FLEXIBLE_NO_SCAN = { cls: 'b-pending', label: 'Giriş yoxdur', icon: 'cale
 function Row({
   r, showLocCol, showPosition, showSchedule, showWorked, isToday,
   workedText, running, mayViewPhotos, mayGiveReason, assigning, photoBusy,
-  onPosition, onLocation, onReason, onPhoto,
+  exitModuleOn = false, exitPhotoBusy = false,
+  onPosition, onLocation, onReason, onPhoto, onExitPhoto,
 }: TodayRowProps) {
   const hours = showSchedule ? (r.isFlexible ? 'Sərbəst' : shiftHours(r)) : null
+  // «Çıxış selfisi»: its photograph opens on every check-out with a stored selfie and a verdict (owner, 08.12.2026), for
+  // whoever may open the arrival's — the server enforces the same right and scope.
+  const exitOpens = mayViewPhotos && !!r.recordId && !!onExitPhoto
+    && !!exitCheckView(r.checkOutFaceMatchStatus, r.checkOutFaceMatchScore, r.checkOutPhotoMissing, !!r.hasCheckOutPhoto, exitModuleOn)?.canOpen
   const canGiveReason = mayGiveReason && (r.status === 'Absent' || r.status === 'Onboarding' || r.status === 'DayOff'
     || ((r.status === 'OnLeave' || r.status === 'Permission') && !!r.leaveId))
 
@@ -239,6 +250,28 @@ function Row({
             exit showed somebody back at work as gone. The day's Excel reads the same function. */}
         {boardExitOf(r) ? fmtTime(boardExitOf(r)) : ''}
         {r.checkOutAtUtc && <PlaceTags accuracy={r.checkOutAccuracyMeters} mock={r.checkOutMockLocation} />}
+        {/* «Çıxış selfisi»: the exit's own face check — a missing selfie with its reason, never a tick. */}
+        {r.checkOutAtUtc && (
+          <ExitCheckTag
+            status={r.checkOutFaceMatchStatus}
+            score={r.checkOutFaceMatchScore}
+            missing={r.checkOutPhotoMissing}
+            hasPhoto={!!r.hasCheckOutPhoto}
+            moduleOn={exitModuleOn}
+          />
+        )}
+        {exitOpens && (
+          <button
+            className="tbl-icon"
+            style={{ marginLeft: 4 }}
+            disabled={exitPhotoBusy}
+            onClick={() => onExitPhoto!(r)}
+            title="Çıxış şəklini gör"
+            aria-label="Çıxış şəklini gör"
+          >
+            {exitPhotoBusy ? '…' : <IconCamera />}
+          </button>
+        )}
         {/* The count alone did not read: «07:18 → 11:19 · 2 blok» looked like one unbroken stretch
             with a puzzling label, and the whole point of a split day is that the person went home in
             between. So the stretches are named under the times. */}

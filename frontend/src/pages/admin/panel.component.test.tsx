@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   role: 'Employee' as 'Admin' | 'Manager' | 'Employee',
   access: null as unknown,
   calls: 0,
+  features: [] as string[],
+  hourlyPending: 0,
 }))
 
 vi.mock('../../auth/AuthContext', () => ({
@@ -40,10 +42,22 @@ vi.mock('../../branding/BrandingContext', () => ({
 vi.mock('../../components/BrandLogo', () => ({ BrandLogo: () => null }))
 vi.mock('../../components/NotificationBell', () => ({ NotificationBell: () => null }))
 vi.mock('../../api/notifications', () => ({ getSidebarBadges: vi.fn(async () => ({ status: 200, data: null })) }))
+// The company's opt-in modules (lib/companyFeatures): none unless a test switches one on.
+vi.mock('../../lib/companyFeatures', async (orig) => ({
+  ...(await orig<typeof import('../../lib/companyFeatures')>()),
+  useCompanyFeature: (key: string) => state.features.includes(key),
+}))
+const hourly = vi.hoisted(() => ({ count: vi.fn() }))
+vi.mock('../../api/hourlyLeave', () => ({ getHourlyLeavePendingCount: hourly.count }))
+const visits = vi.hoisted(() => ({ count: vi.fn() }))
+vi.mock('../../api/siteVisits', () => ({ getSiteVisitReviewCount: visits.count }))
 
 afterEach(() => {
   cleanup()
   state.calls = 0
+  state.features = []
+  hourly.count.mockReset()
+  visits.count.mockReset()
 })
 
 // The permission sets the seeder writes (AccessRoleTemplates.cs).
@@ -314,5 +328,78 @@ describe('a company switched to Enforced: the permission model opens the panel',
       expect(sidebar(after.container).links).toEqual(menuBefore)
       cleanup()
     }
+  })
+})
+
+describe('an opt-in module in the menu', () => {
+  const asEnforced = (a: MyAccess): MyAccess => ({ ...a, mode: 'Enforced' })
+  function hourlyLink(container: HTMLElement) {
+    return container.querySelector('.sidebar-nav a.nav-item[href="/admin/hourly-leaves"]')
+  }
+
+  it('hourly leave stays out of the menu, «Mənim sahəm» and the network while the company does not have it', async () => {
+    const { container } = await renderPanel('Admin', access('Admin', ALL, 'Şirkət administratoru', 'company_admin', [B1, B2], 'Company'))
+    await waitFor(() => expect(sidebar(container).links).toContain('Abunəlik'))
+    expect(hourlyLink(container)).toBeNull()
+    expect(screen.queryAllByText('Saatlıq icazələr')).toEqual([])
+    expect(hourly.count).not.toHaveBeenCalled()
+  })
+
+  it('switched on: an admin and a branch manager get the row, with what waits on them as its badge', async () => {
+    state.features = ['hourly_leave']
+    hourly.count.mockResolvedValue({ status: 200, data: { count: 3 } })
+    for (const [role, perms, name, template, scope] of [
+      ['Admin', ALL, 'Şirkət administratoru', 'company_admin', 'Company'],
+      ['Manager', LEGACY_MANAGER, 'Filial meneceri (köhnə qayda)', 'legacy_manager', 'Branch'],
+    ] as const) {
+      const { container } = await renderPanel(role, access(role, [...perms], name, template, [B1], scope))
+      await waitFor(() => expect(hourlyLink(container)?.textContent).toBe('Saatlıq icazələr3'))
+      cleanup()
+    }
+    expect(hourly.count).toHaveBeenCalled()
+  })
+
+  it('switched on, but a role without the leave register gets neither the row nor the request', async () => {
+    state.features = ['hourly_leave']
+    hourly.count.mockResolvedValue({ status: 200, data: { count: 3 } })
+    const { container } = await renderPanel('Employee', asEnforced(access('Employee', ['attendance.view', 'employees.view'], 'Müşahidəçi', 'observer', [B1])))
+    await waitFor(() => expect(sidebar(container).links.length).toBeGreaterThan(0))
+    expect(hourlyLink(container)).toBeNull()
+    expect(hourly.count).not.toHaveBeenCalled()
+  })
+
+  function visitsLink(container: HTMLElement) {
+    return container.querySelector('.sidebar-nav a.nav-item[href="/admin/site-visits"]')
+  }
+
+  it('site visits stay out of the menu and the network while the company does not have them', async () => {
+    const { container } = await renderPanel('Admin', access('Admin', ALL, 'Şirkət administratoru', 'company_admin', [B1, B2], 'Company'))
+    await waitFor(() => expect(sidebar(container).links).toContain('Abunəlik'))
+    expect(visitsLink(container)).toBeNull()
+    expect(visits.count).not.toHaveBeenCalled()
+  })
+
+  it('switched on: the row sits beside the field tasks, with the visits waiting on a decision as its badge', async () => {
+    state.features = ['site_visits']
+    visits.count.mockResolvedValue({ status: 200, data: { count: 2 } })
+    for (const [role, perms, name, template, scope] of [
+      ['Admin', ALL, 'Şirkət administratoru', 'company_admin', 'Company'],
+      ['Manager', LEGACY_MANAGER, 'Filial meneceri (köhnə qayda)', 'legacy_manager', 'Branch'],
+    ] as const) {
+      const { container } = await renderPanel(role, access(role, [...perms], name, template, [B1], scope))
+      await waitFor(() => expect(visitsLink(container)?.textContent).toBe('Ziyarət qeydləri2'))
+      // The old field-task screen is untouched and stays where it was.
+      expect(sidebar(container).links).toContain('Sahə ziyarətləri')
+      cleanup()
+    }
+  })
+
+  it('switched on, but a role without the field-visit right gets neither the row nor the request', async () => {
+    state.features = ['site_visits']
+    visits.count.mockResolvedValue({ status: 200, data: { count: 2 } })
+    const { container } = await renderPanel('Employee', asEnforced(access('Employee', ['attendance.view', 'employees.view'], 'Müşahidəçi', 'observer', [B1])))
+    await waitFor(() => expect(sidebar(container).links.length).toBeGreaterThan(0))
+    expect(visitsLink(container)).toBeNull()
+    expect(visits.count).not.toHaveBeenCalled()
   })
 })

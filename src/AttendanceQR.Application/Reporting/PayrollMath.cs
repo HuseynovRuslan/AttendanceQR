@@ -47,7 +47,11 @@ public static class PayrollMath
         // period, and the day is one — before this existed it arrived inside absentDays and was counted
         // there; taking it out of the absence without putting it back here would have shrunk the
         // divisor and raised everybody's daily rate until the shift began.
-        int pendingDays = 0)
+        int pendingDays = 0,
+        // Unpaid HOURLY leave («ödənişsiz saatlıq icazə») as a share of days, each day measured against its own shift
+        // (HourlyLeaveShare). Deducted like unpaid leave days; NOT in the divisor — the day it fell on is already
+        // counted there as the working day it was.
+        decimal unpaidLeaveDayShare = 0m)
     {
         var scheduled = workDays + absentDays + leaveDays + permissionDays + tripDays - offDayLeaveDays + pendingDays;
         if (scheduled <= 0)
@@ -56,7 +60,8 @@ public static class PayrollMath
         var perDay = Math.Round(salary / scheduled, 2, MidpointRounding.AwayFromZero);
         // Unexcused absence AND unpaid leave. Different facts about a person — one is a no-show, the
         // other agreed in advance — but the same cost: a day that is not paid for.
-        var deduction = Math.Round(perDay * (absentDays + unpaidDays), 2, MidpointRounding.AwayFromZero);
+        var deduction = Math.Round(perDay * (absentDays + unpaidDays + Math.Max(0m, unpaidLeaveDayShare)), 2,
+            MidpointRounding.AwayFromZero);
         var payable = salary - deduction;
         return (scheduled, perDay, deduction, payable < 0m ? 0m : payable);
     }
