@@ -258,6 +258,7 @@ public partial class AuthController : ControllerBase
         Employee? matched = null;
         var matches = 0;
         var switchedOffMatches = 0;
+        Employee? switchedOffMatch = null;
         var anyoneActive = candidates.Any(c => c.IsActive && c.ActivatedAtUtc is not null);
         var wrongFor = new List<Employee>();
         if (testable.Count == 0)
@@ -272,7 +273,7 @@ public partial class AuthController : ControllerBase
                 var pinOk = _passwordHasher.Verify(hash, request.Password);
                 var ok = pinOk && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
                 if (ok) { matched = c; matches++; }
-                else if (SwitchedOff(c, pinOk)) switchedOffMatches++;
+                else if (SwitchedOff(c, pinOk)) { switchedOffMatch = c; switchedOffMatches++; }
                 if (!pinOk && Budgeted(c)) wrongFor.Add(c);
             }
         }
@@ -285,8 +286,10 @@ public partial class AuthController : ControllerBase
             // The right PIN for ONE account — and a wrong one for every other account tested: those are failed guesses
             // as on a success below, or a switched-off decoy on the same number would turn «switched off» against
             // «refused» into an answer about another switched-off account's PIN.
-            foreach (var other in wrongFor)
-                _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
+            // Charged as a success below is (AUD-27): the first time this account proves this PIN.
+            if (wrongFor.Count > 0 && FirstProofOfThisPin(switchedOffMatch!))
+                foreach (var other in wrongFor)
+                    _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
             LoginIpBudget.Refund(_cache, ipKey, lockoutKey, AppLoginIpWindow);   // the right PIN is not a failure
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
         }
@@ -299,8 +302,15 @@ public partial class AuthController : ControllerBase
         // each of them. Without this, an account somebody made in their own company with a colleague's number elsewhere,
         // its PIN set to each guess in turn, turned «signed in» against «refused» into an answer about the other account's
         // PIN — and charged that account nothing.
-        foreach (var other in wrongFor)
-            _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
+        //
+        // Charged only the FIRST time this account proves this PIN (independent audit 09.12.2026, AUD-27). The same person
+        // signing in again with the same PIN tells nobody anything new — and charging every sign-in locked the OTHER
+        // account behind the same number after eight of them, so its owner's own right PIN was answered «wrong». A guess
+        // still costs: each guess needs a PIN this account has not signed in with before (a new PIN, or another account),
+        // and that is charged exactly as before.
+        if (wrongFor.Count > 0 && FirstProofOfThisPin(matched))
+            foreach (var other in wrongFor)
+                _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
 
         _lockoutStore.RecordSuccess(lockoutKey);
         _lockoutStore.RecordSuccess(LoginLockout.AccountKey(matched.Id));
@@ -318,6 +328,27 @@ public partial class AuthController : ControllerBase
     // right PIN of one is told so (AccountDeactivated), which makes it worth guessing too, and a reactivated account keeps
     // its PIN.
     private static bool Budgeted(Employee c) => c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
+
+    /// <summary>
+    /// True the first time <paramref name="account"/> proves its CURRENT PIN at the app door while other accounts answer
+    /// to the same identifier (AUD-27); false for every later proof of the same PIN. Keyed on the stored hash, which is
+    /// salted afresh each time a PIN is set, so a new PIN — even the same digits again — is a first proof. Kept in memory
+    /// like the lockout counts it decides about: after a restart the next proof counts once more, which only ever charges
+    /// more, never less.
+    /// </summary>
+    private bool FirstProofOfThisPin(Employee account)
+    {
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(account.PasswordHash)), 0, 8);
+        var key = $"pin-proven:{account.Id:N}:{digest}";
+        if (_cache.TryGetValue(key, out _))
+            return false;
+        _cache.Set(key, true, new MemoryCacheEntryOptions { SlidingExpiration = PinProofMemory });
+        return true;
+    }
+
+    // How long a proven PIN is remembered without being used again — longer than any lockout window (24 h at most).
+    private static readonly TimeSpan PinProofMemory = TimeSpan.FromDays(30);
 
     // The account budgets (LoginLockout.AccountKey) an attempt at these candidates spends.
     private static List<string> AccountKeysOf(IEnumerable<Employee> candidates) => candidates
