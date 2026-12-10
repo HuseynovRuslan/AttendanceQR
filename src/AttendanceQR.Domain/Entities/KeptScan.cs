@@ -129,8 +129,25 @@ public static class KeptScanReason
     /// keeps the first time proposed) — kept so a later, real exit is not lost behind a retry.</summary>
     public const string DeferredAgain = "DeferredAgain";
 
+    /// <summary>The FIRST exit scan of a stretch whose check-out was deferred (AttendanceReview.CheckOutDeferred): the
+    /// review keeps its time, this row keeps what the scan carried — the selfie, the position, how sure the phone was of
+    /// it and the mock-location mark — so the first candidate reaches the person deciding with the same evidence as a
+    /// later one (independent audit 09.12.2026, AUD-22).</summary>
+    public const string CheckOutDeferred = "CheckOutDeferred";
+
+    /// <summary>A new scan (a tap of its own, not a resend of one already answered) inside the five-minute cool-off after
+    /// an arrival: never counted as the exit by itself — the cool-off stands — but kept, in case it was a real one
+    /// (independent audit 09.12.2026, RQ-01).</summary>
+    public const string TooSoonAfterArrival = "TooSoonAfterArrival";
+
+    /// <summary>An offline scan whose phone time is ahead of the server's by more than the clock tolerance — a time that
+    /// cannot have happened yet. Never written by itself; kept for a person with the best estimate of when it was taken
+    /// (independent audit 09.12.2026, AUD-13).</summary>
+    public const string ClockAhead = "ClockAhead";
+
     public static bool IsKnown(string? reason) => reason is AfterDayClosed or InsideDay or AfterNightClosed or OutOfOrder
-        or EarlyExitUnconfirmed or LongSessionUnanswered or ForgottenCheckOutToday or DeferredAgain;
+        or EarlyExitUnconfirmed or LongSessionUnanswered or ForgottenCheckOutToday or DeferredAgain
+        or CheckOutDeferred or TooSoonAfterArrival or ClockAhead;
 }
 
 /// <summary>What a person decided about a kept scan (<see cref="KeptScan.Resolution"/>). At most 32 characters.</summary>
@@ -147,4 +164,8 @@ public static class KeptScanResolution
 
     /// <summary>A new stretch was written from it: arrival at its time, the exit typed by the person (or none yet).</summary>
     public const string NewStretch = "NewStretch";
+
+    /// <summary>It was the arrival, and the related open stretch's recorded arrival was in fact its exit — the queued
+    /// arrival the live exit overtook (independent audit 09.12.2026, AUD-14 and AUD-03).</summary>
+    public const string CheckInAndOut = "CheckInAndOut";
 }
