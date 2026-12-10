@@ -1195,18 +1195,28 @@ export function resetEmployeeAttendance(id: string) {
   )
 }
 
-/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. */
-export function resetReferencePhoto(id: string) {
-  return apiRequest<{ id: string } | { error: string }>(`/api/admin/employees/${id}/reset-reference-photo`, {
+/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. The old picture is deleted,
+ *  and the reset is written to the audit log with the admin's `reason` (required, ≤ 300 characters). */
+export function resetReferencePhoto(id: string, reason: string) {
+  return apiRequest<{ id: string } | { error: string; max?: number }>(`/api/admin/employees/${id}/reset-reference-photo`, {
     method: 'POST',
+    body: { reason },
   })
 }
 
-/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). */
-export function resetAllReferencePhotos() {
-  return apiRequest<{ reset: number } | { error: string }>('/api/admin/employees/reset-all-reference-photos', {
-    method: 'POST',
-  })
+/** How many people a «reset everyone» would touch — shown to the admin, who types it back to confirm. */
+export function getReferencePhotoSummary() {
+  return apiRequest<{ withReference: number }>('/api/admin/employees/reference-photos/summary')
+}
+
+/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). `expectedCount` is the
+ *  number the admin confirmed; when it no longer matches, nothing is cleared and the answer is 409 `CountChanged` with
+ *  the current `count`. */
+export function resetAllReferencePhotos(reason: string, expectedCount: number) {
+  return apiRequest<{ reset: number } | { error: string; count?: number; max?: number }>(
+    '/api/admin/employees/reset-all-reference-photos',
+    { method: 'POST', body: { reason, expectedCount } },
+  )
 }
 
 // --- device changes --------------------------------------------------------
@@ -1215,8 +1225,11 @@ export interface PendingDeviceChange {
   requestId: string
   employeeId: string
   employeeName: string
-  currentDeviceFingerprint: string | null
-  newDeviceFingerprint: string
+  /** A short one-way tag of the device on the account now — never the device id itself, which is half
+   *  of a PIN-recovery credential and does not leave the server. */
+  currentDeviceTag: string | null
+  /** The same tag for the device asking to be added. */
+  newDeviceTag: string | null
   requestedAtUtc: string
   /** New devices this person arrived with in the last 30 days, adopted at a poster or approved. */
   recentNewDevices: number
@@ -1276,7 +1289,6 @@ export interface DeviceBinding {
   employeeId: string
   employeeName: string
   deviceLabel: string | null
-  deviceFingerprint: string
   /** How the binding came to exist — "AutoBind" is the one worth a second look. */
   boundVia: 'Activation' | 'AutoBind' | 'AdminApproval'
   boundAtUtc: string
@@ -1292,7 +1304,9 @@ export function getDeviceBindings() {
 /** A handset carrying more than one employee — a brigade's shared phone. Invisible until now: every
  *  device limit is per EMPLOYEE, so nothing bounded or displayed how many accounts one phone held. */
 export interface SharedDevice {
-  fingerprint: string
+  /** One of the handset's bindings — names the handset for revoke-all. The device id itself stays on the
+   *  server. */
+  deviceKey: string
   label: string | null
   accountCount: number
   lastSeenAtUtc: string | null
@@ -1314,9 +1328,9 @@ export function getSharedDevices() {
 
 /** Revoke every account on one handset — the answer to a lost brigade phone. Does NOT sign anyone
  *  out; it stops that device scanning and leaves every account exactly as it was. */
-export function revokeSharedDevice(fingerprint: string) {
+export function revokeSharedDevice(deviceKey: string) {
   return apiRequest<{ revoked: number } | { error: string }>(
-    `/api/admin/device-bindings/device/revoke-all?fingerprint=${encodeURIComponent(fingerprint)}`,
+    `/api/admin/device-bindings/device/revoke-all?bindingId=${encodeURIComponent(deviceKey)}`,
     { method: 'POST' },
   )
 }

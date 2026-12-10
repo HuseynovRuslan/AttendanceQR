@@ -4,7 +4,8 @@ namespace AttendanceQR.Infrastructure.Services;
 /// Object-storage access for the photo-audit feature. Selfies live in MinIO (S3-compatible); the
 /// database only stores object keys. Two prefixes:
 /// <list type="bullet">
-/// <item><c>reference/{employeeId}.webp</c> — the enrollment reference selfie, kept indefinitely.</item>
+/// <item><c>reference/{employeeId}/{id}.jpg</c> — the enrollment reference selfie, kept until an admin clears it
+/// (older ones: <c>reference/{employeeId}.jpg</c>).</item>
 /// <item><c>checkins/{yyyy}/{MM}/{dd}/{employeeId}/{recordId}.webp</c> — daily check-in selfie, retained ~90 days.</item>
 /// </list>
 /// </summary>
@@ -13,7 +14,8 @@ public interface IPhotoStorageService
     /// <summary>Uploads a daily check-in selfie; returns the object key to store on the record.</summary>
     Task<string> UploadCheckInPhotoAsync(Guid employeeId, Guid recordId, byte[] webpBytes, CancellationToken ct = default);
 
-    /// <summary>Uploads (or overwrites) the employee's reference selfie; returns the object key.</summary>
+    /// <summary>Uploads a reference selfie to an object of its own (never overwriting one) and returns its key. Whether
+    /// it BECOMES the reference is decided by ReferencePhoto.StoreIfNoneAsync, which deletes it again if not.</summary>
     Task<string> UploadReferencePhotoAsync(Guid employeeId, byte[] webpBytes, CancellationToken ct = default);
 
     /// <summary>
@@ -53,4 +55,23 @@ public interface IPhotoStorageService
     /// half of these objects may already have aged out of the retention window.
     /// </summary>
     Task<int> DeleteObjectsAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the named objects and answers which of them could NOT be deleted — empty when every one is gone. A key
+    /// that was already gone counts as deleted (S3 answers a delete of a missing key with success), so a retry of a
+    /// delete that half-happened is harmless. Throws, like <see cref="DeleteObjectsAsync"/>, when the storage could not
+    /// be asked at all. Used where a failure must be written down and retried (ReferencePhotoAudit).
+    ///
+    /// The default can only read <see cref="DeleteObjectsAsync"/>'s count, so it says «all» or «not all»;
+    /// MinioPhotoStorageService names the keys.
+    /// </summary>
+    async Task<IReadOnlyCollection<string>> DeleteObjectsReportingFailuresAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        var distinct = keys.Distinct(StringComparer.Ordinal).ToList();
+        if (distinct.Count == 0)
+            return Array.Empty<string>();
+        var deleted = await DeleteObjectsAsync(distinct, ct);
+        return deleted >= distinct.Count ? Array.Empty<string>() : distinct;
+    }
 }

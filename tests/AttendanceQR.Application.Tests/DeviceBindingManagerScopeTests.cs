@@ -281,7 +281,8 @@ public class DeviceBindingManagerScopeTests
 
         var device = Assert.Single(Rows(await f.Manager.Shared()));
 
-        Assert.Equal(BrigadePhone, Prop<string>(device, "fingerprint"));
+        // Named by one of the manager's OWN bindings on that handset — never by the device id itself.
+        Assert.Contains(Prop<Guid>(device, "deviceKey"), new[] { f.BrigadeMineId, f.BrigadeSecondId });
         Assert.Equal(2, Prop<int>(device, "accountCount"));
         var people = AccountsOn(device);
         Assert.Contains(f.MyWorkerId, people);
@@ -310,7 +311,7 @@ public class DeviceBindingManagerScopeTests
         // answers for, over a phone that manager was never told about.
         using var f = new Fixture();
 
-        var counts = Counts(await f.Manager.RevokeDevice(BrigadePhone));
+        var counts = Counts(await f.Manager.RevokeDevice(f.BrigadeMineId));
 
         Assert.Equal(2, counts.Revoked);
         Assert.Equal(1, counts.Skipped);    // so the screen can say the handset still carries somebody
@@ -326,7 +327,7 @@ public class DeviceBindingManagerScopeTests
         // stolen handset stays half-bound until two managers happen to both act on it.
         using var f = new Fixture();
 
-        var counts = Counts(await f.Admin.RevokeDevice(BrigadePhone));
+        var counts = Counts(await f.Admin.RevokeDevice(f.BrigadeOtherBranchId));
 
         Assert.Equal(3, counts.Revoked);
         Assert.Equal(0, counts.Skipped);
@@ -340,7 +341,7 @@ public class DeviceBindingManagerScopeTests
         // account it detached went on clocking in on that handset while the device list said it was gone.
         using var f = new Fixture();
 
-        await f.Admin.RevokeDevice(BrigadePhone);
+        await f.Admin.RevokeDevice(f.BrigadeOtherBranchId);
 
         Assert.False(f.Binding(f.BrigadeMineId).IsActive);
         Assert.False(f.Binding(f.BrigadeSecondId).IsActive);
@@ -354,9 +355,95 @@ public class DeviceBindingManagerScopeTests
         // scope has to be re-decided here and cannot be inferred from how the screen was reached.
         using var f = new Fixture();
 
-        AssertForbidden(await f.Manager.RevokeDevice(OtherBranchPhone));
+        AssertForbidden(await f.Manager.RevokeDevice(f.OtherBranchBindingId));
 
         Assert.True(f.StillBound(f.OtherBranchBindingId));
+    }
+
+    [Fact]
+    public async Task Revoke_all_without_a_device_or_with_an_unknown_one_changes_nothing()
+    {
+        using var f = new Fixture();
+
+        Assert.IsType<BadRequestObjectResult>(await f.Admin.RevokeDevice(null));
+        Assert.IsType<NotFoundObjectResult>(await f.Admin.RevokeDevice(Guid.NewGuid()));
+
+        Assert.True(f.StillBound(f.BrigadeMineId));
+        Assert.True(f.StillBound(f.SoloBindingId));
+    }
+
+    [Fact]
+    public async Task Revoke_all_with_another_companys_binding_finds_nothing_and_touches_nothing()
+    {
+        // The key is a binding id, so it has to stay inside the caller's company like every other read:
+        // another company's binding is simply not there, and the phone it is on keeps scanning.
+        using var f = new Fixture();
+        var otherTenant = Guid.NewGuid();
+        var foreign = new DeviceBinding
+        {
+            TenantId = otherTenant, EmployeeId = Guid.NewGuid(), DeviceFingerprint = BrigadePhone,
+            DeviceLabel = "Nokia G21", BoundVia = DeviceBindingOrigin.Activation, IsActive = true,
+        };
+        f.Db.DeviceBindings.Add(foreign);
+        f.Db.SaveChanges();
+
+        Assert.IsType<NotFoundObjectResult>(await f.Admin.RevokeDevice(foreign.Id));
+
+        var row = f.Db.DeviceBindings.IgnoreQueryFilters().AsNoTracking().Single(d => d.Id == foreign.Id);
+        Assert.True(row.IsActive);
+        Assert.Null(row.RevokedAtUtc);
+        Assert.True(f.StillBound(f.BrigadeMineId));   // and nothing of the caller's own went either
+    }
+
+    // --- the device id itself never leaves the server (SEC-004) ------------------------------------
+
+    /// <summary>Every string anywhere in a response object, nested collections included.</summary>
+    private static IEnumerable<string> Strings(object? value)
+    {
+        switch (value)
+        {
+            case null:
+                yield break;
+            case string s:
+                yield return s;
+                yield break;
+            case System.Collections.IEnumerable items:
+                foreach (var item in items)
+                    foreach (var s in Strings(item))
+                        yield return s;
+                yield break;
+        }
+        var type = value.GetType();
+        if (type.IsPrimitive || value is Guid or DateTime or decimal or Enum)
+            yield break;
+        foreach (var p in type.GetProperties())
+            foreach (var s in Strings(p.GetValue(value)))
+                yield return s;
+    }
+
+    [Fact]
+    public async Task No_device_list_prints_a_device_fingerprint_to_an_admin_or_a_manager()
+    {
+        // The fingerprint is what a phone proves possession with — at the scan, and as one of the two
+        // factors of self-service PIN recovery. A list that printed it gave every admin (and every
+        // manager, for their branch) half of somebody else's credential.
+        using var f = new Fixture();
+        string[] fingerprints = ["oz-telefonu", "admin-telefonu", OtherBranchPhone, BrigadePhone];
+
+        foreach (var controller in new[] { f.Admin, f.Manager })
+        {
+            var listed = Strings(Assert.IsType<OkObjectResult>(await controller.List()).Value).ToList();
+            var shared = Strings(Assert.IsType<OkObjectResult>(await controller.Shared()).Value).ToList();
+
+            Assert.NotEmpty(listed);   // the walk really reached the rows (labels, names)
+            foreach (var fp in fingerprints)
+            {
+                Assert.DoesNotContain(fp, listed);
+                Assert.DoesNotContain(fp, shared);
+            }
+            Assert.DoesNotContain(Rows(await controller.List()),
+                row => row.GetType().GetProperty("deviceFingerprint") is not null);
+        }
     }
 
     [Fact]
@@ -367,7 +454,7 @@ public class DeviceBindingManagerScopeTests
         // handset would contradict the log the day somebody reads it.
         using var f = new Fixture();
 
-        await f.Manager.RevokeDevice(BrigadePhone);
+        await f.Manager.RevokeDevice(f.BrigadeMineId);
 
         var audited = f.Db.AuditLogs.AsNoTracking()
             .Where(a => a.EventType == AuditEventType.DeviceBindingRevoked)
