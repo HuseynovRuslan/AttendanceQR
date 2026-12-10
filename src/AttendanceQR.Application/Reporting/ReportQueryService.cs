@@ -1640,6 +1640,9 @@ public sealed class ReportQueryService : IReportQueryService
         // salary for those days, and that branch's table carries it again. Counts only; the money below is untouched.
         var otherBranch = await OtherBranchDaysAsync(from, to, today, ids, dayRows, coverage, ct);
         var partialScope = await PartialScopeAsync(coverage, ct);
+        // Independent audit 09.12.2026, AUD-05 — a warning beside the pay, never in it: per person, what in the period still
+        // waits for somebody's decision (a kept scan, a record a scan set aside). Counts only; the money below is untouched.
+        var pending = await PendingDecisionsAsync(from, to, ids, dayRows, coverage, ct);
 
         var rows = summary.Rows.Select(r =>
         {
@@ -1712,6 +1715,7 @@ public sealed class ReportQueryService : IReportQueryService
                 atStake = Math.Max(0m, priced.Payable - repriced.Payable);
             }
             var otherBranchDays = otherBranch.GetValueOrDefault(r.EmployeeId);
+            var waiting = pending.GetValueOrDefault(r.EmployeeId);
             return new PayrollRow(
                 r.EmployeeId, r.EmployeeName, r.LocationName, salary,
                 ScheduledDays: months.Sum(m => m.PaidDays),
@@ -1733,7 +1737,8 @@ public sealed class ReportQueryService : IReportQueryService
                 DeductedAbsentDays: months.Sum(m => m.AbsentDays),
                 HireDate: person?.HireDate,
                 TerminationDate: person?.TerminationDate,
-                Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId), otherBranchDays),
+                Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId), otherBranchDays,
+                    waiting.KeptScans + waiting.Reviews),
                 Months: months,
                 MissingDayRows: calendar.MissingDayRows,
                 UnpaidLeaveWithoutDayRows: calendar.UnpaidWithoutDays,
@@ -1742,7 +1747,9 @@ public sealed class ReportQueryService : IReportQueryService
                 ForecastAccrued: forecast?.Accrued,
                 ForecastDeduction: forecast?.Deduction,
                 ForecastPayable: forecast?.Payable,
-                OtherBranchDays: otherBranchDays);
+                OtherBranchDays: otherBranchDays,
+                PendingKeptScans: waiting.KeptScans,
+                PendingReviews: waiting.Reviews);
         })
         .OrderBy(r => r.EmployeeName)
         .ToList();
@@ -1765,7 +1772,8 @@ public sealed class ReportQueryService : IReportQueryService
             TotalForecastPayable: runsPastToday ? rows.Sum(r => r.ForecastPayable ?? 0m) : null,
             PartialScope: partialScope,
             // Item 4 of 08.12.2026: only the company-level «Hamısı» is the final payroll — a label, the figures as above.
-            FinalPayroll: coverage.CompanyWide);
+            FinalPayroll: coverage.CompanyWide,
+            TotalPendingDecisions: rows.Sum(r => r.PendingDecisions));
 
         return (ReportAccess.Allowed, report);
     }
@@ -1840,6 +1848,59 @@ public sealed class ReportQueryService : IReportQueryService
 
         foreach (var (employeeId, _) in elsewhere)
             counts[employeeId] = counts.GetValueOrDefault(employeeId) + 1;
+        return counts;
+    }
+
+    /// <summary>
+    /// Independent audit 09.12.2026, AUD-05. Per person on the payroll, what in [from..to] still waits for somebody's
+    /// decision: kept scans (KeptScan) nobody has decided, whose day is in the period, and records of the period a scan set
+    /// aside (AttendanceReview.IsWaiting — a deferred check-out, a parked morning) nobody has decided. The «Problemlər»
+    /// lists hold the same two (unresolved kept scans; records with a review reason and no decision).
+    ///
+    /// A warning beside the pay — nothing here moves money, and it blocks nothing: the line is priced as the days stand
+    /// now, and a decision rebuilds its day. Every read goes through the tenant's query filters and is limited to the
+    /// people already on the report's lines. In a branch view (anything narrower than the company) only the days the line
+    /// holds HERE count — the day rows the money was priced from — as SEC-003's OfflineSuspectDays are counted: a decision
+    /// on a day whose row is at another branch moves that branch's table, not this one. The company-wide report counts
+    /// every one of the period, a day with no row at all included.
+    /// </summary>
+    private async Task<Dictionary<Guid, (int KeptScans, int Reviews)>> PendingDecisionsAsync(
+        DateOnly from, DateOnly to, List<Guid> ids, List<DayRow> dayRows, DayRowsCoverage coverage, CancellationToken ct)
+    {
+        var counts = new Dictionary<Guid, (int KeptScans, int Reviews)>();
+        if (ids.Count == 0)
+            return counts;
+
+        var kept = await _db.KeptScans.AsNoTracking()
+            .Where(k => k.ResolvedAtUtc == null
+                        && k.AttendanceDate >= from && k.AttendanceDate <= to && ids.Contains(k.EmployeeId))
+            .Select(k => new { k.EmployeeId, k.AttendanceDate })
+            .ToListAsync(ct);
+        // AttendanceReview.IsWaiting, spelt out for the query. A parked morning is voided by the system and still waits.
+        var reviews = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => (r.ReviewReason == AttendanceReview.MorningParked || r.ReviewReason == AttendanceReview.CheckOutDeferred)
+                        && r.ReviewResolvedAtUtc == null
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate })
+            .ToListAsync(ct);
+        if (kept.Count == 0 && reviews.Count == 0)
+            return counts;
+
+        var here = coverage.CompanyWide
+            ? null
+            : dayRows.Where(d => d.Date >= from && d.Date <= to).Select(d => (d.EmployeeId, d.Date)).ToHashSet();
+        bool InScope(Guid employeeId, DateOnly date) => here is null || here.Contains((employeeId, date));
+
+        foreach (var k in kept.Where(k => InScope(k.EmployeeId, k.AttendanceDate)))
+        {
+            var c = counts.GetValueOrDefault(k.EmployeeId);
+            counts[k.EmployeeId] = (c.KeptScans + 1, c.Reviews);
+        }
+        foreach (var r in reviews.Where(r => InScope(r.EmployeeId, r.AttendanceDate)))
+        {
+            var c = counts.GetValueOrDefault(r.EmployeeId);
+            counts[r.EmployeeId] = (c.KeptScans, c.Reviews + 1);
+        }
         return counts;
     }
 
@@ -1955,7 +2016,8 @@ public sealed class ReportQueryService : IReportQueryService
 
     /// <summary>The codes on <see cref="PayrollRow.Notes"/>: what the accountant should look at before paying.</summary>
     private List<string>? PayrollNotes(
-        DateOnly from, PayrollPerson? person, PayrollCalendar.Result calendar, DateOnly? firstPresence, int otherBranchDays)
+        DateOnly from, PayrollPerson? person, PayrollCalendar.Result calendar, DateOnly? firstPresence, int otherBranchDays,
+        int pendingDecisions)
     {
         if (person is null)
             return null;
@@ -1993,6 +2055,8 @@ public sealed class ReportQueryService : IReportQueryService
         if (calendar.MissingDayRows > 0) notes.Add("MissingDayRows");
         // Days whose row is at a branch outside this report: paid here and in that branch's table (decision list Q-12).
         if (otherBranchDays > 0) notes.Add("OtherBranchDays");
+        // Kept scans and set-aside records nobody has decided yet: a decision rebuilds the day (AUD-05).
+        if (pendingDecisions > 0) notes.Add("PendingDecisions");
         return notes.Count == 0 ? null : notes;
     }
 

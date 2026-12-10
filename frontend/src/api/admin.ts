@@ -620,6 +620,13 @@ export interface PayrollRow {
    *  that branch's table too — pay it from the company-wide report only. A count only: the branch is never named. 0 on
    *  the company-wide report. Older backends omit. */
   otherBranchDays?: number
+  /** Independent audit 09.12.2026, AUD-05 — a warning beside the pay, never part of it: kept scans of the period nobody
+   *  has decided yet… */
+  pendingKeptScans?: number
+  /** …records of the period a scan set aside (a deferred check-out, a parked morning) nobody has decided yet… */
+  pendingReviews?: number
+  /** …and the two together. The money is priced as the days stand now; a decision rebuilds its day. Older backends omit. */
+  pendingDecisions?: number
 }
 
 /** The backend's PayrollRow.Notes codes. */
@@ -636,6 +643,7 @@ export type PayrollNoteCode =
   | 'EmploymentUnknown'
   | 'MissingDayRows'
   | 'OtherBranchDays'
+  | 'PendingDecisions'
 
 /** One calendar month of a payroll line, on its own norm and daily rate. */
 export interface PayrollMonthLine {
@@ -683,6 +691,8 @@ export interface PayrollReport {
   /** Item 4 of 08.12.2026: THE final payroll — the company-level «Hamısı», no branch picked, asked with company scope.
    *  Every other payroll is a branch view, never paid from. A label only: no figure changes. Older backends omit. */
   finalPayroll?: boolean
+  /** AUD-05: Σ pendingDecisions of the lines. Informational — blocks nothing, changes no figure. Older backends omit. */
+  totalPendingDecisions?: number
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */

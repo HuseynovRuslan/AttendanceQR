@@ -18,10 +18,13 @@ import {
   actualPeriodText,
   hasForecast,
   isEmploymentUnknown,
+  isHireDateUnknown,
   isOtherBranch,
   isPayrollWarning,
   monthBounds,
+  monthsSpanned,
   payrollNoteText,
+  pendingDecisionCount,
   unknownEmploymentCount,
   unpaidCell,
 } from '../../lib/payrollNotes'
@@ -123,6 +126,18 @@ export function PayrollPage() {
   const hasOffline = offlinePeople.length > 0
   // Lines paid on an employment period nobody entered — said above the table, never guessed.
   const unknownCount = report ? unknownEmploymentCount(report.rows) : 0
+  // RQ-07: of those, the lines with no hire date — counted from the period's start; and the ones whose account came
+  // alive, or who first turned up, inside the period (a likely new hire). Over several months, a person who started in
+  // the last one is paid the months before too: said, never guessed into a date.
+  const noHireCount = report?.rows.filter((r) => r.notes?.some(isHireDateUnknown)).length ?? 0
+  const startedInsideCount = report?.rows.filter((r) => r.notes?.includes('NoHireDate')).length ?? 0
+  const noLeaveCount = report?.rows.filter((r) => r.notes?.includes('NoTerminationDate')).length ?? 0
+  const periodMonths = report ? monthsSpanned(report.from, report.to) : 1
+  // AUD-05: lines with kept scans or set-aside records nobody has decided yet — a warning beside the pay, never in it,
+  // and it blocks nothing: the export and the final label work as before.
+  const pendingRows = report?.rows.filter((r) => pendingDecisionCount(r) > 0) ?? []
+  const hasPending = pendingRows.length > 0
+  const pendingTotal = report?.totalPendingDecisions ?? pendingRows.reduce((n, r) => n + pendingDecisionCount(r), 0)
   const rows = report
     ? onlyUnknown && unknownCount > 0
       ? report.rows.filter((r) => r.notes?.some(isEmploymentUnknown))
@@ -268,6 +283,19 @@ export function PayrollPage() {
         </div>
       )}
 
+      {/* AUD-05: what still waits for somebody's decision. The money is priced as the days stand now; a decision
+          rebuilds the day. A warning only — nothing is blocked. The same words as the sheet's row 4. */}
+      {hasPending && (
+        <div className="fb fb-warn" role="alert" data-testid="pending-decisions-warning" style={{ marginBottom: 12 }}>
+          <span>
+            <b>Diqqət: {pendingRows.length} işçi üzrə gözləyən qərar var</b> ({pendingTotal} qərar: saxlanılmış skan və ya
+            yoxlama gözləyən qeyd) — yekun ödənişdən əvvəl yoxlayın. Qərar veriləndə həmin gün yenidən hesablanır və
+            «Ödəniləcək» dəyişə bilər; maaş qaydası dəyişməyib. Qərarlar:{' '}
+            <Link to="/admin/problems">«Problemlər» → «Saxlanılmış skanlar» və «Yoxlama gözləyən qeydlər»</Link>.
+          </span>
+        </div>
+      )}
+
       {branchGaps && (
         <div className="fb fb-warn" style={{ marginBottom: 12 }}>
           <span>
@@ -280,11 +308,31 @@ export function PayrollPage() {
 
       {unknownCount > 0 && (
         <div className="fb fb-warn" style={{ marginBottom: 12, alignItems: 'flex-start' }}>
-          <span style={{ flex: 1 }}>
-            <b>Diqqət: {unknownCount} işçinin əmək müddəti məlum deyil</b> (işə qəbul tarixi yazılmayıb və ya deaktiv
-            hesabın işdən çıxma tarixi yoxdur). Bu sətirlər fərziyyə ilə hesablanıb: işə qəbul tarixi olmayan işçi
-            dövrün əvvəlindən, deaktiv hesab dövrün sonuna qədər işləmiş sayılır. Tarixlər avtomatik təxmin edilmir —
-            işçi profilindəki «Əmək müddəti» kartında daxil edin.
+          <span style={{ flex: 1 }} data-testid="employment-unknown-warning">
+            <b>Diqqət: {unknownCount} işçinin əmək müddəti məlum deyil.</b> Bu sətirlər fərziyyə ilə hesablanıb.{' '}
+            {noHireCount > 0 && (
+              <>
+                <b>{noHireCount} işçinin işə qəbul tarixi qeyd olunmayıb</b> — dövrün əvvəlindən ({fmtDate(report!.from)})
+                işləmiş sayılır
+                {startedInsideCount > 0 && (
+                  <>
+                    ; o cümlədən {startedInsideCount} nəfərin hesabı dövrün ortasında aktivləşib və ya ilk davamiyyəti
+                    dövrün ortasındadır — yeni işçi ola bilər
+                  </>
+                )}
+                .{' '}
+              </>
+            )}
+            {noHireCount > 0 && periodMonths > 1 && (
+              <>
+                <b>Dövr {periodMonths} ayı əhatə edir:</b> işə qəbul tarixi olmayan işçi sonrakı ayda işə başlayıbsa,
+                əvvəlki aylar da ödənilir.{' '}
+              </>
+            )}
+            {noLeaveCount > 0 && (
+              <>{noLeaveCount} deaktiv hesabın işdən çıxma tarixi yoxdur — dövrün sonuna qədər işləmiş sayılır. </>
+            )}
+            Tarixlər avtomatik təxmin edilmir — yoxlayın və işçi profilindəki «Əmək müddəti» kartında daxil edin.
           </span>
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', fontSize: 13 }}>
             <input type="checkbox" checked={onlyUnknown} onChange={(e) => setOnlyUnknown(e.target.checked)} />
@@ -332,6 +380,11 @@ export function PayrollPage() {
                     Təsir, ən çox
                   </th>
                 )}
+                {hasPending && (
+                  <th className="num" title="Qərar verilməmiş saxlanılmış skan və yoxlama gözləyən qeyd («Problemlər»). Ödəniləcək günlərin indiki vəziyyəti ilə hesablanıb; qərar veriləndə gün yenidən hesablanır.">
+                    Gözləyən qərar
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -361,10 +414,16 @@ export function PayrollPage() {
                         Başqa filialda da
                       </span>
                     )}
-                    {(r.hireDate || r.terminationDate) && (
+                    {(r.hireDate || r.terminationDate || r.notes?.some(isHireDateUnknown)) && (
                       <div className="muted" style={{ fontSize: 11.5, fontWeight: 400, marginTop: 2 }}>
                         {r.hireDate && <>İşə qəbul: {fmtDate(r.hireDate)}</>}
-                        {r.hireDate && r.terminationDate && ' · '}
+                        {/* RQ-07: where the date would stand, said — not left blank; the date is never guessed. */}
+                        {!r.hireDate && r.notes?.some(isHireDateUnknown) && (
+                          <span data-testid="hire-date-missing" style={{ color: 'var(--clay)', fontWeight: 600 }}>
+                            İşə qəbul: qeyd olunmayıb
+                          </span>
+                        )}
+                        {(r.hireDate || r.notes?.some(isHireDateUnknown)) && r.terminationDate && ' · '}
                         {r.terminationDate && <>İşdən çıxma: {fmtDate(r.terminationDate)}</>}
                       </div>
                     )}
@@ -435,6 +494,11 @@ export function PayrollPage() {
                       {r.offlineAtStake && r.monthlySalary != null ? azn(r.offlineAtStake) : ''}
                     </td>
                   )}
+                  {hasPending && (
+                    <td data-label="Gözləyən qərar" className="num mono" style={{ color: pendingDecisionCount(r) ? 'var(--amber)' : undefined }}>
+                      {pendingDecisionCount(r) || ''}
+                    </td>
+                  )}
                 </tr>
               ))}
               {rows.length === 0 && (
@@ -469,6 +533,9 @@ export function PayrollPage() {
                   <td className="num mono">{azn(report.totalDeduction)}</td>
                   <td className="num mono" style={{ fontWeight: 800 }}>{azn(report.totalPayable)}</td>
                   {hasSelf && <td className="num" />}
+                  {hasOffline && <td className="num" />}{/* Şübhəli oflayn */}
+                  {hasOffline && <td className="num" />}{/* Təsir, ən çox */}
+                  {hasPending && <td className="num mono" data-testid="pending-decisions-total">{pendingTotal}</td>}
                 </tr>
               </tfoot>
             )}

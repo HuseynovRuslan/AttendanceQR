@@ -316,8 +316,9 @@ public sealed class ExcelReportExporter : IExcelReportExporter
     public static string PayrollNoteText(string code) => code switch
     {
         "Prorated" => "Maaş əmək müddətinə düşən iş günlərinə mütənasib hesablanıb (işə qəbul / işdən çıxma tarixi)",
-        "NoHireDate" => "Hesab dövrün ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır; işə qəbul tarixi " +
-                        "yazılmayıb — maaş dövrün əvvəlindən hesablanıb",
+        "NoHireDate" => "İşə qəbul tarixi qeyd olunmayıb — dövrün əvvəlindən işləmiş sayılır, halbuki hesab dövrün " +
+                        "ortasında aktivləşib və ya ilk davamiyyət dövrün ortasındadır (yeni işçi ola bilər); maaş dövrün " +
+                        "əvvəlindən hesablanıb — yoxlayın, tarixi işçi profilində daxil edin",
         "NoTerminationDate" => "Hesab deaktivdir, işdən çıxma tarixi yazılmayıb — maaş dövrün sonuna qədər hesablanıb",
         "WorkedOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra iş günü var — ödənilməyib",
         "AbsentOutsideEmployment" => "İşə qəbul tarixindən əvvəl və ya çıxma tarixindən sonra qayıb var — çıxılmayıb",
@@ -327,12 +328,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
                                 "norma hazırkı qrafiklə hesablanıb, yoxlayın",
         "UnpaidLeaveWithoutDays" => "Keçmiş iş günlərində ödənişsiz məzuniyyət var, amma gün qeydi yoxdur (məs. deaktiv " +
                                     "hesab) — çıxılmayıb, yoxlayın",
-        "EmploymentUnknown" => "İşə qəbul tarixi yazılmayıb — əmək müddəti məlum deyil; maaş dövrün əvvəlindən işləmiş " +
-                               "kimi hesablanıb (tarix təxmin edilmir)",
+        "EmploymentUnknown" => "İşə qəbul tarixi qeyd olunmayıb — əmək müddəti məlum deyil; dövrün əvvəlindən işləmiş " +
+                               "sayılır, maaş belə hesablanıb (tarix təxmin edilmir) — yoxlayın",
         "MissingDayRows" => "Davamiyyət qeydi olmayan iş günləri var — maaşa daxildir, çıxılmayıb (tabeldə «Q» görünə " +
                             "bilər), yoxlayın",
         "OtherBranchDays" => "Dövrdə başqa filialda qeydə alınmış günlər var — maaş o filialın cədvəlində də hesablanır; " +
                              "yalnız şirkət üzrə ümumi hesabatdan ödəyin",
+        "PendingDecisions" => "Qərar gözlənilir (saxlanılmış skan / yoxlama gözləyən qeyd) — qərar veriləndə gün yenidən " +
+                              "hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın",
         _ => code,
     };
 
@@ -348,8 +351,32 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         "OtherBranchDays" when row.OtherBranchDays > 0 =>
             $"{row.OtherBranchDays} gün başqa filialda qeydə alınıb — maaş o filialın cədvəlində də hesablanır; yalnız " +
             "şirkət üzrə ümumi hesabatdan ödəyin",
+        "PendingDecisions" when row.PendingDecisions > 0 =>
+            $"{row.PendingDecisions} qərar gözlənilir ({PendingDecisionParts(row)}) — qərar veriləndə gün yenidən " +
+            "hesablanır və məbləğ dəyişə bilər; yekun ödənişdən əvvəl bu işçinin maaşını yoxlayın",
+        // A period across months: with no hire date every month of it is paid from its 1st — a person who started in the
+        // last month is paid the months before too (RQ-07). Said on the line, never guessed into a date.
+        "NoHireDate" when row.Months is { Count: > 1 } months =>
+            PayrollNoteText(code) + $"; dövr {months.Count} ayı əhatə edir — işə sonrakı ayda başlayıbsa, əvvəlki aylar " +
+            "da ödənilir",
         _ => PayrollNoteText(code),
     };
+
+    /// <summary>«1 saxlanılmış skan, 2 yoxlama gözləyən qeyd» — the two lists on «Problemlər» a line's decisions wait in.</summary>
+    public static string PendingDecisionParts(PayrollRow row)
+    {
+        var parts = new List<string>(2);
+        if (row.PendingKeptScans > 0) parts.Add($"{row.PendingKeptScans} saxlanılmış skan");
+        if (row.PendingReviews > 0) parts.Add($"{row.PendingReviews} yoxlama gözləyən qeyd");
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>The notes that say no hire date is entered: the line counts the person as employed from the period's start.</summary>
+    public static bool IsHireDateUnknown(string code) => code is "NoHireDate" or "EmploymentUnknown";
+
+    /// <summary>The calendar months a period touches — 2 for 1 November – 31 December.</summary>
+    public static int MonthsSpanned(DateOnly from, DateOnly to) =>
+        (to.Year - from.Year) * 12 + to.Month - from.Month + 1;
 
     /// <summary>The notes that say the person's employment period is not known — nothing entered where it matters.</summary>
     public static bool IsEmploymentUnknown(string code) => code is "NoHireDate" or "EmploymentUnknown" or "NoTerminationDate";
@@ -423,6 +450,14 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             {
                 ws.Cell(r, 23).Value = hired.ToDateTime(TimeOnly.MinValue);
                 ws.Cell(r, 23).Style.DateFormat.Format = "dd.MM.yyyy";
+            }
+            // RQ-07: no hire date entered — the line counts the person from the period's start. Said in the cell the eye
+            // looks in for the date, not left blank (a blank reads as «nothing to see»); the date is never guessed.
+            else if (row.Notes?.Any(IsHireDateUnknown) == true)
+            {
+                ws.Cell(r, 23).Value = HireDateMissingCell;
+                ws.Cell(r, 23).Style.Fill.BackgroundColor = XLColor.LightYellow;
+                ws.Cell(r, 23).Style.Font.FontColor = XLColor.DarkRed;
             }
             if (row.TerminationDate is { } left)
             {
@@ -531,6 +566,33 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             ws.Range(r, first, r, first + 1).Style.Font.Bold = true;
         }
 
+        // AUD-05 — what still waits for a person's decision, beside the pay and never in it. A column of its own after the
+        // rest, only when there is one, like the two above: every other sheet keeps the layout the accountants copy from.
+        if (report.Rows.Any(x => x.PendingDecisions > 0))
+        {
+            var col = PayrollHeaders.Length + 1
+                      + (report.Rows.Any(x => x.SelfCorrectedDays > 0) ? 1 : 0)
+                      + (report.Rows.Any(x => x.OfflineSuspectDays > 0) ? 2 : 0);
+            var head = ws.Cell(headerRow, col);
+            head.Value = PendingDecisionsHeader;
+            head.Style.Font.Bold = true;
+            head.Style.Fill.BackgroundColor = XLColor.LightGray;
+            head.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            var line = headerRow + 1;
+            foreach (var row in report.Rows)
+            {
+                if (row.PendingDecisions > 0)
+                {
+                    ws.Cell(line, col).Value = row.PendingDecisions;
+                    ws.Cell(line, col).Style.Fill.BackgroundColor = XLColor.FromHtml("#FDE68A");
+                }
+                ws.Cell(line, col).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+                line++;
+            }
+            ws.Cell(r, col).Value = report.TotalPendingDecisions;
+            ws.Cell(r, col).Style.Font.Bold = true;
+        }
+
         ws.Cell(r, 1).Value = "CƏMİ";
         ws.Cell(r, 3).Value = report.TotalMonthlySalary;
         ws.Cell(r, 15).Value = report.TotalDeduction;
@@ -572,9 +634,7 @@ public sealed class ExcelReportExporter : IExcelReportExporter
         var unknown = report.Rows.Count(x => x.Notes?.Any(IsEmploymentUnknown) == true);
         if (unknown > 0)
         {
-            var text = $"Diqqət: {unknown} işçinin əmək müddəti məlum deyil (işə qəbul tarixi yazılmayıb və ya deaktiv " +
-                       "hesabın işdən çıxma tarixi yoxdur). Tarixlər avtomatik təxmin edilmir — «Qeyd» sütununa baxın və " +
-                       "tarixləri işçi profilində daxil edin.";
+            var text = EmploymentNoticeText(report, unknown);
             // Row 4 is the sheet's one line for warnings, and another may already stand there (the offline-scan notice
             // of SEC-003, say): added under it, never written over it.
             var notice = ws.Cell(4, 1);
@@ -585,12 +645,15 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             if (already.Length > 0)
             {
                 notice.Style.Alignment.WrapText = true;
-                ws.Row(4).Height = Math.Max(ws.Row(4).Height, 75);
+                // Room for the hire-date counts the notice now carries (RQ-07).
+                ws.Row(4).Height = Math.Max(ws.Row(4).Height, 90);
             }
         }
         // Decision list Q-12: lines whose salary another branch's table counts too. Row 4 again, under whatever notice
         // already stands there — never over it.
         AddOtherBranchNotice(ws, report);
+        // AUD-05: lines with decisions still waiting. Row 4, under every notice above.
+        AddPendingDecisionsNotice(ws, report);
 
         // How «Ödəniləcək» is counted, under the table — the sheet travels without the screen that explains it. Written
         // AFTER the columns are sized, or the first column would be stretched to the length of this sentence.
@@ -659,6 +722,78 @@ public sealed class ExcelReportExporter : IExcelReportExporter
             row4.Style.Alignment.WrapText = true;
             ws.Row(4).Height = Math.Max(ws.Row(4).Height, 45 + 30 * already.Split('\n').Length);
         }
+    }
+
+    /// <summary>The heading of the «Maaş» sheet's column of decisions still waiting (AUD-05).</summary>
+    public const string PendingDecisionsHeader = "Gözləyən qərar (saxlanılmış skan / yoxlama)";
+
+    /// <summary>What the «İşə qəbul» cell says when no hire date is entered (RQ-07).</summary>
+    public const string HireDateMissingCell = "qeyd olunmayıb";
+
+    /// <summary>
+    /// Row 4's employment notice — one line, starting «Diqqət: N işçinin əmək müddəti məlum deyil» — with the lines whose
+    /// hire date nobody entered counted on their own (RQ-07): they are counted from the period's start, and over a period
+    /// of several months a person who started in the last one is paid the months before too. Words only: the dates are
+    /// never guessed, the money is the table's.
+    /// </summary>
+    public static string EmploymentNoticeText(PayrollReport report, int unknown)
+    {
+        var noHire = report.Rows.Count(x => x.Notes?.Any(IsHireDateUnknown) == true);
+        var startedInside = report.Rows.Count(x => x.Notes?.Contains("NoHireDate") == true);
+        var noLeave = report.Rows.Count(x => x.Notes?.Contains("NoTerminationDate") == true);
+        var months = MonthsSpanned(report.From, report.To);
+        var text = $"Diqqət: {unknown} işçinin əmək müddəti məlum deyil.";
+        if (noHire > 0)
+        {
+            text += $" {noHire} işçinin işə qəbul tarixi qeyd olunmayıb — dövrün əvvəlindən ({Day(report.From)}) işləmiş sayılır";
+            if (startedInside > 0)
+                text += $"; o cümlədən {startedInside} nəfərin hesabı dövrün ortasında aktivləşib və ya ilk davamiyyəti " +
+                        "dövrün ortasındadır — yeni işçi ola bilər";
+            text += ".";
+            if (months > 1)
+                text += $" Dövr {months} ayı əhatə edir: işə qəbul tarixi olmayan işçi sonrakı ayda işə başlayıbsa, əvvəlki " +
+                        "aylar da ödənilir.";
+        }
+        if (noLeave > 0)
+            text += $" {noLeave} deaktiv hesabın işdən çıxma tarixi yoxdur — dövrün sonuna qədər işləmiş sayılır.";
+        return text + " Tarixlər avtomatik təxmin edilmir — yoxlayın: «Qeyd» sütununa baxın və tarixləri işçi profilində " +
+               "daxil edin.";
+    }
+
+    /// <summary>
+    /// AUD-05, at the top of the «Maaş» sheet: how many lines have decisions still waiting, and what to do before the final
+    /// pay. Row 4, under whatever notice already stands there — the same way <see cref="AddOtherBranchNotice"/> goes under
+    /// the others. Nothing in the table moves, and nothing is blocked: the sheet is exported and labelled as before.
+    /// </summary>
+    private static void AddPendingDecisionsNotice(IXLWorksheet ws, PayrollReport report)
+    {
+        var text = PendingDecisionsNoticeText(report);
+        if (text is null)
+            return;
+        var notice = ws.Cell(4, 1);
+        var already = notice.GetString();
+        notice.Value = already.Length == 0 ? text : already + "\n" + text;
+        notice.Style.Font.Bold = true;
+        notice.Style.Font.FontColor = XLColor.DarkRed;
+        if (already.Length > 0)
+        {
+            var row4 = notice.IsMerged() ? notice.MergedRange() : ws.Range(4, 1, 4, PayrollHeaders.Length).Merge();
+            row4.Style.Alignment.WrapText = true;
+            ws.Row(4).Height = Math.Max(ws.Row(4).Height, 45 + 30 * already.Split('\n').Length);
+        }
+    }
+
+    /// <summary>The «Maaş» sheet's AUD-05 notice, one line; null when nothing waits.</summary>
+    public static string? PendingDecisionsNoticeText(PayrollReport report)
+    {
+        var people = report.Rows.Count(x => x.PendingDecisions > 0);
+        if (people == 0)
+            return null;
+        var total = report.Rows.Sum(x => x.PendingDecisions);
+        return $"Diqqət: {people} işçi üzrə gözləyən qərar var ({total} qərar: saxlanılmış skan və ya yoxlama gözləyən " +
+               "qeyd) — yekun ödənişdən əvvəl yoxlayın. Qərar veriləndə həmin gün yenidən hesablanır və «Ödəniləcək» " +
+               "dəyişə bilər; maaş qaydası dəyişməyib. Qərarlar: «Problemlər» → «Saxlanılmış skanlar» və «Yoxlama " +
+               "gözləyən qeydlər». Belə sətirlərin «Qeyd» sütununda neçə qərarın gözlədiyi yazılıb.";
     }
 
     /// <summary>
