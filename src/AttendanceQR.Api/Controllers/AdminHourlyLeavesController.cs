@@ -229,14 +229,16 @@ public class AdminHourlyLeavesController : ControllerBase
         // Only a change to a GRANTED leave moves a stored day: approving, or taking back what was granted.
         await SaveAndRebuildAsync(tx, to is HourlyLeaveStatus.Approved or HourlyLeaveStatus.Revoked ? leave.Date : null, ct);
 
-        var (title, tail) = to switch
+        // The push says only what was decided. The manager's note and the details stay in the app: a push passes
+        // through the browser vendor's push service and shows on a lock screen.
+        var title = to switch
         {
-            HourlyLeaveStatus.Approved => ("Saatlıq icazəniz təsdiqləndi", leave.IsPaid ? "" : " · ödənişsiz"),
-            HourlyLeaveStatus.Rejected => ("Saatlıq icazəniz rədd edildi", note is null ? "" : $" · {SafeText.Truncate(note, 80)}"),
-            _ => ("Saatlıq icazəniz ləğv edildi", note is null ? "" : $" · {SafeText.Truncate(note, 80)}"),
+            HourlyLeaveStatus.Approved => "Saatlıq icazəniz təsdiqləndi",
+            HourlyLeaveStatus.Rejected => "Saatlıq icazəniz rədd edildi",
+            _ => "Saatlıq icazəniz ləğv edildi",
         };
         await HourlyLeaveViews.NotifyAsync(_notifier, [employeeId], title,
-            $"{HourlyLeaveViews.Span(leave, _timeZone)}{tail}", "/hourly-leave", _timeZone, respectNight: false,
+            "Ətraflı məlumat tətbiqdədir.", "/hourly-leave", _timeZone, respectNight: false,
             _clock.GetUtcNow().UtcDateTime, _logger);
         return Ok(await ViewAsync(leave, ct));
     }

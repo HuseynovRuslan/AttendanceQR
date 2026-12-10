@@ -132,7 +132,8 @@ public class HourlyLeaveFlowTests
         var push = Assert.Single(r.Push.Sent);
         Assert.Equal(new[] { r.W.E1 }, push.To);
         Assert.Contains("təsdiqləndi", push.Title);
-        Assert.Contains("ödənişsiz", push.Body);
+        Assert.Equal("Ətraflı məlumat tətbiqdədir.", push.Body);   // the decision only; details stay in the app
+        Assert.DoesNotContain("Razıyam", push.Title + push.Body);
         Assert.Single(r.Audit(AuditEventType.HourlyLeaveDecided));
 
         Assert.IsType<ConflictObjectResult>(await r.Admin(r.W.M4).Approve(id, new()));   // decided once
@@ -161,14 +162,22 @@ public class HourlyLeaveFlowTests
         using var r = new Rig();
         var a = await r.AskIdAsync(r.W.E1, r.Today, "10:00", "11:00");
         Assert.Equal("NoteRequired", Error(await r.Admin(r.W.M1).Reject(a, new())));
+        r.Push.Sent.Clear();
         Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).Reject(a, new(Note: "Bu gün yoxlama var")));
         Assert.Equal(HourlyLeaveStatus.Rejected, r.Leave(a).Status);
+        var rejected = Assert.Single(r.Push.Sent);
+        Assert.Contains("rədd edildi", rejected.Title);
+        Assert.DoesNotContain("yoxlama", rejected.Title + rejected.Body);   // the note stays in the app
 
         var b = await r.AskIdAsync(r.W.E1, r.Today, "15:00", "16:00");
         await r.Admin(r.W.M1).Approve(b, new());
         Assert.Equal("NoteRequired", Error(await r.Admin(r.W.M1).Revoke(b, new())));
+        r.Push.Sent.Clear();
         Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).Revoke(b, new(Note: "Səhv yazılıb")));
         Assert.Equal(HourlyLeaveStatus.Revoked, r.Leave(b).Status);
+        var revoked = Assert.Single(r.Push.Sent);
+        Assert.Contains("ləğv edildi", revoked.Title);
+        Assert.DoesNotContain("Səhv", revoked.Title + revoked.Body);
         Assert.Equal(2, r.Leaves().Count);
     }
 
