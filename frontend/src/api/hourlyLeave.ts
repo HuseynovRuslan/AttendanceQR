@@ -58,7 +58,12 @@ export interface HourlyLeaveListParams {
   paid?: boolean
   /** Part of a name, matched by the staff search's rule (SearchText). */
   q?: string
+  /** Rows already shown: the server answers with the ones after them (see HOURLY_LEAVE_PAGE). */
+  skip?: number
 }
+
+/** How many leaves one answer holds (the server's ListPage). A full page means there may be more. */
+export const HOURLY_LEAVE_PAGE = 500
 
 /** The server narrows within the caller's reach; an unset filter is left out of the query. */
 export function getHourlyLeaves(params: HourlyLeaveListParams = {}) {
@@ -70,6 +75,7 @@ export function getHourlyLeaves(params: HourlyLeaveListParams = {}) {
   if (params.structureId) qs.set('structureId', params.structureId)
   if (params.paid !== undefined) qs.set('paid', String(params.paid))
   if (params.q) qs.set('q', params.q)
+  if (params.skip) qs.set('skip', String(params.skip))
   const q = qs.toString()
   return apiRequest<HourlyLeave[] | Err>(`/api/admin/hourly-leaves${q ? `?${q}` : ''}`)
 }

@@ -33,6 +33,8 @@ const api = vi.hoisted(() => ({
   getStructures: vi.fn(),
 }))
 vi.mock('../../api/hourlyLeave', () => ({
+  // A small page, so «more than one page» is a handful of rows here, not five hundred in jsdom.
+  HOURLY_LEAVE_PAGE: 5,
   getHourlyLeaves: api.getHourlyLeaves,
   getHourlyLeaveSummary: api.getHourlyLeaveSummary,
   approveHourlyLeave: api.approveHourlyLeave,
@@ -77,7 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  vi.clearAllMocks()
+  vi.resetAllMocks() // calls and queued answers both: a test's leftover answers must not reach the next one
 })
 
 describe('the hourly leave queue', () => {
@@ -101,11 +103,12 @@ describe('the hourly leave queue', () => {
     fireEvent.click(await screen.findByText('Təsdiqlə'))
     expect(screen.getByText(/Həkim qəbulu/)).toBeTruthy() // the reason is beside the decision
     fireEvent.click(screen.getByRole('button', { name: 'Ödənişsiz' }))
-    expect(screen.getByText(/2 saat maaşdan çıxılacaq/)).toBeTruthy()
+    // Payroll deducts only the leave time not spent at work: the leave's length is the most it costs.
+    expect(screen.getByText(/işləmədiyi saatlar maaşdan çıxılır — ən çoxu 2 saat.*işlədiyi saatlar silinmir/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Təsdiqlə' }))
     await waitFor(() => expect(api.approveHourlyLeave).toHaveBeenCalledWith('l1', false, undefined))
     expect(await screen.findByText('Təsdiqləndi.')).toBeTruthy()
-    expect(screen.getByText(/ödənişsiz — 2 saat maaşdan çıxılacaq/)).toBeTruthy()
+    expect(screen.getByText(/ödənişsiz — işləmədiyi saatlar maaşdan çıxılacaq, ən çoxu 2 saat/)).toBeTruthy()
     expect(api.getHourlyLeaves).toHaveBeenCalledTimes(2)
     expect(api.getHourlyLeaveSummary).toHaveBeenCalledTimes(2)
   })
@@ -162,7 +165,7 @@ describe('the hourly leave queue', () => {
     fireEvent.click(more)
     expect(screen.getByText('Həkim qəbulu')).toBeTruthy()
     expect(more.getAttribute('aria-expanded')).toBe('true')
-    expect(screen.getByText(/2 saat maaşdan çıxılır/)).toBeTruthy()
+    expect(screen.getByText(/işləmədiyi saatlar maaşdan çıxılır — ən çoxu 2 saat.*işlədiyi saatlar silinmir/)).toBeTruthy()
     fireEvent.click(more)
     expect(screen.queryByText('Həkim qəbulu')).toBeNull()
   })
@@ -210,6 +213,51 @@ describe('the hourly leave queue', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(screen.queryByText('Köhnə cavab')).toBeNull()
     expect(api.getHourlyLeaves).toHaveBeenLastCalledWith({ status: 'all', from: undefined, to: undefined })
+  })
+})
+
+describe('a list longer than one page', () => {
+  const page = (n: number, from = 0) => Array.from({ length: n }, (_, i) => leave({ id: `p${from + i}`, employeeName: `İşçi ${from + i}` }))
+
+  it('says there is more, and the next page comes after the rows shown, under the same filters', async () => {
+    api.getHourlyLeaves
+      .mockResolvedValueOnce({ status: 200, data: page(5) })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ status: 200, data: [...page(1, 4), ...page(3, 5)] })
+    render(<HourlyLeavesAdminPage />)
+    await screen.findByText('İşçi 0')
+    expect(screen.getByText('5+ qeyd')).toBeTruthy()
+    expect(screen.getByText(/5 qeyd göstərilir, siyahının davamı var/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Növbəti 5 qeydi göstər' }))
+    expect(await screen.findByText(/Növbəti qeydlər yüklənmədi/)).toBeTruthy()
+    expect(screen.getByText('İşçi 4')).toBeTruthy() // what was shown stays
+
+    fireEvent.click(screen.getByRole('button', { name: 'Növbəti 5 qeydi göstər' }))
+    expect(await screen.findByText('İşçi 7')).toBeTruthy()
+    expect(api.getHourlyLeaves).toHaveBeenLastCalledWith({ status: 'Pending', skip: 5 })
+    // A row the server repeats (something changed between the pages) is not shown twice.
+    expect(screen.getAllByText('İşçi 4')).toHaveLength(1)
+    expect(screen.getByText('8 qeyd')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Növbəti/ })).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(within(rowOf('İşçi 5')).getByRole('button', { name: 'Ətraflı' })))
+  })
+
+  it('a filter changed meanwhile wins over the page that was on its way', async () => {
+    let late!: (v: unknown) => void
+    api.getHourlyLeaves
+      .mockResolvedValueOnce({ status: 200, data: page(5) })
+      .mockReturnValueOnce(new Promise((r) => { late = r }))
+      .mockResolvedValueOnce({ status: 200, data: [leave({ id: 'r1', employeeName: 'Rədd olunan', status: 'Rejected' })] })
+    render(<HourlyLeavesAdminPage />)
+    await screen.findByText('İşçi 0')
+    fireEvent.click(screen.getByRole('button', { name: 'Növbəti 5 qeydi göstər' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rədd edilib' }))
+    expect(await screen.findByText('Rədd olunan')).toBeTruthy()
+    late({ status: 200, data: page(3, 5) })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByText('İşçi 5')).toBeNull()
+    expect(screen.getByText('1 qeyd')).toBeTruthy()
   })
 })
 
@@ -335,21 +383,29 @@ describe('a leave entered at the desk', () => {
     expect(within(dialog).getByText('İcazə ən azı 15 dəqiqə olmalıdır.')).toBeTruthy()
   })
 
-  it('writes the leave once, closes, says so, and the new row stays in sight under «Gözləyir»', async () => {
-    api.getEmployeeSelection.mockResolvedValue({ status: 200, data: STAFF })
-    let answer!: (v: unknown) => void
-    api.createHourlyLeave.mockReturnValue(new Promise((r) => { answer = r }))
-    render(<HourlyLeavesAdminPage />)
-    const { dialog, picker } = await openDrawer()
-
+  async function writeZaur(dialog: HTMLElement, picker: HTMLInputElement) {
     fireEvent.change(picker, { target: { value: 'zaur' } })
     fireEvent.mouseDown(within(dialog).getByRole('option'))
     fireEvent.change(within(dialog).getByLabelText('Başlanğıc'), { target: { value: '10:00' } })
     fireEvent.change(within(dialog).getByLabelText('Bitmə'), { target: { value: '11:30' } })
-    expect(within(dialog).getByText('1 saat 30 dəq')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Ödənişsiz' }))
-    expect(within(dialog).getByText(/1 saat 30 dəq maaşdan çıxılacaq/)).toBeTruthy()
     fireEvent.change(within(dialog).getByLabelText('Səbəb'), { target: { value: 'Bank işi' } })
+  }
+  const zaurs = leave({
+    id: 'l7', employeeId: 'e2', employeeName: 'Zaur Əliyev', from: '10:00', to: '11:30', minutes: 90,
+    isPaid: false, status: 'Approved', decidedByName: 'Admin Özü', decidedAtUtc: '2026-12-11T08:00:00Z',
+  })
+
+  it('writes the leave once, closes, and shows it under «Təsdiqlənib» — not under «Gözləyir» — marked as new', async () => {
+    api.getEmployeeSelection.mockResolvedValue({ status: 200, data: STAFF })
+    let answer!: (v: unknown) => void
+    api.createHourlyLeave.mockReturnValue(new Promise((r) => { answer = r }))
+    render(<HourlyLeavesAdminPage />)
+    await screen.findByText('Aysel Məmmədova')
+    fireEvent.change(screen.getByLabelText('Axtarış'), { target: { value: 'Aysel' } })
+    const { dialog, picker } = await openDrawer()
+    await writeZaur(dialog, picker)
+    expect(within(dialog).getByText('1 saat 30 dəq')).toBeTruthy()
 
     const form = dialog.querySelector('form') as HTMLFormElement
     fireEvent.submit(form)
@@ -360,19 +416,48 @@ describe('a leave entered at the desk', () => {
     })
     expect(within(dialog).getByRole('button', { name: 'Yazılır…' })).toHaveProperty('disabled', true)
 
-    answer({
-      status: 201,
-      data: leave({ id: 'l7', employeeId: 'e2', employeeName: 'Zaur Əliyev', from: '10:00', to: '11:30', minutes: 90,
-        isPaid: false, status: 'Approved', decidedByName: 'Admin Özü', decidedAtUtc: '2026-12-11T08:00:00Z' }),
+    // What the server's «Təsdiqlənib» list holds once the leave is written: the new one among the others.
+    api.getHourlyLeaves.mockResolvedValue({
+      status: 200, data: [leave({ id: 'l3', employeeName: 'Kamran Yusifov', status: 'Approved' }), zaurs],
     })
+    answer({ status: 201, data: zaurs })
     expect(await screen.findByText('İcazə yazıldı və təsdiqləndi.')).toBeTruthy()
+    expect(screen.getByText(/«Təsdiqlənib» siyahısında «Yeni» kimi vurğulanıb/)).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
-    await waitFor(() => expect(api.getHourlyLeaves).toHaveBeenCalledTimes(2))
-    // The reload under «Gözləyir» does not hold an approved leave; the new one is pinned and marked anyway.
-    const row = rowOf('Zaur Əliyev')
+
+    // The list moved to «Təsdiqlənib», every other filter cleared so nothing hides the new row.
+    await waitFor(() => expect(api.getHourlyLeaves).toHaveBeenLastCalledWith({ status: 'Approved' }))
+    expect(screen.getByRole('button', { name: 'Təsdiqlənib' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Gözləyir' }).getAttribute('aria-pressed')).toBe('false')
+    expect((screen.getByLabelText('Axtarış') as HTMLInputElement).value).toBe('')
+    const row = await waitFor(() => rowOf('Zaur Əliyev'))
     expect(within(row).getByText('Yeni')).toBeTruthy()
-    expect(screen.getByText('Aysel Məmmədova')).toBeTruthy()
+    // In its own place in the list, not pinned above it; the pending request is not in this list at all.
+    const names = screen.getAllByRole('row').map((r) => r.textContent ?? '')
+    expect(names.findIndex((t) => t.includes('Kamran Yusifov'))).toBeLessThan(names.findIndex((t) => t.includes('Zaur Əliyev')))
+    expect(screen.queryByText('Aysel Məmmədova')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Ətraflı' })))
     expect(api.getHourlyLeaveSummary).toHaveBeenCalledTimes(2)
+
+    // Any filter the user changes next ends the mark.
+    fireEvent.click(screen.getByRole('button', { name: 'Hamısı' }))
+    await waitFor(() => expect(api.getHourlyLeaves).toHaveBeenLastCalledWith({ status: 'all' }))
+    await waitFor(() => expect(within(rowOf('Zaur Əliyev')).queryByText('Yeni')).toBeNull())
+  })
+
+  it('a new leave the «Təsdiqlənib» list does not reach is still shown, marked, above it', async () => {
+    api.getEmployeeSelection.mockResolvedValue({ status: 200, data: STAFF })
+    api.createHourlyLeave.mockResolvedValue({ status: 201, data: zaurs })
+    render(<HourlyLeavesAdminPage />)
+    const { dialog, picker } = await openDrawer()
+    await writeZaur(dialog, picker)
+    api.getHourlyLeaves.mockResolvedValue({ status: 200, data: [leave({ id: 'l3', employeeName: 'Kamran Yusifov', status: 'Approved' })] })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'İcazəni yaz və təsdiqlə' }))
+    await waitFor(() => expect(api.getHourlyLeaves).toHaveBeenLastCalledWith({ status: 'Approved' }))
+    const row = await waitFor(() => rowOf('Zaur Əliyev'))
+    expect(within(row).getByText('Yeni')).toBeTruthy()
+    const names = screen.getAllByRole('row').map((r) => r.textContent ?? '')
+    expect(names.findIndex((t) => t.includes('Zaur Əliyev'))).toBeLessThan(names.findIndex((t) => t.includes('Kamran Yusifov')))
   })
 
   it('a refusal from the server is said in words, and the form stays open', async () => {

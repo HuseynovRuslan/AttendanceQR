@@ -6,10 +6,10 @@ import { IconCheck, IconChevronDown, IconClock, IconSearch, IconX } from '../../
 import { getMyLocations } from '../../api/admin'
 import { getStructures } from '../../api/access'
 import {
-  approveHourlyLeave, getHourlyLeaveSummary, getHourlyLeaves, rejectHourlyLeave, revokeHourlyLeave,
-  type HourlyLeave, type HourlyLeaveStatus, type HourlyLeaveSummary,
+  approveHourlyLeave, getHourlyLeaveSummary, getHourlyLeaves, HOURLY_LEAVE_PAGE, rejectHourlyLeave, revokeHourlyLeave,
+  type HourlyLeave, type HourlyLeaveListParams, type HourlyLeaveStatus, type HourlyLeaveSummary,
 } from '../../api/hourlyLeave'
-import { dateLabel, durationLabel, errorText, STATUS_LABEL } from '../../lib/hourlyLeave'
+import { dateLabel, durationLabel, errorText, STATUS_LABEL, unpaidPayNote } from '../../lib/hourlyLeave'
 import { fmtDateTime } from '../../lib/format'
 import { listFailureText } from '../../lib/listFailure'
 import { HourlyLeaveDrawer } from './HourlyLeaveDrawer'
@@ -35,8 +35,8 @@ const BADGE: Record<HourlyLeaveStatus, string> = {
 }
 
 const OFFLINE = 'Bağlantı alınmadı. Yenidən cəhd edin.'
-/** What the list holds at most (the server's Take). Past it the page says so instead of pretending it is all. */
-const CAP = 500
+/** The filters a desk entry switches to, so the leave it just granted is in the list it lands on. */
+const APPROVED_ONLY = ['Approved', '', '', '', '', '', ''].join('|')
 
 interface Toast { title: string; detail?: string }
 
@@ -72,6 +72,11 @@ export function HourlyLeavesAdminPage() {
 
   const [rows, setRows] = useState<HourlyLeave[] | null>(null)
   const [loading, setLoading] = useState(true)
+  // The list comes a page at a time (HOURLY_LEAVE_PAGE); a full page means the server may have more.
+  const [hasMore, setHasMore] = useState(false)
+  const [moreBusy, setMoreBusy] = useState(false)
+  const [moreFailed, setMoreFailed] = useState(false)
+  const moreSending = useRef(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [switchedOff, setSwitchedOff] = useState(false)
   const [summary, setSummary] = useState<HourlyLeaveSummary | null | 'failed'>(null)
@@ -84,8 +89,11 @@ export function HourlyLeavesAdminPage() {
   const [opened, setOpened] = useState<string | null>(null)
   const [drawer, setDrawer] = useState(false)
   const [moreFilters, setMoreFilters] = useState(false)
-  // The row a desk entry just wrote: kept in sight whatever the filter, until a filter changes.
+  // The leave a desk entry just wrote: marked in the «Təsdiqlənib» list the page switches to, until a filter changes.
   const [created, setCreated] = useState<HourlyLeave | null>(null)
+  // Set when the page itself changes the filters for a desk entry, so that change does not unmark the new row.
+  const keepCreated = useRef(false)
+  const focusedNew = useRef<string | null>(null)
   const opener = useRef<HTMLButtonElement>(null)
   // Only the newest answer may land: switching a filter twice quickly must not end on the first one's rows.
   const seq = useRef(0)
@@ -97,19 +105,22 @@ export function HourlyLeavesAdminPage() {
   }, [search])
 
   const filterKey = [status, from, to, q, structureId, locationId, pay].join('|')
+  const params = useMemo<HourlyLeaveListParams>(() => ({
+    status, from: from || undefined, to: to || undefined, locationId: locationId || undefined,
+    structureId: structureId || undefined, paid: pay === '' ? undefined : pay === 'paid', q: q || undefined,
+  }), [status, from, to, q, structureId, locationId, pay])
 
   const load = useCallback(async () => {
     const mine = ++seq.current
     setFailure(null)
+    setMoreFailed(false)
     setLoading(true)
     try {
-      const r = await getHourlyLeaves({
-        status, from: from || undefined, to: to || undefined, locationId: locationId || undefined,
-        structureId: structureId || undefined, paid: pay === '' ? undefined : pay === 'paid', q: q || undefined,
-      })
+      const r = await getHourlyLeaves(params)
       if (mine !== seq.current) return
       if (r.status === 200 && Array.isArray(r.data)) {
         setRows(r.data)
+        setHasMore(r.data.length >= HOURLY_LEAVE_PAGE)
         setSwitchedOff(false)
         return
       }
@@ -126,7 +137,35 @@ export function HourlyLeavesAdminPage() {
     } finally {
       if (mine === seq.current) setLoading(false)
     }
-  }, [status, from, to, q, structureId, locationId, pay])
+  }, [params])
+
+  // The next page after the rows shown, under the same filters. A filter changed meanwhile wins: its answer is newer.
+  async function loadMore() {
+    if (moreSending.current || !rows) return
+    moreSending.current = true
+    const mine = seq.current
+    setMoreBusy(true)
+    setMoreFailed(false)
+    try {
+      const r = await getHourlyLeaves({ ...params, skip: rows.length })
+      if (mine !== seq.current) return
+      if (r.status === 200 && Array.isArray(r.data)) {
+        const seen = new Set(rows.map((x) => x.id))
+        const fresh = r.data.filter((x) => !seen.has(x.id))
+        setRows([...rows, ...fresh])
+        setHasMore(r.data.length >= HOURLY_LEAVE_PAGE)
+        // Carry on reading where the new rows begin.
+        if (fresh[0]) window.setTimeout(() => document.getElementById(`hl-more-${fresh[0]!.id}`)?.focus(), 0)
+        return
+      }
+      setMoreFailed(true)
+    } catch {
+      if (mine === seq.current) setMoreFailed(true)
+    } finally {
+      moreSending.current = false
+      setMoreBusy(false)
+    }
+  }
 
   const loadSummary = useCallback(async () => {
     try {
@@ -139,7 +178,11 @@ export function HourlyLeavesAdminPage() {
 
   useEffect(() => { void load() }, [load])
   useEffect(() => { void loadSummary() }, [loadSummary])
-  useEffect(() => { setCreated(null); setOpened(null) }, [filterKey])
+  useEffect(() => {
+    setOpened(null)
+    if (keepCreated.current) keepCreated.current = false
+    else setCreated(null)
+  }, [filterKey])
 
   // Branches the caller may filter by (an admin all, a manager theirs). Structures are an administrator's list; a
   // company that has none is not shown a structure filter at all.
@@ -170,12 +213,22 @@ export function HourlyLeavesAdminPage() {
     return inStructure ? branches.filter((b) => inStructure.includes(b.id)) : branches
   }, [branches, structures, structureId])
 
+  // The new leave sits where the «Təsdiqlənib» list puts it. Only if that list does not reach it (past the pages
+  // loaded, or the list failed) is it shown above the rows — still marked, so it is never out of sight.
   const shown = useMemo(() => {
-    if (!rows) return created ? [created] : null
-    if (!created) return rows
-    const fresh = rows.find((r) => r.id === created.id) ?? created
-    return [fresh, ...rows.filter((r) => r.id !== created.id)]
-  }, [rows, created])
+    if (!created || rows?.some((r) => r.id === created.id) || loading) return rows
+    return rows ? [created, ...rows] : [created]
+  }, [rows, created, loading])
+
+  // Once the new leave is on screen, focus and scroll go to it — the toast says what happened, the row shows it.
+  useEffect(() => {
+    if (!created || loading || focusedNew.current === created.id) return
+    const more = document.getElementById(`hl-more-${created.id}`)
+    if (!more) return
+    focusedNew.current = created.id
+    more.focus({ preventScroll: true })
+    more.closest('tr')?.scrollIntoView?.({ block: 'center' })
+  }, [created, loading, shown])
 
   if (switchedOff) {
     return (
@@ -206,7 +259,10 @@ export function HourlyLeavesAdminPage() {
     setNotice(null)
     const when = `${l.employeeName}, ${dateLabel(l.date)} ${l.from}–${l.to}`
     setToast(kind === 'approve'
-      ? { title: 'Təsdiqləndi.', detail: `${when} · ${paid ? 'ödənişli' : `ödənişsiz — ${durationLabel(l.minutes)} maaşdan çıxılacaq`}.` }
+      ? {
+          title: 'Təsdiqləndi.',
+          detail: `${when} · ${paid ? 'ödənişli' : `ödənişsiz — işləmədiyi saatlar maaşdan çıxılacaq, ən çoxu ${durationLabel(l.minutes)}`}.`,
+        }
       : kind === 'reject'
         ? { title: 'Rədd edildi.', detail: `${when}. Səbəbi işçi tətbiqdə görəcək.` }
         : { title: 'İcazə ləğv edildi — həmin saatlar yenidən iş vaxtı sayılır.', detail: `${when}.` })
@@ -219,7 +275,7 @@ export function HourlyLeavesAdminPage() {
     window.setTimeout(() => document.getElementById(`hl-more-${id}`)?.focus(), 0)
   }
 
-  // What the filter found; a just-written row pinned above it is not part of that count.
+  // What the filter found so far; a just-written row shown above it is not part of that count.
   const count = rows?.length ?? 0
 
   return (
@@ -235,7 +291,7 @@ export function HourlyLeavesAdminPage() {
             <ul>
               <li>Təsdiqlənmiş icazə həmin saatları üzrlü edir — işçi yerində olmasa da gün pozulmuş sayılmır.</li>
               <li>Hesabatda faktiki işlənmiş saatlar və icazə saatları ayrıca görünür.</li>
-              <li>Ödənişli icazənin saatları ödənişə hesablanır, ödənişsizin saatları maaşdan çıxılır.</li>
+              <li>Ödənişli icazənin saatları ödənişə hesablanır. Ödənişsizdə yalnız işçinin işləmədiyi saatlar maaşdan çıxılır — günün öz iş saatına nisbətdə.</li>
               <li>İşçi icazə vaxtı işləyibsə, işlədiyi saatlar silinmir və ikiqat sayılmır.</li>
             </ul>
           </details>
@@ -344,7 +400,7 @@ export function HourlyLeavesAdminPage() {
           </div>
           <div className="att-f-state">
             <span className="hl-count" aria-live="polite">
-              {loading ? 'Yüklənir…' : rows ? `${count >= CAP ? `İlk ${CAP}` : count} qeyd` : ''}
+              {loading ? 'Yüklənir…' : rows ? `${count}${hasMore ? '+' : ''} qeyd` : ''}
             </span>
             {filtered && <button type="button" className="att-reset" onClick={clearFilters}>Filtrləri təmizlə</button>}
           </div>
@@ -404,10 +460,21 @@ export function HourlyLeavesAdminPage() {
           </tbody>
         </table>
       </div>
-      {count >= CAP && (
-        <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-          İlk {CAP} qeyd göstərilir — axtarış, filial və ya tarix aralığı ilə daraldın.
-        </p>
+      {rows && hasMore && !loading && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 12px', marginTop: 10 }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void loadMore()} disabled={moreBusy}>
+            {moreBusy ? 'Yüklənir…' : `Növbəti ${HOURLY_LEAVE_PAGE} qeydi göstər`}
+          </button>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {count} qeyd göstərilir, siyahının davamı var. Hamısına baxmaq üçün düyməni basın və ya axtarış, filial,
+            tarix ilə daraldın.
+          </span>
+          {moreFailed && (
+            <span className="field-err" role="alert" style={{ margin: 0 }}>
+              <IconX /> Növbəti qeydlər yüklənmədi — yenidən cəhd edin.
+            </span>
+          )}
+        </div>
       )}
 
       {drawer && (
@@ -416,15 +483,30 @@ export function HourlyLeavesAdminPage() {
           me={me}
           onClose={() => { setDrawer(false); window.setTimeout(() => opener.current?.focus(), 0) }}
           onCreated={(l) => {
+            // A desk entry is granted at once, so it belongs under «Təsdiqlənib», not «Gözləyir»: the list switches
+            // there, with the other filters cleared so nothing hides it, and marks the new row.
+            const switching = filterKey !== APPROVED_ONLY
+            if (switching) keepCreated.current = true
+            // Loading from this moment, not from the reload's first tick: until the «Təsdiqlənib» rows arrive, the new
+            // leave is neither shown above the old «Gözləyir» rows nor given focus there.
+            setLoading(true)
             setDrawer(false)
+            setDeciding(null)
+            setStatus('Approved')
+            setFrom('')
+            setTo('')
+            setSearch('')
+            setQ('')
+            setStructureId('')
+            setLocationId('')
+            setPay('')
             setCreated(l)
             setToast({
               title: 'İcazə yazıldı və təsdiqləndi.',
-              detail: `${l.employeeName}, ${dateLabel(l.date)} ${l.from}–${l.to} · ${l.isPaid ? 'ödənişli' : 'ödənişsiz'}. Siyahıda «Yeni» kimi göstərilir.`,
+              detail: `${l.employeeName}, ${dateLabel(l.date)} ${l.from}–${l.to} · ${l.isPaid ? 'ödənişli' : 'ödənişsiz'}. «Təsdiqlənib» siyahısında «Yeni» kimi vurğulanıb.`,
             })
-            void load()
+            if (!switching) void load()
             void loadSummary()
-            window.setTimeout(() => opener.current?.focus(), 0)
           }}
         />
       )}
@@ -500,7 +582,7 @@ function payText(l: HourlyLeave) {
 function effectText(l: HourlyLeave): string {
   switch (l.status) {
     case 'Approved':
-      return l.isPaid ? 'Saatlar üzrlüdür və ödənişə hesablanır.' : `Saatlar üzrlüdür; ${durationLabel(l.minutes)} maaşdan çıxılır.`
+      return l.isPaid ? 'Saatlar üzrlüdür və ödənişə hesablanır.' : `Saatlar üzrlüdür. ${unpaidPayNote(l.minutes)}`
     case 'Pending':
       return 'Hələ hesabata düşmür — qərar verildikdən sonra düşəcək.'
     case 'Revoked':
@@ -703,7 +785,7 @@ function DecisionPanel({ leave, kind, onClose, onDecided, onStale }: {
           <p className={`hl-pay-note${paid ? '' : ' unpaid'}`}>
             {paid
               ? 'İcazə saatları ödənişə hesablanır.'
-              : `${durationLabel(leave.minutes)} maaşdan çıxılacaq — günün öz iş saatına nisbətdə.`}
+              : unpaidPayNote(leave.minutes)}
           </p>
         </div>
       )}
