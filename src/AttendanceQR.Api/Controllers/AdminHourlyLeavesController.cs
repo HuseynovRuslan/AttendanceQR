@@ -57,11 +57,16 @@ public class AdminHourlyLeavesController : ControllerBase
     private DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
 
     // GET /api/admin/hourly-leaves?status=Pending|Approved|Rejected|Cancelled|Revoked|all&from&to&locationId
-    // Pending ones first by day, the rest newest first. A manager sees the people at the branches they run.
+    //     &structureId&paid&q
+    // Pending ones first by day, the rest newest first. A manager sees the people at the branches they run; every
+    // filter narrows that reach and none widens it. `paid` is a decision's pay kind, so it keeps only leaves that were
+    // granted (approved, or approved and later revoked) — a request that waits or was refused has no pay kind yet.
+    // `q` is the staff search's rule (SearchText) on the person's name.
     [Permission(AccessPermissions.LeavesView)]
     [HttpGet]
     public async Task<IActionResult> List(
-        [FromQuery] string? status, [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, [FromQuery] Guid? locationId)
+        [FromQuery] string? status, [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, [FromQuery] Guid? locationId,
+        [FromQuery] Guid? structureId = null, [FromQuery] bool? paid = null, [FromQuery] string? q = null)
     {
         var ct = HttpContext.RequestAborted;
         var query = await ScopedAsync(ct);
@@ -75,6 +80,17 @@ public class AdminHourlyLeavesController : ControllerBase
         if (to is DateOnly t) query = query.Where(h => h.Date <= t);
         if (locationId is Guid loc)
             query = query.Where(h => _db.Employees.Any(e => e.Id == h.EmployeeId && e.LocationId == loc));
+        if (structureId is Guid structure)
+            query = query.Where(h => _db.Employees.Any(e => e.Id == h.EmployeeId
+                && _db.Locations.Any(l => l.Id == e.LocationId && l.StructureId == structure)));
+        if (paid is bool p)
+            query = query.Where(h => h.IsPaid == p
+                && (h.Status == HourlyLeaveStatus.Approved || h.Status == HourlyLeaveStatus.Revoked));
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var key = SearchText.Fold(q.Trim());
+            query = query.Where(h => _db.Employees.Any(e => e.Id == h.EmployeeId && SearchText.Fold(e.FullName).Contains(key)));
+        }
 
         var rows = await query
             .OrderBy(h => h.Status == HourlyLeaveStatus.Pending ? 0 : 1)
@@ -94,6 +110,32 @@ public class AdminHourlyLeavesController : ControllerBase
         var count = await (await ScopedAsync(ct))
             .CountAsync(h => h.Status == HourlyLeaveStatus.Pending && h.EmployeeId != me, ct);
         return Ok(new { count });
+    }
+
+    // GET /api/admin/hourly-leaves/summary — the figures above the list, within the caller's reach (no filters):
+    // requests waiting on them (the badge's count), leaves granted today, and the leaves granted for today's date —
+    // how many and how long. Read only; a figure the list cannot show in full is still counted in full here.
+    [Permission(AccessPermissions.LeavesView)]
+    [HttpGet("summary")]
+    public async Task<IActionResult> Summary()
+    {
+        var ct = HttpContext.RequestAborted;
+        var me = Me;
+        var today = Today;
+        var dayStart = TimeZoneInfo.ConvertTimeToUtc(
+            DateTime.SpecifyKind(today.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), _timeZone);
+        var dayEnd = TimeZoneInfo.ConvertTimeToUtc(
+            DateTime.SpecifyKind(today.AddDays(1).ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), _timeZone);
+
+        var scoped = await ScopedAsync(ct);
+        var pending = await scoped.CountAsync(h => h.Status == HourlyLeaveStatus.Pending && h.EmployeeId != me, ct);
+        var approvedToday = await scoped.CountAsync(h => h.Status == HourlyLeaveStatus.Approved
+            && h.DecidedAtUtc >= dayStart && h.DecidedAtUtc < dayEnd, ct);
+        var forToday = scoped.Where(h => h.Status == HourlyLeaveStatus.Approved && h.Date == today);
+        var todayCount = await forToday.CountAsync(ct);
+        var todayMinutes = todayCount == 0 ? 0 : await forToday.SumAsync(h => h.Minutes, ct);
+
+        return Ok(new { date = today, pending, approvedToday, todayCount, todayMinutes });
     }
 
     // POST /api/admin/hourly-leaves — enter an hourly leave directly; granted at once.
