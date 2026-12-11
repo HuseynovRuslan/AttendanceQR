@@ -14,6 +14,7 @@ using AttendanceQR.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace AttendanceQR.Api.Controllers;
 
@@ -43,6 +44,7 @@ public partial class SuperAdminController : ControllerBase
     private readonly ILogger<SuperAdminController>? _logger;
     private readonly IEmailSender? _email;
     private readonly ILoginLockoutStore? _lockout;
+    private readonly IMemoryCache? _cache;
 
     /// <param name="photoStorage">Only the tenant delete needs it, and only to clean the bucket after
     /// the rows are gone. Optional so the console's other twenty endpoints — and their tests — do not
@@ -51,6 +53,8 @@ public partial class SuperAdminController : ControllerBase
     /// server with no mail configured: nothing is sent and the console hands the invitation over by hand.</param>
     /// <param name="lockout">Only the user PIN reset needs it, to clear the account's sign-in locks with the old PIN.
     /// DI always supplies it in the running app.</param>
+    /// <param name="cache">Only a feature switch needs it: to drop this server's 30-second copy of the company's «off»
+    /// (CompanySwitches), so a switch turned on is seen by the next check-out here. Absent (tests), the copy runs out.</param>
     public SuperAdminController(
         AppDbContext db,
         ITenantContext tenant,
@@ -60,7 +64,8 @@ public partial class SuperAdminController : ControllerBase
         IPhotoStorageService? photoStorage = null,
         ILogger<SuperAdminController>? logger = null,
         IEmailSender? email = null,
-        ILoginLockoutStore? lockout = null)
+        ILoginLockoutStore? lockout = null,
+        IMemoryCache? cache = null)
     {
         _db = db;
         _tenant = tenant;
@@ -73,6 +78,7 @@ public partial class SuperAdminController : ControllerBase
         _logger = logger;
         _email = email;
         _lockout = lockout;
+        _cache = cache;
     }
 
     // An impersonation token carries sub = the impersonated TENANT admin, not the operator. If that admin
@@ -225,6 +231,7 @@ public partial class SuperAdminController : ControllerBase
             monthlyPriceOverride = business ? t.MonthlyPriceOverride : null,
             trialEndsAtUtc = business ? t.TrialEndsAtUtc : null,
             disabledFeatures = TenantFeatures.ParseDisabled(t.DisabledFeatures),
+            enabledFeatures = TenantFeatures.ParseEnabled(t.EnabledFeatures),
             taxId = business ? t.TaxId : null,
             industry = business ? t.Industry : null,
             contactName = business ? t.ContactName : null,

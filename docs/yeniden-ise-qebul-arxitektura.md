@@ -41,7 +41,8 @@ EmploymentPeriod
 - **Tarixçə audit-də.** Hər yaratma, dəyişmə və silmə köhnə və yeni dəyər, səbəb və icraçı ilə yazılır. Bu PR-ın
   `EmploymentDatesAudit` nümunəsi ilə yeni hadisə yaranır. Nömrəsi ən böyük mövcud nömrədən sonrakıdır:
   inteqrasiyadan sonra 46 `OfflineScanSuspicious`, 47 `ReferencePhotoReset`, 48 `EmploymentDatesChanged`-dir,
-  yenisi 49 olur (`AuditEventTypeNumbersTests` bunu yoxlayır).
+  opt-in modulları 49–53-ü, Faza 0-ın iki hadisəsi 54 və 55-i tutur (11.12-dəki birləşmə), yenisi 56 olur
+  (`AuditEventTypeNumbersTests` bunu yoxlayır).
 - `Employee.HireDate` / `TerminationDate` keçid dövründə **hesablanan** dəyərə çevrilir: cari, yoxdursa sonuncu
   müddətin tarixləri. Mövcud `PUT …/employment-dates` endpoint-i cari müddəti redaktə edən adapter olur. Beləliklə
   bütün `updateEmployee(` çağırışlarına toxunmaq lazım gəlmir (CLAUDE.md: `EmployeeUpdateRequest` boş sahəni

@@ -157,7 +157,12 @@ public sealed class ReportQueryService : IReportQueryService
         // payroll's count of working days must not move — but it is not an absence yet. Every reader
         // that counts or prints an absence asks this first. Only a live day can carry it; a row read
         // from DailySummaries never does.
-        bool Pending = false);
+        bool Pending = false,
+        // Approved hourly leave («saatlıq icazə») — see DailySummary.LeaveMinutes. The day is paid for
+        // WorkedMinutes + PaidLeaveMinutes; UnpaidLeaveMinutes is what payroll deducts for.
+        int LeaveMinutes = 0,
+        int PaidLeaveMinutes = 0,
+        int UnpaidLeaveMinutes = 0);
 
     /// <summary>An in-scope employee plus the fields the day computation needs.</summary>
     private sealed record ScopedEmployee(
@@ -198,7 +203,10 @@ public sealed class ReportQueryService : IReportQueryService
         // recorded — the exact thing the feature was built to stop.
         int BlockCount = 1,
         DateTime? LastCheckOutAtUtc = null,
-        IReadOnlyList<DayBlock>? BlockSpans = null);
+        IReadOnlyList<DayBlock>? BlockSpans = null,
+        // An approved hourly leave covering the shift's start moves the moment the person is due (local), and with it
+        // the moment their absence becomes real (PendingRule). Null on every other day.
+        DateTime? LeaveMovedStartLocal = null);
 
     private DateOnly LocalToday() => DateOnly.FromDateTime(NowLocal());
 
@@ -349,6 +357,16 @@ public sealed class ReportQueryService : IReportQueryService
         var leaveByEmployee = leaveRows
             .GroupBy(l => l.EmployeeId)
             .ToDictionary(g => g.Key, g => g.First());
+        // Approved hourly leave — the same load and the same rule (AttendanceCalculator.ApplyHourlyLeave) as the
+        // nightly job, so today's board and tonight's stored row agree to the minute.
+        var hourlyByEmployee = (await _db.HourlyLeaves.AsNoTracking()
+                .Where(h => h.Date == date && h.Status == HourlyLeaveStatus.Approved && employeeIds.Contains(h.EmployeeId))
+                .Select(h => new { h.EmployeeId, h.StartsAtUtc, h.EndsAtUtc, h.IsPaid })
+                .ToListAsync(ct))
+            .GroupBy(h => h.EmployeeId)
+            .ToDictionary(g => g.Key, g => g
+                .Select(h => new AttendanceCalculator.HourlyLeaveSpan(h.StartsAtUtc, h.EndsAtUtc, h.IsPaid))
+                .ToList());
         // Who pinned each leave — surfaced on the board so an assigned reason is attributable to the
         // admin/manager who set it, not an anonymous status flip.
         var creatorIds = leaveRows.Select(l => l.CreatedByEmployeeId).Distinct().ToList();
@@ -446,6 +464,15 @@ public sealed class ReportQueryService : IReportQueryService
             if (laterBlockOpen)
                 c = c with { Status = DailySummaryStatus.Incomplete };
 
+            // Approved hourly leave, last — see the matching block in DailySummaryService.
+            DateTime? leaveMovedStart = null;
+            if (hourlyByEmployee.TryGetValue(e.Id, out var hourly))
+            {
+                c = AttendanceCalculator.ApplyHourlyLeave(c, record,
+                    AttendanceCalculator.PresenceOf(record, extraSpans), shift, _timeZone, isWorkingDay, date, hourly);
+                leaveMovedStart = AttendanceCalculator.HourlyLeaveMovedStart(shift, date, hourly, _timeZone);
+            }
+
             var manualBy = record?.ManualByEmployeeId is Guid mby ? manualByNames.GetValueOrDefault(mby) : null;
             var dayBlocks = blocksByEmployee.GetValueOrDefault(e.Id);
             rows.Add(new LiveDay(e, location, record, c, shift, leaveType, leaveAssignedBy, leaveId, manualBy,
@@ -459,7 +486,8 @@ public sealed class ReportQueryService : IReportQueryService
                         b.CheckInReceivedAtUtc, b.CheckOutReceivedAtUtc,
                         OfflineScanRules.Names(b.CheckInOfflineFlags), OfflineScanRules.Names(b.CheckOutOfflineFlags),
                         b.OfflineNeedsReview)).ToList()
-                    : null));
+                    : null,
+                LeaveMovedStartLocal: leaveMovedStart));
         }
 
         return rows;
@@ -471,7 +499,9 @@ public sealed class ReportQueryService : IReportQueryService
         d.Employee.Id, d.Employee.LocationId, date,
         d.Record?.CheckInAtUtc ?? d.FieldIn, d.Record?.CheckOutAtUtc ?? d.FieldOut,
         d.Computed.Status, d.Computed.WorkedMinutes, d.Computed.OvertimeMinutes, d.Computed.LateMinutes,
-        d.Computed.EarlyLeaveMinutes, d.Computed.EarlyArriveMinutes);
+        d.Computed.EarlyLeaveMinutes, d.Computed.EarlyArriveMinutes,
+        LeaveMinutes: d.Computed.LeaveMinutes, PaidLeaveMinutes: d.Computed.PaidLeaveMinutes,
+        UnpaidLeaveMinutes: d.Computed.UnpaidLeaveMinutes);
 
     /// <summary>
     /// The computed rows for [from..to], scoped to the caller.
@@ -515,7 +545,7 @@ public sealed class ReportQueryService : IReportQueryService
                 .Select(s => new DayRow(
                     s.EmployeeId, s.LocationId, s.SummaryDate, s.CheckInAtUtc, s.CheckOutAtUtc,
                     s.Status, s.WorkedMinutes, s.OvertimeMinutes, s.LateMinutes, s.EarlyLeaveMinutes, s.EarlyArriveMinutes,
-                    false))
+                    false, s.LeaveMinutes, s.PaidLeaveMinutes, s.UnpaidLeaveMinutes))
                 .ToListAsync(ct));
         }
 
@@ -631,7 +661,7 @@ public sealed class ReportQueryService : IReportQueryService
             var row = ToDayRow(d, date);
             if (isMarked && d.Record is null && d.Leave is null && d.FieldIn is null)
                 row = row with { Status = DailySummaryStatus.Absent };
-            else if (PendingRule.IsPending(row.Status, d.Shift, date, nowLocal))
+            else if (PendingRule.IsPending(row.Status, d.Shift, date, nowLocal, d.LeaveMovedStartLocal))
                 row = row with { Pending = true };
             rows.Add(row);
         }
@@ -1347,8 +1377,15 @@ public sealed class ReportQueryService : IReportQueryService
                 r.OvertimeMinutes,
                 r.EarlyLeaveMinutes,
                 r.EarlyArriveMinutes,
+                r.LeaveMinutes,
+                r.PaidLeaveMinutes,
+                r.UnpaidLeaveMinutes,
             })
             .ToList();
+
+        // Unpaid hourly leave as days, each day against its own shift — read only for the days that have it.
+        var unpaidShare = await HourlyLeaveShare.UnpaidDayShareAsync(_db,
+            rows.Where(x => x.UnpaidLeaveMinutes > 0).Select(x => (x.EmployeeId, x.Date, x.UnpaidLeaveMinutes)).ToList(), ct);
 
         // Which of those OnLeave days were Ezamiyyət. DailySummary stores only the status, so the
         // type comes from LeaveRecords — the same source and the same shape as the tabel's
@@ -1482,7 +1519,11 @@ public sealed class ReportQueryService : IReportQueryService
                 PendingDays: g.Count(x => x.Status == DailySummaryStatus.Absent && x.Pending),
                 OfflineDays: g.Select(x => x.Date).Distinct().Count(d => offlineDays.ContainsKey((g.Key.EmployeeId, d))),
                 OfflineSuspectDays: g.Select(x => x.Date).Distinct()
-                    .Count(d => offlineDays.TryGetValue((g.Key.EmployeeId, d), out var suspect) && suspect)))
+                    .Count(d => offlineDays.TryGetValue((g.Key.EmployeeId, d), out var suspect) && suspect),
+                HourlyLeaveHours: Math.Round(g.Sum(x => x.LeaveMinutes) / 60.0, 2),
+                PaidLeaveHours: Math.Round(g.Sum(x => x.PaidLeaveMinutes) / 60.0, 2),
+                UnpaidLeaveHours: Math.Round(g.Sum(x => x.UnpaidLeaveMinutes) / 60.0, 2),
+                UnpaidLeaveDayShare: unpaidShare.GetValueOrDefault(g.Key.EmployeeId)))
             .OrderBy(r => r.EmployeeName)
             .ToList();
 
@@ -1502,7 +1543,10 @@ public sealed class ReportQueryService : IReportQueryService
             SickDays: grouped.Sum(r => r.SickDays),
             UnpaidDays: grouped.Sum(r => r.UnpaidDays),
             RestDays: grouped.Sum(r => r.RestDays),
-            OffDayLeaveDays: grouped.Sum(r => r.OffDayLeaveDays));
+            OffDayLeaveDays: grouped.Sum(r => r.OffDayLeaveDays),
+            HourlyLeaveHours: Math.Round(grouped.Sum(r => r.HourlyLeaveHours), 2),
+            PaidLeaveHours: Math.Round(grouped.Sum(r => r.PaidLeaveHours), 2),
+            UnpaidLeaveHours: Math.Round(grouped.Sum(r => r.UnpaidLeaveHours), 2));
 
         return (ReportAccess.Allowed, new AttendanceReport(from, to, label, grouped, totals),
             loadedRows.Where(r => employeeNames.ContainsKey(r.EmployeeId)).ToList());
@@ -1540,7 +1584,8 @@ public sealed class ReportQueryService : IReportQueryService
                 // the type here left every screen downstream unable to tell a granted rest day from
                 // the weekend, and the admin who granted it could not find it again on the card. The
                 // type is the only thing that separates them; it has to travel.
-                LeaveTypeFor(r.Date)))
+                LeaveTypeFor(r.Date),
+                HourlyLeaveMinutes: r.LeaveMinutes))
             .ToList();
         return (ReportAccess.Allowed, days);
     }
@@ -1644,6 +1689,15 @@ public sealed class ReportQueryService : IReportQueryService
         // waits for somebody's decision (a kept scan, a record a scan set aside). Counts only; the money below is untouched.
         var pending = await PendingDecisionsAsync(from, to, ids, dayRows, coverage, ct);
 
+        // Unpaid hourly leave («ödənişsiz saatlıq icazə») as a share of each day, against that day's own shift
+        // (HourlyLeaveShare) — charged month by month by PayrollMath, beside the absences and unpaid days. Only the
+        // period's days: the rows start on the 1st of the month for the running count, the leave is charged in the period.
+        var hourShare = (await HourlyLeaveShare.UnpaidDayShareByDayAsync(_db,
+                dayRows.Where(d => d.Date >= from && d.Date <= to && d.UnpaidLeaveMinutes > 0)
+                    .GroupBy(d => (d.EmployeeId, d.Date)).Select(g => g.First())   // one row per day
+                    .Select(d => (d.EmployeeId, d.Date, d.UnpaidLeaveMinutes)).ToList(), ct))
+            .ToLookup(kv => kv.Key.EmployeeId, kv => (kv.Key.Date, Share: kv.Value));
+
         var rows = summary.Rows.Select(r =>
         {
             var person = people.GetValueOrDefault(r.EmployeeId);
@@ -1681,9 +1735,21 @@ public sealed class ReportQueryService : IReportQueryService
                 today: today,
                 onboardingOn: date => Onboarding(r.EmployeeId, date));
             var calendar = CalendarOf(null);
+            // The months as PayrollMath prices them: the calendar's days, and each month's unpaid hourly leave inside the
+            // employment (the opt-in modules' rule). A voided day is charged whole as «Qayıb», so its hours are not charged again.
+            IReadOnlyList<PayrollMath.MonthInput> Priced(PayrollCalendar.Result cal, IReadOnlySet<DateOnly>? voided) =>
+                cal.Months.Select(m => m with
+                {
+                    UnpaidHourShare = Math.Round(hourShare[r.EmployeeId]
+                        .Where(x => x.Date.Year == m.Year && x.Date.Month == m.Month
+                                    && (person?.HireDate is not { } hired || x.Date >= hired)
+                                    && (person?.TerminationDate is not { } left || x.Date <= left)
+                                    && (voided is null || !voided.Contains(x.Date)))
+                        .Sum(x => x.Share), 4, MidpointRounding.AwayFromZero),
+                }).ToList();
 
             // The arithmetic lives in PayrollMath — tested, with the trip-day, unpaid-leave and mid-month stories on it.
-            var priced = salary is > 0m ? PayrollMath.ComputePeriod(salary.Value, calendar.Months) : null;
+            var priced = salary is > 0m ? PayrollMath.ComputePeriod(salary.Value, Priced(calendar, null)) : null;
             var months = calendar.Months.Select((m, i) =>
                 {
                     var pm = priced?.Months[i];
@@ -1711,7 +1777,7 @@ public sealed class ReportQueryService : IReportQueryService
             var atStake = 0m;
             if (priced is not null && salary is > 0m && doubtfulDates is { Count: > 0 })
             {
-                var repriced = PayrollMath.ComputePeriod(salary.Value, CalendarOf(doubtfulDates).Months);
+                var repriced = PayrollMath.ComputePeriod(salary.Value, Priced(CalendarOf(doubtfulDates), doubtfulDates));
                 atStake = Math.Max(0m, priced.Payable - repriced.Payable);
             }
             var otherBranchDays = otherBranch.GetValueOrDefault(r.EmployeeId);
@@ -1749,7 +1815,8 @@ public sealed class ReportQueryService : IReportQueryService
                 ForecastPayable: forecast?.Payable,
                 OtherBranchDays: otherBranchDays,
                 PendingKeptScans: waiting.KeptScans,
-                PendingReviews: waiting.Reviews);
+                PendingReviews: waiting.Reviews,
+                HourlyLeaveHours: r.HourlyLeaveHours, UnpaidLeaveHours: r.UnpaidLeaveHours);
         })
         .OrderBy(r => r.EmployeeName)
         .ToList();
@@ -2187,7 +2254,7 @@ public sealed class ReportQueryService : IReportQueryService
         return computed
             .Select(d =>
             {
-                var status = BoardDisplayStatus(d.Computed.Status, d.Shift, nowLocal, day);
+                var status = BoardDisplayStatus(d.Computed.Status, d.Shift, nowLocal, day, d.LeaveMovedStartLocal);
                 var hours = d.Shift.HoursOn(day);
                 // A field check-in with no office record → "Sahədə". Checked before the status is read
                 // for anything else, because ComputeDayLiveAsync now scores such a day as worked, so
@@ -2235,7 +2302,10 @@ public sealed class ReportQueryService : IReportQueryService
                     d.Record?.CheckInReceivedAtUtc, d.Record?.CheckOutReceivedAtUtc,
                     d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckInOfflineFlags),
                     d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckOutOfflineFlags),
-                    d.Record?.OfflineNeedsReview ?? false);
+                    d.Record?.OfflineNeedsReview ?? false,
+                    // The exit face check («çıxış selfisi») — from the same record, nothing read for it.
+                    d.Record?.CheckOutFaceMatchStatus?.ToString(), d.Record?.CheckOutFaceMatchScore,
+                    d.Record?.CheckOutPhotoKey != null, d.Record?.CheckOutPhotoMissing);
             })
             .OrderBy(r => r.EmployeeName)
             .ToList();
@@ -2311,8 +2381,9 @@ public sealed class ReportQueryService : IReportQueryService
     /// no longer cut at midnight (23:50 + 15 → 00:05).
     /// </summary>
     internal static string BoardDisplayStatus(
-        DailySummaryStatus computed, EffectiveShift shift, DateTime nowLocal, DateOnly date) =>
-        PendingRule.IsPending(computed, shift, date, nowLocal) ? "Pending" : computed.ToString();
+        DailySummaryStatus computed, EffectiveShift shift, DateTime nowLocal, DateOnly date,
+        DateTime? leaveMovedStartLocal = null) =>
+        PendingRule.IsPending(computed, shift, date, nowLocal, leaveMovedStartLocal) ? "Pending" : computed.ToString();
 
     /// <summary>
     /// Whether an overnight shift that started yesterday could still be running at <paramref name="nowLocal"/>.

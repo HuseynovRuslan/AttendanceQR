@@ -85,9 +85,13 @@ public sealed class PgDatabase : IAsyncDisposable
     }
 
     /// <summary>
-    /// The migrated template, built once per schema: it is named after the newest migration, so a second run reuses
-    /// it, and it is built under a temporary name and renamed only when complete, so an interrupted run never leaves a
-    /// half-migrated template behind for the next one.
+    /// The migrated template, built once per schema: it is named after the migrations it holds — every one of them, so a
+    /// second run reuses it, and it is built under a temporary name and renamed only when complete, so an interrupted run
+    /// never leaves a half-migrated template behind for the next one.
+    ///
+    /// Every one, not the newest: two branches that each add migrations on the same days interleave their ids, so a
+    /// merge can bring in a migration OLDER than the newest one. A template named after the newest alone was reused
+    /// without it, and every test that touched the merged columns failed on a schema production would never have.
     /// </summary>
     private static async Task<string> TemplateAsync()
     {
@@ -97,11 +101,11 @@ public sealed class PgDatabase : IAsyncDisposable
             if (_template is not null)
                 return _template;
 
-            string latest;
+            string migrations;
             await using (var probe = new AppDbContext(
                 new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(Server).Options, new TenantContext()))
-                latest = probe.Database.GetMigrations().Last();
-            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(latest)))[..16].ToLowerInvariant();
+                migrations = string.Join("\n", probe.Database.GetMigrations());
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(migrations)))[..16].ToLowerInvariant();
             var name = "qrlog_it_tpl_" + hash;
 
             if (!await AdminExistsAsync(name))

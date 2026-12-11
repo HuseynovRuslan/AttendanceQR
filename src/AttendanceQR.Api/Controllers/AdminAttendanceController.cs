@@ -270,6 +270,8 @@ public partial class AdminAttendanceController : ControllerBase
                 record.VoidedByEmployeeId = null;
                 record.VoidReason = null;
                 record.ForgetOfflineSide(checkOut: true);
+                // A typed check-out is not the one an exit selfie was taken at (CheckOutPhotoCheck), like any other typed one.
+                await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record, ct);
                 record.CheckOutAtUtc = checkOut;
                 record.ManualByEmployeeId = requesterId;
             }
@@ -712,6 +714,7 @@ public partial class AdminAttendanceController : ControllerBase
             var beforeOut = record.CheckOutAtUtc;
             record.CheckOutAtUtc = null;
             record.ForgetOfflineSide(checkOut: true); // SEC-003: the cleared scan's receipt and doubts go with it
+            await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record);
             var requesterId = User.EmployeeId();
             record.ManualByEmployeeId = requesterId; // undoing a check-out is a manual touch
             if (self == SelfCorrectionAnswer.Apply)
@@ -1239,21 +1242,24 @@ public partial class AdminAttendanceController : ControllerBase
             IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
         });
 
-        var photoKey = record.CheckInPhotoKey;
+        // The arrival's selfie and, where the exit face check took one, the check-out's — two objects.
+        var photoKeys = new[] { record.CheckInPhotoKey, record.CheckOutPhotoKey }.OfType<string>().ToArray();
+        // An exit selfie still waiting in the queue is this record's too — bytes in the database, under no foreign key.
+        _db.PendingCheckOutPhotos.RemoveRange(await _db.PendingCheckOutPhotos.Where(p => p.RecordId == record.Id).ToListAsync());
         _db.AttendanceRecords.Remove(record);
         await PlanRebuilds.SaveWithNotesAsync(_db, [date], default);
 
-        if (photoKey is not null)
+        if (photoKeys.Length > 0)
         {
             try
             {
-                await _photoStorage.DeleteObjectsAsync(new[] { photoKey });
+                await _photoStorage.DeleteObjectsAsync(photoKeys);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex,
-                    "Record {RecordId} deleted, but its selfie {Key} could not be removed from storage",
-                    recordId, photoKey);
+                    "Record {RecordId} deleted, but its selfies {Keys} could not be removed from storage",
+                    recordId, string.Join(", ", photoKeys));
             }
         }
 
@@ -1381,6 +1387,9 @@ public partial class AdminAttendanceController : ControllerBase
         }
         if (checkOut is not null)
         {
+            // A typed check-out is not the one an exit selfie was taken at: its verdict goes, and a queued selfie with it.
+            if (checkOut != record.CheckOutAtUtc)
+                await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record);
             record.CheckOutAtUtc = checkOut;
             // A stretch a scan kept open for a person (AttendanceReview.CheckOutDeferred) is decided the moment a person
             // writes its end — here or by the batch close. A parked morning is not: it is still voided, and is decided by
@@ -1549,6 +1558,7 @@ public partial class AdminAttendanceController : ControllerBase
                         return BadRequest(new { error = reopenRefusal });
                     record.CheckOutAtUtc = null;
                     record.ForgetOfflineSide(checkOut: true);
+                    await Jobs.CheckOutPhotoCheck.ForgetAsync(_db, record, ct);
                     record.ManualByEmployeeId = row.EmployeeId;
                 }
                 else

@@ -23,9 +23,16 @@ namespace AttendanceQR.Api.Contracts;
 ///     which validates via Convert.ToInt32 and throws OverflowException on infinity — a 500 again.
 /// </param>
 /// <param name="PhotoBase64">
-/// Optional check-in selfie for photo audit — a WebP data URL (or bare base64) captured silently by
-/// the client. Optional by design: if the camera is unavailable it is omitted and check-in proceeds
-/// without a photo. Only sent for check-in, never check-out.
+/// Optional check-in selfie for photo audit — a JPEG data URL (or bare base64) captured by the client. Optional by
+/// design: if the camera is unavailable it is omitted and the scan proceeds without a photo. Sent with a check-out too
+/// where the company has the exit face check on (TenantFeatures.ExitFaceCheck); anywhere else a check-out's photo is
+/// dropped unread, as it always was.
+/// </param>
+/// <param name="PhotoMissingReason">
+/// The exit face check only: why the phone sent no selfie with this check-out — what became of its camera
+/// (ExitPhotoMissing: "denied", "timeout", …). Recorded with the check-out and shown to management; it never refuses
+/// anything. A word the server does not know is not trusted as a reason (ExitPhotoMissing.FromClient). No validation
+/// attribute, for the reason given above.
 /// </param>
 /// <param name="ClientScanId">
 /// Client-generated id for this scan action (one per tap, reused across retries). Present on every
@@ -90,4 +97,5 @@ public record ScanRequest(
     double? Accuracy = null,
     bool? MockLocation = null,
     DateTime? ClientSentAtUtc = null,
-    DateTime? LastServerTimeUtc = null);
+    DateTime? LastServerTimeUtc = null,
+    string? PhotoMissingReason = null);

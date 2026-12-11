@@ -193,4 +193,68 @@ public class AttendanceRecord : ITenantScoped
 
     /// <summary>Who decided it.</summary>
     public Guid? ReviewResolvedByEmployeeId { get; set; }
+
+    // «Çıxış selfisi» — the opt-in exit face check (TenantFeatures.ExitFaceCheck): the check-out's own selfie, its own
+    // object in storage and its own verdict, kept apart from the check-in's. It never becomes the reference photo.
+    //
+    // CheckOutFaceMatchStatus says whether the check applied to this check-out at all: null when the company had the
+    // module off at that moment, for somebody exempt from photos, for a check-out made by hand — and on every record
+    // older than the module — so those days read exactly as they always did. Where it applied it starts NotChecked and
+    // CheckOutPhotoWorker decides it, out of band: nothing here ever holds up or refuses the check-out.
+
+    /// <summary>Where the exit selfie is in storage — under checkins/, so the retention job prunes it with the rest.</summary>
+    public string? CheckOutPhotoKey { get; set; }
+
+    /// <summary>When the exit selfie reached storage (the object's age, which retention counts from).</summary>
+    public DateTime? CheckOutPhotoTakenAtUtc { get; set; }
+
+    public FaceMatchStatus? CheckOutFaceMatchStatus { get; set; }
+
+    public int? CheckOutFaceMatchScore { get; set; }
+
+    /// <summary>
+    /// Why a check-out the check applied to has no selfie — one of <see cref="ExitPhotoMissing"/>'s codes, shown to
+    /// management with the day. A missing selfie is a reason, never a verdict: the status stays NotChecked, and it is
+    /// never read as the face having matched. Null whenever there is a selfie (or the check did not apply).
+    /// </summary>
+    public string? CheckOutPhotoMissing { get; set; }
+}
+
+/// <summary>
+/// Why an exit selfie is missing (<see cref="AttendanceRecord.CheckOutPhotoMissing"/>). The phone says the first eight —
+/// what became of its camera — and the server the rest. Anything else the phone sends is not trusted as a reason and
+/// reads as <see cref="NotSent"/>.
+/// </summary>
+public static class ExitPhotoMissing
+{
+    /// <summary>The screen was closed before the photo was taken.</summary>
+    public const string Left = "left";
+    public const string Unsupported = "unsupported";
+    public const string Busy = "busy";
+    public const string Denied = "denied";
+    public const string NotFound = "notfound";
+    public const string NoFrame = "noframe";
+    public const string Timeout = "timeout";
+    public const string Error = "error";
+
+    /// <summary>Neither a photo nor a reason came — an app from before the module, or one that did not know it was on.</summary>
+    public const string NotSent = "notsent";
+
+    /// <summary>What came was not a picture of a sane size.</summary>
+    public const string Invalid = "invalid";
+
+    /// <summary>Accepted, but the server could not keep it for upload (its queue full, or the write refused).</summary>
+    public const string NotStored = "notstored";
+
+    /// <summary>Kept, but storage never took it within the retry budget.</summary>
+    public const string UploadFailed = "uploadfailed";
+
+    private static readonly HashSet<string> FromPhone = [Left, Unsupported, Busy, Denied, NotFound, NoFrame, Timeout, Error];
+
+    /// <summary>The phone's reason when it is one of its own, else <see cref="NotSent"/>.</summary>
+    public static string FromClient(string? reason)
+    {
+        var code = reason?.Trim().ToLowerInvariant();
+        return code is not null && FromPhone.Contains(code) ? code : NotSent;
+    }
 }

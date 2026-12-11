@@ -89,10 +89,13 @@ Diqqət: köhnə kod işlədiyi müddətdə gələn oflayn skanlar işarələnmi
 
 - Down miqrasiyası da `lock_timeout = 5s` ilə bir tranzaksiyadır. Yalnız bu miqrasiyanın öz geri qaytarma skriptini çıxarıb tətbiq edin:
   ```
-  dotnet ef migrations script 20261207123615_OfflineScanTimes 20261204140126_ScanLedgerResult
+  dotnet ef migrations script 20261207123615_OfflineScanTimes 20261207114639_AddSiteVisits
   ```
-- **`dotnet ef database update 20261204140126_ScanLedgerResult` işlətməyin.** İnteqrasiyada bu miqrasiyadan sonra
-  `20261207134714_AddEmploymentDates` (#95) gəlir. `database update` onu da geri qaytarır və `Employees.HireDate` /
+  Hədəf bu miqrasiyadan əvvəlki miqrasiyadır. main ilə birləşmədən sonra (11.12.2026) o, `20261207114639_AddSiteVisits`-dir:
+  `ScanLedgerResult` ilə `OfflineScanTimes` arasına main-in `AddTenantEnabledFeatures`, `AddHourlyLeave` və `AddSiteVisits`
+  miqrasiyaları düşür, köhnə hədəf onları da geri qaytarardı. Skriptdə `OfflineScanTimes`-dan başqa miqrasiya görünürsə, işlətməyin.
+- **`dotnet ef database update …` işlətməyin.** İnteqrasiyada bu miqrasiyadan sonra
+  `20261207134714_AddEmploymentDates` (#95) gəlir, ondan əvvəl isə main-in yuxarıdakı üç miqrasiyası. `database update` onu da geri qaytarır və `Employees.HireDate` /
   `Employees.TerminationDate` sütunlarını, yəni daxil edilmiş bütün işə qəbul və işdən çıxma tarixlərini silir. Yuxarıdakı
   skript isə yalnız `OfflineScanTimes`-ı geri qaytarır. Yeni kod yenidən deploy olunanda EF onu təkrar tətbiq edir.
 - Bu, 2 indeksi və 6 sütunu silir, tarixçədən də sətri silir.

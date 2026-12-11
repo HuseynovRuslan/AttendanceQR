@@ -187,7 +187,7 @@ public partial class SuperAdminController
         return (null, usage);
     }
 
-    /// <summary>Every photo this company put in the bucket: enrolment selfies, check-ins, field visits.</summary>
+    /// <summary>Every photo this company put in the bucket: enrolment selfies, check-ins, field visits, site visits.</summary>
     private async Task<List<string>> PhotoKeysAsync(Guid tenantId, CancellationToken ct)
     {
         var keys = new List<string>();
@@ -199,6 +199,11 @@ public partial class SuperAdminController
             .Where(a => a.TenantId == tenantId && a.CheckInPhotoKey != null)
             .Select(a => a.CheckInPhotoKey!)
             .ToListAsync(ct));
+        // «Çıxış selfisi»: the check-out's own selfie, a separate object from the arrival's.
+        keys.AddRange(await _db.AttendanceRecords.IgnoreQueryFilters()
+            .Where(a => a.TenantId == tenantId && a.CheckOutPhotoKey != null)
+            .Select(a => a.CheckOutPhotoKey!)
+            .ToListAsync(ct));
         // Three nullable columns on one row: pulled back and flattened here rather than with a
         // SelectMany over an array literal, which does not translate to SQL.
         var visits = await _db.FieldVisits.IgnoreQueryFilters()
@@ -209,6 +214,10 @@ public partial class SuperAdminController
             .SelectMany(v => new[] { v.CheckInPhotoKey, v.CheckOutPhotoKey, v.WorkPhotoKey })
             .Where(k => !string.IsNullOrWhiteSpace(k))
             .Select(k => k!));
+        keys.AddRange(await _db.SiteVisits.IgnoreQueryFilters()
+            .Where(v => v.TenantId == tenantId && v.PhotoKey != null)
+            .Select(v => v.PhotoKey!)
+            .ToListAsync(ct));
         return keys.Distinct().ToList();
     }
 }

@@ -102,6 +102,7 @@ function toBody(item: QueuedScan) {
     latitude: item.latitude,
     longitude: item.longitude,
     ...(item.photoBase64 ? { photoBase64: item.photoBase64 } : {}),
+    ...(!item.photoBase64 && item.photoMissingReason ? { photoMissingReason: item.photoMissingReason } : {}),
     clientScanId: item.clientScanId,
     clientTimestampUtc: item.clientTimestampUtc,
     offline: true,

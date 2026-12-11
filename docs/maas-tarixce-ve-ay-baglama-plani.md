@@ -41,7 +41,7 @@ növbəsi bir yerdə seçilir» qaydası.
 |---|---|---|---|
 | A1 | İşçinin təyinatı: filial, növbə, şəxsi saat, rotasiya | `EmployeeAssignmentRevision` (EmployeeId, ValidUntil, LocationId, ScheduleId, WorkStart, WorkEnd, WorkCycle*). Bu sahələri dəyişən **bütün** endpoint-lər revizya yazır (`AdminController` update/move, `WorkCycle.Apply`, toplu əməliyyatlar) | `ShiftResolver` / `EffectiveShift.Resolve`-dan əvvəl `AssignmentAt(employee, date)`. Gecə işi, maaş norması (`PayrollNormDaysAsync`), tabelin fallback-i |
 | A2 | Filialın iş həftəsi | `LocationWeekRevision` (LocationId, WorkDaysMask, ValidUntil) | Eyni resolver |
-| A3 | Aylıq maaş | `SalaryRevision` (EmployeeId, MonthlySalary, ValidFrom, ChangedBy, Reason) + yeni audit hadisəsi (`SalaryChanged`; nömrə 48-dən sonrakı ilk boş nömrə, yəni 49 — açıq PR-larla yoxlanılaraq və `AuditEventTypeNumbersTests`-ə yazılaraq) | `PayrollMath`: ayın maaşı. Ay ortasında dəyişiklik → qərar siyahısı, Q-13 |
+| A3 | Aylıq maaş | `SalaryRevision` (EmployeeId, MonthlySalary, ValidFrom, ChangedBy, Reason) + yeni audit hadisəsi (`SalaryChanged`; ən böyük mövcud nömrədən sonrakı ilk boş nömrə: 11.12-dəki birləşmədən sonra 55 `ScanKeptForReview`-dir, yəni 56 — açıq PR-larla yoxlanılaraq və `AuditEventTypeNumbersTests`-ə yazılaraq) | `PayrollMath`: ayın maaşı. Ay ortasında dəyişiklik → qərar siyahısı, Q-13 |
 | A4 | Bayramlar | Bağlanmış aya düşən bayramı əlavə etmək və silmək qadağandır (bölmə 4-dəki qoruyucu). Açıq ayda səbəb və audit | — |
 
 **Tarixçə yalnız miqrasiya günündən başlayır.** Mövcud dəyərlər açıq başlanğıclı ilk sətir kimi yazılır.

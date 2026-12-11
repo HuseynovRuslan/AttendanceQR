@@ -59,6 +59,22 @@ public class PhotoVisibilityTests
     }
 
     [Fact]
+    public void The_exit_selfie_keeps_the_same_gate_now_that_every_one_of_them_opens()
+    {
+        // 08.12.2026: every exit selfie opens, not only a flagged one (owner's decision). Opening it to more check-outs
+        // must not open it to more people: the scope over the person, the photo right by name, and the company's own
+        // switch are what this pins — the same three a later «tidy-up» of the method would quietly lose.
+        var body = Method(
+            Source("src/AttendanceQR.Api/Controllers/AttendanceController.cs"),
+            "public async Task<IActionResult> CheckOutPhotoUrl(");
+
+        Assert.Contains("CanAccessEmployeeAsync", body);
+        Assert.Contains("AccessPermissions.AttendancePhotosView", body);
+        Assert.Contains("Status403Forbidden", body);
+        Assert.Contains("TenantFeatures.ExitFaceCheck", body);
+    }
+
+    [Fact]
     public void An_employee_cannot_open_anyone_elses_selfie()
     {
         // The narrowest thing the scope rule must still do, and the one nobody would notice breaking

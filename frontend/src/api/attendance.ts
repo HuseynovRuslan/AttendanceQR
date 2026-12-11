@@ -1,4 +1,5 @@
 import { API_BASE_URL, apiRequest, getToken } from './client'
+import { rememberCompanyFeatures } from '../lib/companyFeatures'
 import { type AttendanceReport } from './admin'
 
 /** POST /api/attendance/reason — attach a late-arrival ("late") or early-departure ("early") reason to
@@ -40,6 +41,13 @@ export interface AttendanceRecord {
    * (Faza 1.1, N2). Absent or false in every other case; an older server never sends it.
    */
   carriedOver?: boolean
+  /** «Çıxış selfisi» — the exit face check on this day's check-out: null/absent where it did not apply. A missing
+   *  selfie is NotChecked with its reason (checkOutPhotoMissing, an ExitPhotoMissing code), never a verdict. */
+  checkOutFaceMatchStatus?: string | null
+  checkOutFaceMatchScore?: number | null
+  checkOutPhotoMissing?: string | null
+  /** The exit selfie is in storage (the board's flag of the same name). An older server never sends it. */
+  hasCheckOutPhoto?: boolean
 }
 
 /** GET /api/attendance/me — this employee's full check-in/out history, newest first. Self-scoped
@@ -175,6 +183,8 @@ export interface MyProfile {
   shiftEnd?: string | null
   /** «Elastik qrafik»: no hours (shiftStart/shiftEnd are null) — come and go any time, several sessions a day. */
   isFlexible?: boolean
+  /** The company's opt-in features that are switched on (see lib/companyFeatures). Absent = none known. */
+  features?: string[]
 }
 
 /** Records the employee's acceptance of the data-processing notice. Idempotent — the first
@@ -191,7 +201,13 @@ export function getMyProfile(
    *  not in the JWT. Omitted everywhere else. See RequestOptions.token. */
   token?: string,
 ) {
-  return apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : {})
+  const request = apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : {})
+  // The active session's answer is what the app shows from; a saved profile's (token given) is somebody else's.
+  if (!token)
+    void request.then((r) => {
+      if (r.status === 200 && r.data && Array.isArray(r.data.features)) rememberCompanyFeatures(r.data.features)
+    }).catch(() => {})
+  return request
 }
 
 // --- profile picture (PROFİL ŞƏKLİ) -------------------------------------------------------------
@@ -298,6 +314,23 @@ export interface PhotoUrlResponse {
  * URLs expire, so re-call each time a photo is (re)opened rather than caching them. */
 export function getPhotoUrl(recordId: string) {
   return apiRequest<PhotoUrlResponse | { error: string }>(`/api/attendance/${recordId}/photo-url`)
+}
+
+export interface CheckOutPhotoUrlResponse {
+  hasPhoto: boolean
+  checkOutPhotoUrl: string | null
+  checkOutPhotoTakenAtUtc: string | null
+  referencePhotoUrl: string | null
+  faceMatchScore?: number | null
+  faceMatchStatus?: string
+}
+
+/** GET /api/attendance/{recordId}/checkout-photo-url — the exit selfie («çıxış selfisi») beside the reference. The
+ * server opens it for any check-out whose selfie is stored, whatever the verdict, to the photo right within the
+ * caller's scope, while the company has the module on; 404 NoExitPhoto where none was stored, 410 PhotoExpired past
+ * the retention period. The URLs expire: ask again each time it is opened. */
+export function getCheckOutPhotoUrl(recordId: string) {
+  return apiRequest<CheckOutPhotoUrlResponse | { error: string }>(`/api/attendance/${recordId}/checkout-photo-url`)
 }
 
 export interface AdminAttendanceRecord {

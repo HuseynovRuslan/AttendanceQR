@@ -2,6 +2,7 @@ using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Entities;
+using AttendanceQR.Domain.Enums;
 using AttendanceQR.Domain.Notifications;
 using AttendanceQR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -360,6 +361,14 @@ public sealed class NotificationDispatcher
             .Where(l => people.Contains(l.EmployeeId) && l.FromDate <= to && l.ToDate >= from)
             .Select(l => new { l.EmployeeId, l.FromDate, l.ToDate })
             .ToListAsync(ct);
+        // Approved hourly leave on those days: one covering the shift's start moves the hour the person was due at.
+        var hourly = (await db.HourlyLeaves.AsNoTracking()
+                .Where(h => people.Contains(h.EmployeeId) && dates.Contains(h.Date) && h.Status == HourlyLeaveStatus.Approved)
+                .Select(h => new { h.EmployeeId, h.Date, h.StartsAtUtc, h.EndsAtUtc })
+                .ToListAsync(ct))
+            .GroupBy(h => (h.EmployeeId, h.Date))
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<(DateTime StartUtc, DateTime EndUtc)>)g
+                .Select(h => (h.StartsAtUtc, h.EndsAtUtc)).ToList());
         var stretches = (await db.AttendanceRecords.AsNoTracking()
                 .Where(r => people.Contains(r.EmployeeId) && dates.Contains(r.AttendanceDate) && r.VoidedAtUtc == null)
                 .Select(r => new { r.Id, r.EmployeeId, r.AttendanceDate, r.CheckInAtUtc })
@@ -390,7 +399,8 @@ public sealed class NotificationDispatcher
             var earlier = stretches.TryGetValue((person.Id, day), out var same)
                           && same.Any(s => s.Id != record.Id && s.CheckInAtUtc < checkIn);
 
-                late = NotificationLateness.MinutesLate(shift, day, checkIn, _timeZone, dayOff, earlier);
+                late = NotificationLateness.MinutesLate(shift, day, checkIn, _timeZone, dayOff, earlier,
+                    hourly.GetValueOrDefault((person.Id, day)));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -43,6 +43,12 @@ export interface DayAttendanceRow {
   // Face audit.
   faceMatchScore?: number | null
   faceMatchStatus?: string
+  /** «Çıxış selfisi»: the exit's own verdict (null where the check did not apply), its score, whether its selfie is in
+   *  storage, and why there is none when there is none (an ExitPhotoMissing code). */
+  checkOutFaceMatchStatus?: string | null
+  checkOutFaceMatchScore?: number | null
+  hasCheckOutPhoto?: boolean
+  checkOutPhotoMissing?: string | null
   // Reasons the employee gave for arriving late / leaving early (null if none/skipped).
   lateArrivalReason?: string | null
   earlyDepartureReason?: string | null
@@ -150,6 +156,13 @@ export interface EmployeeReportRow {
    *  doubt and not yet checked. Older backends omit. */
   offlineDays?: number
   offlineSuspectDays?: number
+  /** Approved hourly leave («saatlıq icazə») in the period: all of it, and the paid / unpaid parts not spent at work.
+   *  Beside totalWorkedHours, never inside it. Absent on a server from before the module. */
+  hourlyLeaveHours?: number
+  paidLeaveHours?: number
+  unpaidLeaveHours?: number
+  /** Worked hours plus the paid hourly leave not spent at work — what counts towards pay. */
+  payableHours?: number
 }
 
 export interface ReportTotals {
@@ -171,6 +184,13 @@ export interface ReportTotals {
   /** Ezamiyyət, apart from leave: on a trip the person WAS working, just away from a poster. */
   tripDays: number
   permissionDays: number
+  /** Approved hourly leave («saatlıq icazə») in the period: all of it, and the paid / unpaid parts not spent at work.
+   *  Beside totalWorkedHours, never inside it. Absent on a server from before the module. */
+  hourlyLeaveHours?: number
+  paidLeaveHours?: number
+  unpaidLeaveHours?: number
+  /** Worked hours plus the paid hourly leave not spent at work — what counts towards pay. */
+  payableHours?: number
 }
 
 export interface AttendanceReport {
@@ -517,6 +537,8 @@ export interface EmployeeDay {
   /** Which leave kind, when status is OnLeave — so the day breakdown names it (Xəstəlik / Ezamiyyət /
    *  Məzuniyyət) instead of collapsing all to "Məzuniyyət". Null on a non-leave day. */
   leaveType?: string | null
+  /** Approved hourly leave that day, in minutes — beside workedMinutes, never inside it. */
+  hourlyLeaveMinutes?: number
 }
 
 export function getEmployeeDays(employeeId: string, from: string, to: string) {
@@ -627,6 +649,9 @@ export interface PayrollRow {
   pendingReviews?: number
   /** …and the two together. The money is priced as the days stand now; a decision rebuilds its day. Older backends omit. */
   pendingDecisions?: number
+  /** Hourly leave in the period, and its unpaid part — which «deduction» already includes. */
+  hourlyLeaveHours?: number
+  unpaidLeaveHours?: number
 }
 
 /** The backend's PayrollRow.Notes codes. */
@@ -1632,6 +1657,8 @@ export interface SuperTenantDetail {
   monthlyPriceOverride: number | null
   trialEndsAtUtc: string | null
   disabledFeatures: string[]
+  /** The opt-in features (backend TenantFeatures.OptIn) with this company's state — the «Funksiyalar» card. */
+  optInFeatures?: { key: string; label: string; description: string; enabled: boolean }[]
   admins: { id: string; name: string; phone: string | null }[]
   recentActions: { actorName: string; action: string; details: string | null; createdAtUtc: string }[]
   selfCorrections: { last90Days: number; latest: SuperSelfCorrection[] }
@@ -1639,6 +1666,14 @@ export interface SuperTenantDetail {
 
 export function getSuperTenantDetail(id: string, signal?: AbortSignal) {
   return apiRequest<SuperTenantDetail | { error: string }>(`/api/super/tenants/${id}`, { signal })
+}
+
+/** PUT /api/super/tenants/{id}/features/{key} — switch ONE opt-in feature on or off for a company. Idempotent;
+ *  audited in the console and in the company's own log. Never part of the plan call, which replaces everything. */
+export function setSuperTenantFeature(id: string, key: string, enabled: boolean) {
+  return apiRequest<
+    { id: string; key: string; enabled: boolean; enabledFeatures: string[]; changed: boolean } | { error: string }
+  >(`/api/super/tenants/${id}/features/${encodeURIComponent(key)}`, { method: 'PUT', body: { enabled } })
 }
 
 /** GET /api/super/industries — the «Fəaliyyət sahəsi» catalogue. */

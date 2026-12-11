@@ -73,7 +73,22 @@ public sealed record EmployeeReportRow(
     // days whose phone time is in doubt and nobody has checked yet. Neither changes any figure above — the days count
     // as the records say until somebody voids one — they tell the reader which figures rest on a phone's clock.
     int OfflineDays = 0,
-    int OfflineSuspectDays = 0);
+    int OfflineSuspectDays = 0,
+    // Approved hourly leave («saatlıq icazə») in the period, in hours: all of it, and the paid / unpaid parts that were
+    // not spent at work (DailySummary.LeaveMinutes). Beside TotalWorkedHours, never inside it.
+    double HourlyLeaveHours = 0,
+    double PaidLeaveHours = 0,
+    double UnpaidLeaveHours = 0,
+    // The unpaid part as a share of days, each day measured against its own shift (HourlyLeaveShare) — what the
+    // payroll deducts for, beside absences and unpaid leave days.
+    decimal UnpaidLeaveDayShare = 0m)
+{
+    /// <summary>
+    /// Hours that count towards pay: the hours actually worked plus the paid hourly leave that was not spent at work.
+    /// Worked out here, never stored, so a historical row (written before hourly leave existed) reads its worked hours.
+    /// </summary>
+    public double PayableHours => Math.Round(TotalWorkedHours + PaidLeaveHours, 2);
+}
 
 /// <summary>Column totals across all rows.</summary>
 public sealed record ReportTotals(
@@ -114,7 +129,15 @@ public sealed record ReportTotals(
     // figure anyone reads — it existed to be taken back OUT of the old payroll divisor, which
     // counted a Sunday inside a holiday as a working day. The payroll no longer reads it (audit
     // DAT-002/003: PayrollCalendar asks the schedule itself); kept so the summary's shape holds.
-    int OffDayLeaveDays = 0);
+    int OffDayLeaveDays = 0,
+    // Hourly leave across the rows (EmployeeReportRow): all of it, and the paid / unpaid parts not spent at work.
+    double HourlyLeaveHours = 0,
+    double PaidLeaveHours = 0,
+    double UnpaidLeaveHours = 0)
+{
+    /// <summary>The rows' payable hours added up — worked plus paid hourly leave (EmployeeReportRow.PayableHours).</summary>
+    public double PayableHours => Math.Round(TotalWorkedHours + PaidLeaveHours, 2);
+}
 
 /// <summary>The full report payload, shared by the JSON and Excel endpoints.</summary>
 public sealed record AttendanceReport(
@@ -138,7 +161,9 @@ public sealed record EmployeeDayRow(
     int LateMinutes,
     // The leave type behind an OnLeave day ("Vacation"/"Sick"/"Unpaid"/"BusinessTrip"), so the profile
     // day-breakdown can name it instead of collapsing every leave to "Məzuniyyət". Null when not leave.
-    string? LeaveType = null);
+    string? LeaveType = null,
+    // Approved hourly leave that day, in minutes — beside WorkedMinutes, never inside it.
+    int HourlyLeaveMinutes = 0);
 
 /// <summary>One employee's payroll line for the period, on the fixed-monthly-salary model (see
 /// <see cref="PayrollMath"/>): the salary is earned over the person's working days of each calendar month, and a
@@ -278,7 +303,10 @@ public sealed record PayrollRow(
     int PendingKeptScans = 0,
     /// <summary>Records of the period a scan set aside (AttendanceReview — a deferred check-out, a parked morning) that
     /// nobody has decided yet; scoped as <see cref="PendingKeptScans"/>.</summary>
-    int PendingReviews = 0)
+    int PendingReviews = 0,
+    // Hourly leave in the period (EmployeeReportRow): all of it, and the unpaid part the deduction includes.
+    double HourlyLeaveHours = 0,
+    double UnpaidLeaveHours = 0)
 {
     /// <summary>What still waits for a person's decision on this line: <see cref="PendingKeptScans"/> +
     /// <see cref="PendingReviews"/>. The money above is priced as the days stand now; a decision rebuilds its day.</summary>
@@ -489,7 +517,17 @@ public sealed record DayAttendanceRow(
     IReadOnlyList<string>? CheckInOfflineFlags = null,
     IReadOnlyList<string>? CheckOutOfflineFlags = null,
     /// <summary>SEC-003: a doubtful offline time on this day that nobody has checked yet («Yoxlanıldı») or voided.</summary>
-    bool OfflineNeedsReview = false);
+    bool OfflineNeedsReview = false,
+    /// <summary>
+    /// «Çıxış selfisi» — the exit face check's verdict on this day's check-out, its score, whether the selfie reached
+    /// storage, and why there is none when there is none (ExitPhotoMissing). The verdict is null wherever the check did
+    /// not apply — a company without the module, somebody exempt from photos, a check-out made by hand — and the board
+    /// then says nothing at all. A missing selfie is never a verdict: it comes as NotChecked with its reason.
+    /// </summary>
+    string? CheckOutFaceMatchStatus = null,
+    int? CheckOutFaceMatchScore = null,
+    bool HasCheckOutPhoto = false,
+    string? CheckOutPhotoMissing = null);
 
 /// <summary>
 /// SEC-003: one attendance record with an offline (phone) time in doubt that nobody has checked yet — a row of the list

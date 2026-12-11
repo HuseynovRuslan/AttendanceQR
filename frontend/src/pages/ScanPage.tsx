@@ -32,6 +32,7 @@ import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '..
 import { loadScannerModule } from '../lib/scannerModule'
 import { knownDayFacts, knownToday, rememberCheckOut, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { DOUBLE_TAP_MS, isEarlyCheckOut } from '../lib/earlyCheckOut'
+import { COMPANY_FEATURE, companyFeatureOn, useCompanyFeature } from '../lib/companyFeatures'
 import { getToken } from '../api/client'
 import { PushEnablePrompt } from '../components/PushEnablePrompt'
 import { PushGate } from '../components/PushGate'
@@ -68,6 +69,8 @@ type Card = {
   final?: boolean
   /** The check-in selfie, shown back to the employee — the capture is disclosed, not covert. */
   photo?: string
+  /** What the photo is, for a screen reader: «Giriş şəkli» unless said otherwise (the exit's, «Çıxış şəkli»). */
+  photoLabel?: string
   showDeviceChangeLink?: boolean
   /** What the retry button says. Defaults to «Yenidən skan et»; a QR-less check-in has no poster to
    *  scan, and telling somebody to scan again sends them looking for one. */
@@ -366,6 +369,10 @@ export function ScanPage() {
   const photoRef = useRef<'wanted' | 'taken' | 'failed' | null>(null)
   // Why the last selfie attempt came back empty (null when it did not) — see captureSelfie.
   const noPhotoRef = useRef<NoPhotoReason | null>(null)
+  // The selfie on screen is the exit's («çıxış selfisi»), not the arrival's — only the words around the preview change.
+  const [exitSelfie, setExitSelfie] = useState(false)
+  // «Çıxış selfisi»: the company's own switch (TenantFeatures.ExitFaceCheck), as this phone last heard it.
+  const exitFaceCheck = useCompanyFeature(COMPANY_FEATURE.ExitFaceCheck)
   // Stops the checklist's GPS watches when the screen closes (P2-16). The background request for a scan's own
   // position has its own: it is stopped only when no scan is under way — a closed screen still sends its scan.
   const geoStopRef = useRef<AbortController | null>(null)
@@ -1593,6 +1600,19 @@ export function ScanPage() {
     return photo
   }
 
+  /**
+   * «Çıxış selfisi»: is this scan a check-out the company wants photographed? Only for a day the phone knows is open,
+   * never for somebody exempt from photos, and not inside the double-tap window — the server takes no check-out there,
+   * and a selfie for a scan that records nothing would be a photo taken for nothing. The switch is the company's as this
+   * phone last heard it; the server decides again, and drops a photo it did not ask for unread.
+   */
+  function exitSelfieWanted(me: MyProfile | null): boolean {
+    const known = todayRef.current
+    if (known.kind !== 'in-progress' || me?.photoRequired === false) return false
+    if (!companyFeatureOn(COMPANY_FEATURE.ExitFaceCheck)) return false
+    return Date.now() - Date.parse(known.checkInAtUtc) >= DOUBLE_TAP_MS
+  }
+
   /** «Elastik qrafik» — by the profile this screen loaded, else by what the phone kept of the last one. */
   function flexibleNow(): boolean {
     const me = profileRef.current
@@ -1677,9 +1697,18 @@ export function ScanPage() {
     // is made when the camera starts, and that can now be before today's status has arrived — a stale
     // «loading» here would send a check-in with no photo at all.
     const willPhotograph = todayRef.current.kind === 'none' && me?.photoRequired !== false
+    // «Çıxış selfisi» — a check-out's own selfie, where the company has it on. The short way: no intro card, no face
+    // pre-check, no retake. Whatever the camera does, the check-out goes — with the photo, or with the reason there is
+    // none (photoMissingReason), which the server keeps for the manager.
+    const willPhotographExit = !willPhotograph && exitSelfieWanted(me)
     const lastHadNoFace = me?.lastCheckInUnverified === true
     let warm: Promise<MediaStream | null> | null = null
-    if (willPhotograph) {
+    setExitSelfie(willPhotographExit)
+    if (willPhotographExit) {
+      photoRef.current = 'wanted'
+      warm = openSelfieCamera()
+      setPhase('photo')
+    } else if (willPhotograph) {
       photoRef.current = 'wanted'
       // The front camera starts opening while the intro is read, so the preview is there on «Hazıram».
       warm = openSelfieCamera()
@@ -1697,11 +1726,14 @@ export function ScanPage() {
     } else {
       setPhase('processing')
     }
-    let photoBase64 = willPhotograph ? await captureSelfie(warm) : null
-    if (willPhotograph) photoRef.current = photoBase64 ? 'taken' : mountedRef.current ? 'failed' : 'wanted'
+    const wantsPhoto = willPhotograph || willPhotographExit
+    let photoBase64 = wantsPhoto ? await captureSelfie(warm) : null
+    if (wantsPhoto) photoRef.current = photoBase64 ? 'taken' : mountedRef.current ? 'failed' : 'wanted'
     // A check-in that went without its photo says why, in the scan's telemetry: whether old phones lose their selfie
     // to a busy camera was a guess (audit 03.12.2026, P1-9).
-    if (willPhotograph && !photoBase64) timingNote('noPhoto', noPhotoRef.current ?? 'error')
+    if (wantsPhoto && !photoBase64) timingNote('noPhoto', noPhotoRef.current ?? 'error')
+    // …and the exit's reason goes with the scan itself: the manager reads «kamera icazəsi verilmədi», never a blank.
+    const photoMissing = willPhotographExit && !photoBase64 ? (noPhotoRef.current ?? 'error') : null
 
     // Ask on the spot, while they are still standing there with the phone in their hand. Finding out
     // a week later in an audit changes nobody's habit — they don't remember the day, and by then the
@@ -1715,9 +1747,10 @@ export function ScanPage() {
     // everybody a paid detection and up to six seconds of «Yoxlanılır…» to catch a few. The audit
     // still looks at every photo after the check-in, so a first faceless one brings the question —
     // and the intro card — to that person's next check-in.
-    if (photoBase64 && lastHadNoFace) timingNote('faceCheck', true)
+    // The arrival's only: an exit selfie is judged later, on the server, and never holds the person at the door.
+    if (willPhotograph && photoBase64 && lastHadNoFace) timingNote('faceCheck', true)
     // Not for a closed screen: nobody is left to retake it, and the detection is paid for.
-    if (photoBase64 && lastHadNoFace && mountedRef.current && (await checkForFace(photoBase64)) === 'noface') {
+    if (willPhotograph && photoBase64 && lastHadNoFace && mountedRef.current && (await checkForFace(photoBase64)) === 'noface') {
       if (await askForRetake(photoBase64, 'ask')) {
         setPhase('photo')
         photoBase64 = (await captureSelfie()) ?? photoBase64
@@ -1731,7 +1764,7 @@ export function ScanPage() {
     }
 
     setPhase('processing')
-    await submitScan(token, photoBase64)
+    await submitScan(token, photoBase64, photoMissing)
     flowRef.current = false
     // Closed meanwhile: the card went to the home screen (show), and there is no screen left to keep up to date. The
     // scan is still measured — with no «card» step, since none was shown here.
@@ -1749,7 +1782,8 @@ export function ScanPage() {
     void loadTodayStatus()
   }
 
-  async function submitScan(qrToken: string, photoBase64: string | null) {
+  /** `photoMissing`: why the exit selfie this scan wanted is not there (null when it is, or none was wanted). */
+  async function submitScan(qrToken: string, photoBase64: string | null, photoMissing: string | null = null) {
     // '' is the QR-less check-in — no poster was read, the server uses the employee's own branch.
     const qrless = qrToken === ''
     // Asked for in the background since the poster was read, so this normally answers at once. If the
@@ -1890,6 +1924,8 @@ export function ScanPage() {
           latitude: coords.latitude,
           longitude: coords.longitude,
           photoBase64: photoBase64 ?? undefined,
+          // The exit selfie's reason travels with the kept scan too — sent with it whenever it is sent.
+          ...(!photoBase64 && photoMissing ? { photoMissingReason: photoMissing } : {}),
           clientTimestampUtc,
           ...(serverSeenUtc ? { lastServerTimeUtc: serverSeenUtc } : {}),
           queuedAtMs: Date.now(),
@@ -1934,6 +1970,7 @@ export function ScanPage() {
               : `${whyUnreachable() === 'offline' ? 'İnternet yoxdur.' : 'Serverə qoşulmaq alınmadı.'} Təkrar skan etməyin: əlaqə olanda tətbiqi bir dəfə açın — skan o zaman göndəriləcək. Skan telefonda qalır, silinmir.`,
           final: true,
           photo: photoBase64 ?? undefined,
+          ...(longSession !== 'new' && known.kind === 'in-progress' ? { photoLabel: 'Çıxış şəkli' } : {}),
         })
       } catch {
         // Both the scan AND the offline save failed — the worst case, and the one that used to leave
@@ -1964,8 +2001,9 @@ export function ScanPage() {
             deviceFingerprint: getDeviceFingerprint(),
             latitude: coords.latitude,
             longitude: coords.longitude,
-            // Omit entirely when there's no photo so the field stays optional on the wire.
-            ...(photoBase64 ? { photoBase64 } : {}),
+            // Omit entirely when there's no photo so the field stays optional on the wire. An exit selfie that was
+            // wanted and is not there sends its reason in its place.
+            ...(photoBase64 ? { photoBase64 } : photoMissing ? { photoMissingReason: photoMissing } : {}),
             clientScanId,
             ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
             ...(longSession ? { longSession } : {}),
@@ -2043,13 +2081,20 @@ export function ScanPage() {
           const minutes = data.checkInAtUtc && data.checkOutAtUtc
             ? minutesBetween(data.checkInAtUtc, data.checkOutAtUtc)
             : data.recordId ? await workedMinutesOf(data.recordId) : undefined
+          // «Elastik qrafik» is told apart by the server, which judged the scan: «Sabaha qədər!» is for a day
+          // that ends here, and a flexible one does not — see checkOutCardText.
+          const text = checkOutCardText({
+            flexible: data.flexible === true, qrless, minutes, at: fmtTime(data.checkOutAtUtc, ''),
+          })
           show({
             tone: 'green',
-            // «Elastik qrafik» is told apart by the server, which judged the scan: «Sabaha qədər!» is for a day
-            // that ends here, and a flexible one does not — see checkOutCardText.
-            ...checkOutCardText({
-              flexible: data.flexible === true, qrless, minutes, at: fmtTime(data.checkOutAtUtc, ''),
-            }),
+            ...text,
+            // «Çıxış selfisi»: the company wanted the exit's selfie and none was kept. Said plainly, with what matters
+            // more — the check-out itself is recorded. The manager sees why; the person has nothing to do about it.
+            ...(data.exitPhotoStored === false ? { note: `${EXIT_PHOTO_MISSING_NOTE} ${text.note}` } : {}),
+            // The selfie the server kept for the check, shown back as the arrival's is. Only then: a photo the server did
+            // not ask for was dropped unread, and showing it would say it was kept.
+            ...(data.exitPhotoStored === true && photoBase64 ? { photo: photoBase64, photoLabel: 'Çıxış şəkli' } : {}),
             warn: data.earlyDeparture ? 'Tez çıxdınız' : undefined,
             final: true,
             // Offered here too — more chances to get it switched on; it self-hides once it is.
@@ -2289,7 +2334,10 @@ export function ScanPage() {
                   ? 'Telefon sizi filialdan kənarda göstərdi — son sözü server deyir. Cəhd edə bilərsiniz.'
                   : today.kind === 'none'
                     ? 'Giriş selfi və GPS ilə qeydə alınır.'
-                    : 'Çıxış GPS ilə qeydə alınır.'}
+                    // The exit selfie is disclosed here too, as on the QR screen — the camera never opens unannounced.
+                    : today.kind === 'in-progress' && exitFaceCheck && profile?.photoRequired !== false
+                      ? 'Çıxış selfi və GPS ilə qeydə alınır.'
+                      : 'Çıxış GPS ilə qeydə alınır.'}
             </p>
             <button
               onClick={() => void proceed('', qrlessReady.me)}
@@ -2361,6 +2409,10 @@ export function ScanPage() {
           {today.kind === 'none' && (
             <p className="text-center text-[11px] text-slate-500 mt-1">Girişdə şəkil çəkilir</p>
           )}
+          {/* Said before the scan, as the arrival's is: the exit selfie is disclosed, never a surprise at the door. */}
+          {today.kind === 'in-progress' && exitFaceCheck && profile?.photoRequired !== false && (
+            <p className="text-center text-[11px] text-slate-500 mt-1">Çıxışda şəkil çəkilir</p>
+          )}
           {/* Flashlight — shown only where the phone actually supports it (see detectTorch). For an
               early-morning scan in winter dark, this is what lets the camera see the poster at all. */}
           {torchAvailable && (
@@ -2400,6 +2452,7 @@ export function ScanPage() {
 
           {photoLive ? (
             <div className="w-full text-center space-y-2">
+              {exitSelfie && <p className="text-xs font-bold text-blue-300">Çıxış şəkli</p>}
               <p className="text-xl font-extrabold text-white">Ekrana baxın</p>
               <p className="text-xs font-medium text-slate-300">Üzünüzü ovalın mərkəzinə salın və tərpənməyin</p>
               <CaptureSeconds live={photoLive} />
@@ -2736,7 +2789,7 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
       {card.photo && (
         <img
           src={card.photo}
-          alt="Giriş şəkli"
+          alt={card.photoLabel ?? 'Giriş şəkli'}
           className={`mx-auto mt-4 h-20 w-20 rounded-full object-cover ring-2 shadow-lg ${isPending ? 'ring-amber-400/50' : 'ring-emerald-400/50'}`}
         />
       )}
@@ -2828,7 +2881,13 @@ interface ScanResponse {
    *  (Ok · Mismatch · NoFace · MultiFace · NoReference · Error). Absent on a poster scan. */
   faceMatch?: string
   faceScore?: number | null
+  /** «Çıxış selfisi», on a CheckOut: null/absent where the company does not have it (or the person is exempt); true
+   *  when the exit selfie was kept for the check; false when it was not — recorded on the day with its reason. */
+  exitPhotoStored?: boolean | null
 }
+
+/** The check-out card's line when the exit selfie was wanted and none was kept. */
+const EXIT_PHOTO_MISSING_NOTE = 'Çıxış şəkli alınmadı — çıxışınız yenə də qeydə alındı.'
 
 interface MeRecord {
   recordId: string

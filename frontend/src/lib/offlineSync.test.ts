@@ -220,6 +220,20 @@ describe('draining the offline queue', () => {
     expect(reportFailure).not.toHaveBeenCalled()
   })
 
+  it('sends a kept exit with the reason its selfie is missing — and never a reason beside a photo («çıxış selfisi»)', async () => {
+    queue.push(
+      { ...item('no-photo'), photoMissingReason: 'denied' },
+      { ...item('photo'), photoBase64: 'data:image/jpeg;base64,AA', photoMissingReason: 'timeout' },
+    )
+    apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckOut' } })
+    await syncOfflineScans()
+    const bodies = apiRequest.mock.calls.map((c) => (c[1] as { body: Record<string, unknown> }).body)
+    expect(bodies[0]).toMatchObject({ clientScanId: 'no-photo', photoMissingReason: 'denied', offline: true })
+    expect(bodies[0]).not.toHaveProperty('photoBase64')
+    expect(bodies[1]).toMatchObject({ clientScanId: 'photo', photoBase64: 'data:image/jpeg;base64,AA' })
+    expect(bodies[1]).not.toHaveProperty('photoMissingReason')
+  })
+
   it('replays a scan queued before the answer was kept exactly as it always did', async () => {
     const legacy = item('legacy')
     queue.push(legacy)

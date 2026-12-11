@@ -18,7 +18,12 @@ public readonly record struct DayComputation(
     // into OvertimeMinutes: arrival time is mostly bus logistics, and calling it overtime would
     // teach 55 people who already scan ten minutes early that earlier scans are rewarded — about
     // 240 phantom hours a month at one site alone. Owner's decision 2026-09-02: visible, separate.
-    int EarlyArriveMinutes = 0);
+    int EarlyArriveMinutes = 0,
+    // Approved hourly leave («saatlıq icazə») on the day — see AttendanceCalculator.ApplyHourlyLeave. All three are 0 on a
+    // day without one. WorkedMinutes is never reduced by a leave: it stays the time actually present.
+    int LeaveMinutes = 0,
+    int PaidLeaveMinutes = 0,
+    int UnpaidLeaveMinutes = 0);
 
 /// <summary>
 /// The single place that turns a raw <see cref="AttendanceRecord"/> + a location's shift + the app
@@ -374,4 +379,211 @@ public static class AttendanceCalculator
 
         return new DayComputation(status, workedMinutes, lateMinutes, overtimeMinutes, earlyLeaveMinutes, earlyArriveMinutes);
     }
+
+    /// <summary>
+    /// Every CLOSED stretch of presence on a day: the first office pair when it is closed, plus the extra stretches
+    /// (field visits, further blocks) the span merge already collected. What an hourly leave is measured against —
+    /// shared by both day-scoring paths so they cannot disagree.
+    /// </summary>
+    public static List<WorkSpan> PresenceOf(AttendanceRecord? officeRecord, IEnumerable<WorkSpan> extraSpans)
+    {
+        var spans = new List<WorkSpan>(extraSpans);
+        if (officeRecord?.CheckInAtUtc is DateTime officeIn && officeRecord.CheckOutAtUtc is DateTime officeOut)
+            spans.Add(new WorkSpan(officeIn, officeOut));
+        return spans;
+    }
+
+    /// <summary>An approved hourly leave on a day, as absolute instants (see <see cref="HourlyLeave"/>).</summary>
+    public readonly record struct HourlyLeaveSpan(DateTime StartUtc, DateTime EndUtc, bool IsPaid);
+
+    /// <summary>
+    /// Folds a day's APPROVED hourly leave into what <see cref="Compute"/> (and the span merge) already decided. The
+    /// one place this is decided, called by the nightly job and the live board alike, after everything else — so the
+    /// two can never disagree about a day with leave in it.
+    ///
+    /// Three figures, kept apart (the owner's rule):
+    /// <list type="bullet">
+    /// <item><b>Worked</b> — untouched. Time actually present stays exactly what the scans say; somebody who came
+    /// back early from an approved leave keeps every minute they worked.</item>
+    /// <item><b>Leave</b> — the leave granted (paid and unpaid together).</item>
+    /// <item><b>Paid / unpaid leave</b> — the part of the leave NOT spent at work, so a minute worked inside a granted
+    /// leave is never counted twice. What the day is paid for is worked + paid leave.</item>
+    /// </list>
+    ///
+    /// Lateness and early leave move only where the leave covers an EDGE of the shift: a leave from the shift's start
+    /// moves the hour the person was due at to the leave's end, a leave up to the shift's end moves the hour they were
+    /// free to go to its start (contiguous leaves chain). A leave in the middle changes neither. Judged on the same
+    /// noon-pivot timeline as <see cref="Compute"/>, so a night shift's small hours sit after its evening. Nothing moves
+    /// on a flexible schedule (there is no hour to be late for), on a day that is not a working day, on a day with no
+    /// office check-in, or on a day already Incomplete/Absent/on leave — those are not about the clock.
+    /// </summary>
+    public static DayComputation ApplyHourlyLeave(
+        DayComputation day, AttendanceRecord? officeRecord, IReadOnlyList<WorkSpan> presence,
+        EffectiveShift shift, TimeZoneInfo timeZone, bool isWorkingDay, DateOnly date,
+        IReadOnlyList<HourlyLeaveSpan> leaves)
+    {
+        var granted = leaves.Where(l => l.EndUtc > l.StartUtc).ToList();
+        if (granted.Count == 0)
+            return day with { LeaveMinutes = 0, PaidLeaveMinutes = 0, UnpaidLeaveMinutes = 0 };
+
+        var all = Union(granted.Select(l => (l.StartUtc, l.EndUtc)));
+        var paid = Union(granted.Where(l => l.IsPaid).Select(l => (l.StartUtc, l.EndUtc)));
+        // Where a paid and an unpaid leave overlap (the request rules do not allow it, but an old row might), the time
+        // is paid — the employee's side of a doubt.
+        var unpaid = Subtract(Union(granted.Where(l => !l.IsPaid).Select(l => (l.StartUtc, l.EndUtc))), paid);
+        var present = Union(presence.Where(p => p.EndUtc > p.StartUtc).Select(p => (p.StartUtc, p.EndUtc)));
+
+        var result = day with
+        {
+            LeaveMinutes = MinutesOf(all),
+            PaidLeaveMinutes = MinutesOf(Subtract(paid, present)),
+            UnpaidLeaveMinutes = MinutesOf(Subtract(unpaid, present)),
+        };
+
+        if (shift.IsFlexible || !isWorkingDay || officeRecord?.CheckInAtUtc is not DateTime checkInUtc)
+            return result;
+        if (day.Status is not (DailySummaryStatus.OnTime or DailySummaryStatus.Late))
+            return result;
+
+        var (shiftStart, shiftEnd) = shift.HoursOn(date);
+        var overnight = shiftEnd < shiftStart;
+        int OnTimeline(TimeOnly t)
+        {
+            var m = (int)t.ToTimeSpan().TotalMinutes;
+            return overnight && m < 12 * 60 ? m + 24 * 60 : m;
+        }
+        var startMin = OnTimeline(shiftStart);
+        var endMin = OnTimeline(shiftEnd);
+
+        // The leave on the same timeline: minutes since the day's local midnight (a night shift's 02:00 is 1560).
+        var midnight = date.ToDateTime(TimeOnly.MinValue);
+        int Offset(DateTime utc) => (int)Math.Round(
+            (TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), timeZone) - midnight).TotalMinutes);
+        var spans = all.Select(i => (From: Offset(i.Start), To: Offset(i.End))).ToList();
+
+        var dueFrom = startMin;
+        for (var moved = true; moved;)
+        {
+            moved = false;
+            foreach (var (from, to) in spans)
+                if (from <= dueFrom && dueFrom < to) { dueFrom = to; moved = true; }
+        }
+        var freeFrom = endMin;
+        for (var moved = true; moved;)
+        {
+            moved = false;
+            foreach (var (from, to) in spans)
+                if (from < freeFrom && freeFrom <= to) { freeFrom = from; moved = true; }
+        }
+
+        // The whole shift under leave (the request rules refuse that — a whole day is a day's leave): nothing to be
+        // late for and nothing to leave early from.
+        if (dueFrom >= freeFrom)
+            return result with { Status = DailySummaryStatus.OnTime, LateMinutes = 0, EarlyLeaveMinutes = 0 };
+
+        if (dueFrom != startMin)
+        {
+            var checkInMin = OnTimeline(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(checkInUtc, timeZone)));
+            var after = checkInMin - dueFrom;
+            result = after > shift.LateThresholdMinutes
+                ? result with { Status = DailySummaryStatus.Late, LateMinutes = after }
+                : result with { Status = DailySummaryStatus.OnTime, LateMinutes = 0 };
+        }
+
+        if (freeFrom != endMin && officeRecord.CheckOutAtUtc is DateTime checkOutUtc)
+        {
+            var checkOutMin = OnTimeline(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(checkOutUtc, timeZone)));
+            result = result with { EarlyLeaveMinutes = checkOutMin < freeFrom ? freeFrom - checkOutMin : 0 };
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// When approved hourly leave covers the START of the day's shift, the local moment the person is due instead — the
+    /// end of the covering leave (contiguous ones chain); null when no leave touches the start, or on a flexible
+    /// schedule. What the board's «Gözlənilir» rule waits for, so somebody on leave until 11:00 is not called absent at
+    /// 09:15.
+    /// </summary>
+    public static DateTime? HourlyLeaveMovedStart(
+        EffectiveShift shift, DateOnly date, IReadOnlyList<HourlyLeaveSpan> leaves, TimeZoneInfo timeZone)
+    {
+        if (shift.IsFlexible || leaves.Count == 0)
+            return null;
+        var start = date.ToDateTime(shift.HoursOn(date).Start);
+        var spans = leaves.Where(l => l.EndUtc > l.StartUtc)
+            .Select(l => (From: TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(l.StartUtc, DateTimeKind.Utc), timeZone),
+                          To: TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(l.EndUtc, DateTimeKind.Utc), timeZone)))
+            .ToList();
+        var due = start;
+        for (var moved = true; moved;)
+        {
+            moved = false;
+            foreach (var (from, to) in spans)
+                if (from <= due && due < to) { due = to; moved = true; }
+        }
+        return due == start ? null : due;
+    }
+
+    /// <summary>
+    /// When approved hourly leave covers the END of the day's shift, the local moment the person was free to go instead —
+    /// the start of the covering leave (contiguous ones chain); null when no leave touches the end, or on a flexible
+    /// schedule. The scan's «Tez çıxdınız» waits for it, as the day's early-leave minutes do.
+    /// </summary>
+    public static DateTime? HourlyLeaveMovedEnd(
+        EffectiveShift shift, DateOnly date, IReadOnlyList<HourlyLeaveSpan> leaves, TimeZoneInfo timeZone)
+    {
+        if (shift.IsFlexible || leaves.Count == 0)
+            return null;
+        var (start, endTime) = shift.HoursOn(date);
+        var end = (endTime < start ? date.AddDays(1) : date).ToDateTime(endTime);
+        var spans = leaves.Where(l => l.EndUtc > l.StartUtc)
+            .Select(l => (From: TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(l.StartUtc, DateTimeKind.Utc), timeZone),
+                          To: TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(l.EndUtc, DateTimeKind.Utc), timeZone)))
+            .ToList();
+        var free = end;
+        for (var moved = true; moved;)
+        {
+            moved = false;
+            foreach (var (from, to) in spans)
+                if (from < free && free <= to) { free = from; moved = true; }
+        }
+        return free == end ? null : free;
+    }
+
+    private static List<(DateTime Start, DateTime End)> Union(IEnumerable<(DateTime Start, DateTime End)> spans)
+    {
+        var merged = new List<(DateTime Start, DateTime End)>();
+        foreach (var (start, end) in spans.Where(x => x.End > x.Start).OrderBy(x => x.Start))
+        {
+            if (merged.Count > 0 && start <= merged[^1].End)
+                merged[^1] = (merged[^1].Start, end > merged[^1].End ? end : merged[^1].End);
+            else
+                merged.Add((start, end));
+        }
+        return merged;
+    }
+
+    /// <summary><paramref name="a"/> minus <paramref name="b"/> — both already unions (sorted, disjoint).</summary>
+    private static List<(DateTime Start, DateTime End)> Subtract(
+        List<(DateTime Start, DateTime End)> a, List<(DateTime Start, DateTime End)> b)
+    {
+        var result = new List<(DateTime Start, DateTime End)>();
+        foreach (var (start, end) in a)
+        {
+            var cursor = start;
+            foreach (var (bs, be) in b)
+            {
+                if (be <= cursor || bs >= end) continue;
+                if (bs > cursor) result.Add((cursor, bs));
+                cursor = be > cursor ? be : cursor;
+                if (cursor >= end) break;
+            }
+            if (cursor < end) result.Add((cursor, end));
+        }
+        return result;
+    }
+
+    private static int MinutesOf(IEnumerable<(DateTime Start, DateTime End)> spans) =>
+        (int)Math.Round(spans.Sum(x => (x.End - x.Start).TotalMinutes));
 }

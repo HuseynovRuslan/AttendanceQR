@@ -66,10 +66,15 @@ public static class PayrollMath
     /// <paramref name="ForecastUnpaidDays"/> are priced into a forecast, kept apart from the figures above.</param>
     /// <param name="ForecastPaidDays">Norm days after today, inside the period and the employment.</param>
     /// <param name="ForecastUnpaidDays">Of those, the ones an unpaid leave on record already covers.</param>
+    /// <param name="UnpaidHourShare">Unpaid HOURLY leave («ödənişsiz saatlıq icazə») inside the period and the employment,
+    /// as a share of days — each day measured against its own shift (HourlyLeaveShare). Charged like unpaid leave days
+    /// and never in the norm: the day it fell on is already counted there as the working day it was. Zero without the
+    /// hourly-leave module.</param>
     public readonly record struct MonthInput(
         int Year, int Month, int NormDays, int PaidDays, int AbsentDays, int UnpaidDays,
         int PaidBefore = 0, int ChargedBefore = 0,
-        bool Forecast = false, int ForecastPaidDays = 0, int ForecastUnpaidDays = 0);
+        bool Forecast = false, int ForecastPaidDays = 0, int ForecastUnpaidDays = 0,
+        decimal UnpaidHourShare = 0m);
 
     /// <summary>One month, priced. <paramref name="Payable"/> is that month's own: Accrued − Deduction, never below
     /// zero. <paramref name="PerDay"/> is salary ÷ norm, for reading only — see the class remarks.</summary>
@@ -142,14 +147,15 @@ public static class PayrollMath
         var norm = m.NormDays;
         // The salary for the first k days of the month's norm. The whole norm is the salary itself, whatever the
         // rounding would make of it; past it (charged days beyond the norm — absences on days off) the same rate runs on.
-        decimal UpTo(int k) => k == norm ? salary : Round(salary * k / norm);
+        decimal UpTo(decimal k) => k == norm ? salary : Round(salary * k / norm);
 
         var before = Math.Clamp(m.PaidBefore, 0, norm);
         var paid = Math.Clamp(m.PaidDays, 0, norm - before);
         var chargedBefore = Math.Max(0, m.ChargedBefore);
         // Unexcused absence AND unpaid leave. Different facts about a person — one is a no-show, the other agreed in
-        // advance — but the same cost: a working day that is not paid for.
-        var charged = Math.Max(0, m.AbsentDays) + Math.Max(0, m.UnpaidDays);
+        // advance — but the same cost: a working day that is not paid for. Unpaid hourly leave is the same cost for the
+        // part of a day it took (the opt-in modules' rule, kept through DAT-002/003).
+        var charged = Math.Max(0, m.AbsentDays) + Math.Max(0, m.UnpaidDays) + Math.Max(0m, m.UnpaidHourShare);
 
         var (accrued, deduction) = Price(before, paid, chargedBefore, charged);
 
@@ -166,7 +172,7 @@ public static class PayrollMath
             m.Year, m.Month, norm, paid, m.AbsentDays, m.UnpaidDays,
             Round(salary / norm), accrued, deduction, accrued - deduction, forecast);
 
-        (decimal Accrued, decimal Deduction) Price(int paidBefore, int paidDays, int chargedBeforeDays, int chargedDays)
+        (decimal Accrued, decimal Deduction) Price(int paidBefore, int paidDays, int chargedBeforeDays, decimal chargedDays)
         {
             var a = UpTo(paidBefore + paidDays) - UpTo(paidBefore);
             var d = chargedDays >= paidDays

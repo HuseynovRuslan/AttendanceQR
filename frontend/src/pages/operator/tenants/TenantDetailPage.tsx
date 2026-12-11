@@ -14,6 +14,7 @@ import { fmtDate, fmtFullDateTime, fmtPhone, fmtTime } from '../../../lib/format
 import { formatMoney } from '../../../lib/money'
 import { Icon, Modal, SelectBox, StatusPill, bakuToday, fmtCount, fmtLongDay, useDialogId, dayOfInstant } from '../ui'
 import { useTenantDialogs } from './TenantDialogs'
+import { FeaturesCard } from './FeaturesCard'
 import { announceTenantsChanged, type TenantRef } from './shared'
 
 type Tab = 'overview' | 'employees' | 'locations' | 'settings'
@@ -24,6 +25,7 @@ const AUDIT_LABELS: Record<string, string> = {
   TenantDisabled: 'Passiv edildi',
   TenantBrandingChanged: 'Brendinq dəyişdi',
   TenantPlanChanged: 'Plan dəyişdi',
+  TenantFeatureChanged: 'Funksiya dəyişdi',
   TenantProfileChanged: 'Profil dəyişdi',
   TenantInviteSent: 'Dəvət göndərildi',
   TenantInviteIssued: 'Dəvət hazırlandı',
@@ -183,7 +185,7 @@ export function TenantDetailPage() {
       {tab === 'overview' && <Overview t={t} onTab={setTab} onScans={() => setScansOpen(true)} />}
       {tab === 'employees' && <EmployeesTab tenantId={t.id} />}
       {tab === 'locations' && <LocationsTab tenantId={t.id} />}
-      {tab === 'settings' && <SettingsTab t={t} actions={actions} />}
+      {tab === 'settings' && <SettingsTab t={t} actions={actions} onFeaturesChanged={async () => { await load(); announceTenantsChanged() }} />}
 
       {scansOpen && <ScansDialog tenant={t} onClose={() => setScansOpen(false)} />}
       {actions.dialogs}
@@ -455,7 +457,7 @@ function LocationsTab({ tenantId }: { tenantId: string }) {
   )
 }
 
-function SettingsTab({ t, actions }: { t: SuperTenantDetail; actions: ReturnType<typeof useTenantDialogs> }) {
+function SettingsTab({ t, actions, onFeaturesChanged }: { t: SuperTenantDetail; actions: ReturnType<typeof useTenantDialogs>; onFeaturesChanged: () => Promise<void> }) {
   const ref: TenantRef = t
   const inviteState = !t.contactEmail
     ? 'Məsul şəxsin e-poçtu yoxdur'
@@ -534,6 +536,8 @@ function SettingsTab({ t, actions }: { t: SuperTenantDetail; actions: ReturnType
           </div>
         )}
       </div>
+
+      <FeaturesCard t={t} canManage={actions.canManage} onChanged={onFeaturesChanged} />
 
       <div className={`opx-card opx-card-pad${t.isActive ? '' : ' opx-danger-zone'}`}>
         <h2 className="opx-card-t">Status və giriş</h2>

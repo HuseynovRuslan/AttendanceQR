@@ -157,19 +157,50 @@ public enum AuditEventType
     // and the integration (integration/security-phase-0) gave this one the next free number before either was stored.
     EmploymentDatesChanged = 48,
 
+    // 49 to 53 are the company opt-in modules' (feature/company-opt-in-modules), which reached production first
+    // (10.12.2026). Their numbers may already be stored there, so they keep them.
+
+    // The platform operator switched one of the company's opt-in features (TenantFeatures.OptIn) on or off. Written
+    // into the COMPANY's own audit, in the same save as the change, so the customer can see what the platform changed
+    // in their account; EmployeeId is null (the operator is not one of the company's people), Reason names the
+    // feature, which way, and who did it. The operator console keeps its own row too (SuperAdminAuditLog).
+    CompanyFeatureChanged = 49,
+
+    // An hourly leave («saatlıq icazə») was asked for. Written against the person, in the same save as the request;
+    // the reason names the day, the hours, the minutes and the employee's reason.
+    HourlyLeaveRequested = 50,
+
+    // An hourly leave was decided: approved (paid or unpaid), rejected, revoked, entered directly by a manager, or
+    // withdrawn by the employee. Written against the person whose leave it is, in the same save as the decision; the
+    // reason names which, the day and hours, the decider and their note.
+    HourlyLeaveDecided = 51,
+
+    // A manager accepted or rejected a site visit («sahə ziyarəti») — one the face check could not confirm by itself,
+    // or one that reached the server more than a day after the phone says it was made. Written against the visitor;
+    // the reason names the visit's day and time, the face status, the decision and the note.
+    SiteVisitReviewed = 52,
+
+    // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
+    // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
+    // the attempt. No photo is kept.
+    SiteVisitRefused = 53,
+
     // A scan that would have closed a stretch was kept beside it instead, for a person to decide (08.12.2026, the owner's
     // item 3; AttendanceReview.CheckOutDeferred): the stretch would have run past the hand-typed limit (28 h), or a scan
     // after noon came past last night's handover margin and may as well be an arrival. Not a refusal — the scan is
     // recorded and the phone told so. Reason: «CheckOutDeferred|why|record …|date, check-in|scan time|length».
-    CheckOutDeferred = 49,
+    // 54, not the 49 its branch first had: the opt-in modules reached production with 49 first (11.12.2026 merge).
+    CheckOutDeferred = 54,
 
     // A real scan the scan path could not decide by itself was KEPT as it came, for a person (08.12.2026, the owner's rule,
     // round 2 — KeptScan): a day already closed, an offline exit nobody confirmed, an offline tap from before the stretch on
     // the books. Not a refusal and not a record — nothing on the attendance changed, and the scan waits on «Problemlər».
     // Written against the employee, in the kept row's own commit. Reason: «Kept|reason|detail».
-    ScanKeptForReview = 50,
+    // 55, not the 50 its branch first had: same reason as CheckOutDeferred.
+    ScanKeptForReview = 55,
 
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
-    // pins every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in the audit log.
+    // and AuditEventTypeTests pin every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in
+    // the audit log.
 }

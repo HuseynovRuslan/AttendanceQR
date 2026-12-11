@@ -36,10 +36,10 @@ public sealed class PhotoCleanupJob : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Nothing to prune if storage isn't configured (e.g. local dev without MinIO).
-        if (string.IsNullOrWhiteSpace(_minioOptions.Endpoint))
+        // Nothing to prune if storage is switched off (incomplete settings, or local dev without MinIO).
+        if (_minioOptions.ConfigurationProblem() is { } problem)
         {
-            _logger.LogInformation("PhotoCleanupJob: storage not configured (Storage:Minio:Endpoint empty) — job idle.");
+            _logger.LogInformation("PhotoCleanupJob: photo storage is off ({Problem}) — job idle.", problem);
             return;
         }
 

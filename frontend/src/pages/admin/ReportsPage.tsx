@@ -26,6 +26,9 @@ export function ReportsPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  // Hourly leave's columns: only for a period that has some, whatever the company's switch says today — a leave
+  // granted before the module was switched off still counts, and still shows.
+  const hasHourly = !!report?.rows.some((r) => (r.hourlyLeaveHours ?? 0) > 0)
 
   useEffect(() => {
     getMyLocations().then(({ status, data }) => {
@@ -106,6 +109,8 @@ export function ReportsPage() {
 
       {report && (
         <div className="tbl-wrap tbl-center-nums tbl-cards">
+          {/* Hourly leave: four columns after the rest, only for a period that has some — the same columns, in the
+              same order, as the Excel exported from this screen. «Ümumi saat» stays the hours actually worked. */}
           <table>
             <thead>
               <tr>
@@ -133,6 +138,14 @@ export function ReportsPage() {
                 {/* SEC-003: shown only when the period has offline days — the phone's clock wrote those times. */}
                 {offline && <th className="num" title="İnternetsiz skan edilib, sonra göndərilib — vaxt telefonun saatı ilədir">Oflayn gün</th>}
                 {offline && <th className="num" title="Vaxtı şübhəli, hələ yoxlanılmayıb — «Problemlər» bölməsində">Şübhəli oflayn</th>}
+                {hasHourly && (
+                  <>
+                    <th className="num">Saatlıq icazə</th>
+                    <th className="num">Ödənişli icazə</th>
+                    <th className="num">Ödənişsiz icazə</th>
+                    <th className="num" title="İşlənmiş saat + iş yerində olmadığı ödənişli icazə saatları">Ödənişə hesablanan</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -162,11 +175,19 @@ export function ReportsPage() {
                       {(r.offlineSuspectDays ?? 0) > 0 ? `${r.offlineSuspectDays} !` : 0}
                     </td>
                   )}
+                  {hasHourly && (
+                    <>
+                      <td data-label="Saatlıq icazə" className="num mono">{fmtHM(r.hourlyLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişli icazə" className="num mono">{fmtHM(r.paidLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişsiz icazə" className="num mono">{fmtHM(r.unpaidLeaveHours ?? 0)}</td>
+                      <td data-label="Ödənişə hesablanan" className="num mono">{fmtHM(r.payableHours ?? r.totalWorkedHours)}</td>
+                    </>
+                  )}
                 </tr>
               ))}
               {report.rows.length === 0 && (
                 <tr>
-                  <td colSpan={offline ? 16 : 14} className="muted" style={{ textAlign: 'center', padding: 28 }}>
+                  <td colSpan={14 + (offline ? 2 : 0) + (hasHourly ? 4 : 0)} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                     Bu aralıqda məlumat yoxdur
                   </td>
                 </tr>
@@ -196,6 +217,14 @@ export function ReportsPage() {
                   <td className="num mono">{fmtHM(report.totals.earlyArriveHours)}</td>
                   {offline && <td className="num mono">{report.rows.reduce((n, r) => n + (r.offlineDays ?? 0), 0)}</td>}
                   {offline && <td className="num mono">{report.rows.reduce((n, r) => n + (r.offlineSuspectDays ?? 0), 0)}</td>}
+                  {hasHourly && (
+                    <>
+                      <td className="num mono">{fmtHM(report.totals.hourlyLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.paidLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.unpaidLeaveHours ?? 0)}</td>
+                      <td className="num mono">{fmtHM(report.totals.payableHours ?? report.totals.totalWorkedHours)}</td>
+                    </>
+                  )}
                 </tr>
               </tfoot>
             )}
