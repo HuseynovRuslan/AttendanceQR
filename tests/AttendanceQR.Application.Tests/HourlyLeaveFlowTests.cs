@@ -337,6 +337,39 @@ public class HourlyLeaveFlowTests
     }
 
     [Fact]
+    public async Task Past_one_page_the_list_goes_on_with_skip_and_no_row_is_shown_twice_or_left_out()
+    {
+        using var r = new Rig();
+        var total = AdminHourlyLeavesController.ListPage + 7;
+        // The same day and hour for everybody: only the id tells the rows apart, so the order must end on it.
+        r.Seed(db =>
+        {
+            for (var i = 0; i < total; i++)
+                db.HourlyLeaves.Add(new HourlyLeave
+                {
+                    TenantId = AccessWorld.TenantA, EmployeeId = r.W.E1, Date = r.Today, Reason = "Növbə",
+                    StartsAtUtc = At(r.Today, 10), EndsAtUtc = At(r.Today, 11), Minutes = 60, IsPaid = true,
+                    Status = HourlyLeaveStatus.Approved, RequestedByEmployeeId = r.W.Admin1,
+                    DecidedByEmployeeId = r.W.Admin1, DecidedAtUtc = At(r.Today, 9),
+                });
+        });
+
+        async Task<List<Guid>> Page(int skip) =>
+            ((List<HourlyLeaveViews.View>)((OkObjectResult)await r.Admin(r.W.Admin1, "Admin")
+                .List("all", null, null, null, skip: skip)).Value!)
+            .Select(v => v.Id).ToList();
+
+        var first = await Page(0);
+        var second = await Page(AdminHourlyLeavesController.ListPage);
+        Assert.Equal(AdminHourlyLeavesController.ListPage, first.Count);
+        Assert.Equal(7, second.Count);
+        Assert.Equal(total, first.Concat(second).Distinct().Count());
+        Assert.Equal(first, await Page(0));          // the same question, the same page
+        Assert.Equal(first.Skip(3).Take(4), (await Page(3)).Take(4));
+        Assert.Equal(first, await Page(-5));         // a negative skip is the first page, not an error
+    }
+
+    [Fact]
     public async Task The_summary_counts_what_waits_what_was_granted_today_and_todays_hours_within_reach()
     {
         using var r = new Rig();

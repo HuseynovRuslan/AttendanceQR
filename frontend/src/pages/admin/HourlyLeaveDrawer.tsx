@@ -3,7 +3,7 @@ import { getEmployeeSelection } from '../../api/admin'
 import { getLeaveSubjects } from '../../api/manager'
 import { createHourlyLeave, type HourlyLeave } from '../../api/hourlyLeave'
 import { IconX } from '../../components/icons'
-import { companyToday, durationLabel, errorText, formProblem, minutesBetween } from '../../lib/hourlyLeave'
+import { companyToday, durationLabel, errorText, formProblem, minutesBetween, unpaidPayNote } from '../../lib/hourlyLeave'
 import { matchesSearch } from '../../lib/searchFold'
 
 export interface Person {
@@ -256,12 +256,10 @@ export function HourlyLeaveDrawer({ isManager, me, onClose, onCreated }: {
               : (
                 <p className={`hl-pay-note${paid === false ? ' unpaid' : ''}`} id={`${id}-pay-note`}>
                   {paid === null
-                    ? 'Seçin: ödənişli icazə maaşa təsir etmir, ödənişsizin saatları maaşdan çıxılır.'
+                    ? 'Seçin: ödənişli icazə maaşa təsir etmir; ödənişsizdə işçinin işləmədiyi saatlar maaşdan çıxılır.'
                     : paid
                       ? 'Bu saatlar ödənişə hesablanır — maaşdan heç nə çıxılmır.'
-                      : minutes !== null
-                        ? `${durationLabel(minutes)} maaşdan çıxılacaq — günün öz iş saatına nisbətdə.`
-                        : 'İcazə saatları maaşdan çıxılacaq — günün öz iş saatına nisbətdə.'}
+                      : unpaidPayNote(minutes)}
                 </p>
               )}
           </div>

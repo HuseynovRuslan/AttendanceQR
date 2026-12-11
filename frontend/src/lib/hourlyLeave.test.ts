@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dateLabel, durationLabel, errorText, formProblem, minutesBetween } from './hourlyLeave'
+import { dateLabel, durationLabel, errorText, formProblem, minutesBetween, unpaidPayNote } from './hourlyLeave'
 
 describe('hourly leave helpers', () => {
   it('measures an interval, crossing midnight when the end is not after the start', () => {
@@ -31,5 +31,16 @@ describe('hourly leave helpers', () => {
     expect(errorText('Nonsense')).toBe('Alınmadı. Yenidən cəhd edin.')
     expect(errorText(undefined, 'X')).toBe('X')
     expect(dateLabel('2026-12-14')).toBe('14.12.2026')
+  })
+
+  it('says an unpaid leave costs at most its length, and never the hours worked inside it', () => {
+    // Payroll's rule (AttendanceCalculator.ApplyHourlyLeave): only the leave time not spent at work is deducted.
+    const note = unpaidPayNote(90)
+    expect(note).toContain('işləmədiyi saatlar maaşdan çıxılır')
+    expect(note).toContain('ən çoxu 1 saat 30 dəq')
+    expect(note).toContain('günün öz iş saatına nisbətdə')
+    expect(note).toContain('işlədiyi saatlar silinmir və çıxılmır')
+    expect(unpaidPayNote(null)).not.toContain('ən çoxu')
+    expect(unpaidPayNote(null)).toContain('işlədiyi saatlar silinmir')
   })
 })

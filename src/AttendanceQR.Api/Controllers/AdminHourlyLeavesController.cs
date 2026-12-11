@@ -56,17 +56,22 @@ public class AdminHourlyLeavesController : ControllerBase
     private Guid Me => User.EmployeeId();
     private DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
 
+    /// <summary>How many leaves one answer of the list holds. A full page means there may be more: ask with skip.</summary>
+    public const int ListPage = 500;
+
     // GET /api/admin/hourly-leaves?status=Pending|Approved|Rejected|Cancelled|Revoked|all&from&to&locationId
-    //     &structureId&paid&q
+    //     &structureId&paid&q&skip
     // Pending ones first by day, the rest newest first. A manager sees the people at the branches they run; every
     // filter narrows that reach and none widens it. `paid` is a decision's pay kind, so it keeps only leaves that were
     // granted (approved, or approved and later revoked) — a request that waits or was refused has no pay kind yet.
-    // `q` is the staff search's rule (SearchText) on the person's name.
+    // `q` is the staff search's rule (SearchText) on the person's name. At most ListPage rows an answer; `skip` asks
+    // for the ones after the first `skip` — the order ends on the id, so two pages never share or drop a row.
     [Permission(AccessPermissions.LeavesView)]
     [HttpGet]
     public async Task<IActionResult> List(
         [FromQuery] string? status, [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, [FromQuery] Guid? locationId,
-        [FromQuery] Guid? structureId = null, [FromQuery] bool? paid = null, [FromQuery] string? q = null)
+        [FromQuery] Guid? structureId = null, [FromQuery] bool? paid = null, [FromQuery] string? q = null,
+        [FromQuery] int skip = 0)
     {
         var ct = HttpContext.RequestAborted;
         var query = await ScopedAsync(ct);
@@ -94,8 +99,9 @@ public class AdminHourlyLeavesController : ControllerBase
 
         var rows = await query
             .OrderBy(h => h.Status == HourlyLeaveStatus.Pending ? 0 : 1)
-            .ThenByDescending(h => h.Date).ThenBy(h => h.StartsAtUtc)
-            .Take(500)
+            .ThenByDescending(h => h.Date).ThenBy(h => h.StartsAtUtc).ThenBy(h => h.Id)
+            .Skip(Math.Max(skip, 0))
+            .Take(ListPage)
             .ToListAsync(ct);
         return Ok(await HourlyLeaveViews.ToViewsAsync(_db, rows, _timeZone, Me, ct));
     }
