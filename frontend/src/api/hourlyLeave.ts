@@ -48,12 +48,28 @@ export function cancelHourlyLeave(id: string) {
 // ---- the manager ------------------------------------------------------------------------------------------------
 
 /** GET /api/admin/hourly-leaves — the leaves this person may see; pending first. */
-export function getHourlyLeaves(params: { status?: HourlyLeaveStatus | 'all'; from?: string; to?: string; locationId?: string } = {}) {
+export interface HourlyLeaveListParams {
+  status?: HourlyLeaveStatus | 'all'
+  from?: string
+  to?: string
+  locationId?: string
+  structureId?: string
+  /** A decision's pay kind — only granted (or granted, then revoked) leaves carry one. */
+  paid?: boolean
+  /** Part of a name, matched by the staff search's rule (SearchText). */
+  q?: string
+}
+
+/** The server narrows within the caller's reach; an unset filter is left out of the query. */
+export function getHourlyLeaves(params: HourlyLeaveListParams = {}) {
   const qs = new URLSearchParams()
   if (params.status) qs.set('status', params.status)
   if (params.from) qs.set('from', params.from)
   if (params.to) qs.set('to', params.to)
   if (params.locationId) qs.set('locationId', params.locationId)
+  if (params.structureId) qs.set('structureId', params.structureId)
+  if (params.paid !== undefined) qs.set('paid', String(params.paid))
+  if (params.q) qs.set('q', params.q)
   const q = qs.toString()
   return apiRequest<HourlyLeave[] | Err>(`/api/admin/hourly-leaves${q ? `?${q}` : ''}`)
 }
@@ -61,6 +77,24 @@ export function getHourlyLeaves(params: { status?: HourlyLeaveStatus | 'all'; fr
 /** GET /api/admin/hourly-leaves/pending-count — the menu's badge. */
 export function getHourlyLeavePendingCount() {
   return apiRequest<{ count: number } | Err>('/api/admin/hourly-leaves/pending-count')
+}
+
+/** The figures above the list, within the caller's reach — never narrowed by the list's filters. */
+export interface HourlyLeaveSummary {
+  /** Company date the figures are for, "YYYY-MM-DD". */
+  date: string
+  /** Requests waiting on this person — the badge's count (one's own is not theirs to decide). */
+  pending: number
+  /** Leaves granted today, whatever day they are for. */
+  approvedToday: number
+  /** Granted leaves for today's date, and their length. */
+  todayCount: number
+  todayMinutes: number
+}
+
+/** GET /api/admin/hourly-leaves/summary */
+export function getHourlyLeaveSummary() {
+  return apiRequest<HourlyLeaveSummary | Err>('/api/admin/hourly-leaves/summary')
 }
 
 /** POST /api/admin/hourly-leaves — enter one directly; granted at once. */
