@@ -1690,3 +1690,134 @@ table.tbl{border-radius:var(--r-lg);border:1px solid var(--c100);background:var(
 .notif-row:active{background:color-mix(in srgb,var(--row-bg,#fff) 88%,#1E3A8A)}
 .notif-row:focus-visible,.notif-unread-toggle:focus-visible{outline:2px solid #2563EB;outline-offset:-2px}
 @media (prefers-reduced-motion: reduce){.notif-row{transition:none}}
+
+/* ── Saatlıq icazələr (/admin/hourly-leaves) ─────────────────────────────────────────────────────
+   The board's own head, filter panel and segment (.att-*) and the access drawer (.acc-*) carry most of
+   it; these are only the parts that page has and the others do not. */
+.hl-help{margin-top:8px;font-size:12px;color:var(--c600);max-width:720px}
+.hl-help summary{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;color:var(--leaf-d);
+  list-style:none;border-radius:6px;padding:2px 0}
+.hl-help summary::-webkit-details-marker{display:none}
+.hl-help summary svg{width:13px;height:13px;transition:transform .15s}
+.hl-help[open] summary svg{transform:rotate(180deg)}
+.hl-help summary:focus-visible{outline:2px solid var(--leaf);outline-offset:2px}
+.hl-help ul{margin:8px 0 0;padding:10px 14px 10px 28px;background:var(--c50);border:1px solid var(--c100);
+  border-radius:10px;line-height:1.6;display:grid;gap:2px}
+
+/* Three figures in one strip, not three cards: they are read together, at a glance. */
+.hl-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--c100);
+  border:1px solid var(--c100);border-radius:12px;overflow:hidden;margin-bottom:16px}
+.hl-stat{background:var(--white);padding:12px 16px;min-width:0}
+.hl-stat-v{font-family:'Manrope',sans-serif;font-size:24px;font-weight:800;line-height:1.15;color:var(--c900);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.hl-stat-l{font-size:12px;font-weight:600;color:var(--c600);margin-top:2px;line-height:1.35}
+.hl-stat-s{font-size:11px;color:var(--c500);margin-top:1px;font-variant-numeric:tabular-nums}
+.hl-stat[aria-busy="true"] .hl-stat-v{color:var(--c300,#c9ccc6)}
+
+.hl-sel{height:32px;border:1px solid var(--c200);border-radius:8px;padding:0 28px 0 10px;background-color:var(--white);
+  font:inherit;font-size:12px;font-weight:600;color:var(--c900);min-width:150px;max-width:240px;cursor:pointer}
+.hl-sel:focus{outline:none;border-color:var(--leaf);box-shadow:0 0 0 3px color-mix(in srgb,var(--leaf) 15%,transparent)}
+.hl-search{flex:1 1 240px;min-width:200px}
+.hl-count{font-size:11px;color:var(--c500);font-variant-numeric:tabular-nums}
+.hl-extra{display:contents}
+.hl-ftoggle{display:none}
+.hl-ftoggle svg{width:13px;height:13px;transition:transform .15s}
+.hl-ftoggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+
+/* The row a desk entry just wrote stays in sight whatever the filter, marked, until a filter changes. */
+.hl-new td{background:color-mix(in srgb,var(--leaf) 8%,var(--white))}
+.hl-new-tag{display:inline-block;margin-left:6px;font-size:10px;font-weight:800;color:var(--leaf-d);background:var(--leaf-bg);
+  border-radius:999px;padding:1px 7px;vertical-align:1px}
+.hl-detail td{background:var(--c50)}
+.hl-table th,.hl-table td{padding:10px 12px}
+.hl-td-when{display:none}
+.hl-td-act{text-align:right}
+.hl-when-sub{font-size:12px;color:var(--c600);margin-top:2px}
+.hl-more{padding-left:9px;padding-right:9px}
+/* «Ətraflı» is a chevron in the wide table (the word stays for screen readers) and a word in the narrow list. */
+.hl-more-t{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+.hl-acts{display:inline-flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}
+@media (min-width:1201px){.hl-acts{flex-wrap:nowrap}.hl-td-act{white-space:nowrap}}
+/* 1201–1440px (a 1280 laptop beside the menu): eight columns do not fit, so the duration moves under the time. */
+.hl-dur-sub{display:none;font-size:12px;color:var(--c600);margin-top:2px;white-space:nowrap}
+@media (min-width:1201px) and (max-width:1440px){
+  .hl-table th.hl-th-dur,.hl-table tr.hl-row td.hl-td-dur{display:none}
+  .hl-dur-sub{display:block}
+}
+/* Below 1200px the eight columns no longer fit beside the menu: each leave becomes three lines of one list —
+   who and status, when and pay, the actions — instead of a table that scrolls sideways or a card per field. */
+@media (max-width:1200px){
+  .hl-table{overflow:hidden}
+  .hl-table thead{display:none}
+  .hl-table table,.hl-table tbody,.hl-table tr{display:block}
+  .hl-table tr.hl-row{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"who status" "when when" "act act";
+    gap:6px 12px;padding:12px 14px;border-bottom:1px solid var(--c100)}
+  .hl-table tr.hl-row td{display:block;padding:0;border:none}
+  .hl-table tbody tr:hover td{background:transparent}
+  .hl-td-who{grid-area:who;min-width:0}
+  .hl-td-status{grid-area:status;justify-self:end}
+  .hl-table .hl-td-when{grid-area:when;display:block;font-size:13px;color:var(--c700)}
+  .hl-td-act{grid-area:act;text-align:left}
+  .hl-table tr.hl-row td.hl-td-date,.hl-table tr.hl-row td.hl-td-time,.hl-table tr.hl-row td.hl-td-dur,
+  .hl-table tr.hl-row td.hl-td-pay,.hl-table tr.hl-row td.hl-td-dec{display:none}
+  .hl-acts{justify-content:flex-start;width:100%}
+  .hl-more{margin-left:auto}
+  .hl-more-t{position:static;width:auto;height:auto;margin:0;overflow:visible;clip:auto}
+  .hl-table tr.hl-new{background:color-mix(in srgb,var(--leaf) 8%,var(--white))}
+  .hl-table tr.hl-new td{background:transparent}
+  .hl-table tr.hl-detail td,.hl-table tbody>tr:not(.hl-row):not(.hl-detail) td{display:block;padding:12px 14px;border-bottom:1px solid var(--c100)}
+}
+.hl-dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:2px 0;font-size:13px;max-width:760px}
+.hl-dl dt{font-size:11px;font-weight:700;color:var(--c500);padding-top:2px}
+.hl-dl dd{margin:0;color:var(--c900);overflow-wrap:anywhere}
+.hl-more svg{width:13px;height:13px;transition:transform .15s}
+.hl-more[aria-expanded="true"] svg{transform:rotate(180deg)}
+.hl-pay-unpaid{color:#A8432A;font-weight:600}
+.hl-when{font-size:11px;color:var(--c500);font-variant-numeric:tabular-nums}
+
+/* The person picker: a search box over the list the server allows, with name and branch on each line. */
+.hl-combo{position:relative}
+.hl-combo-list{list-style:none;margin:6px 0 0;padding:4px;max-height:280px;overflow-y:auto;background:var(--white);
+  border:1px solid var(--c200);border-radius:10px;box-shadow:var(--sh-sm)}
+.hl-opt{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:9px 10px;border-radius:7px;cursor:pointer}
+.hl-opt b{font-size:13.5px;font-weight:700;color:var(--c900);min-width:0;overflow-wrap:anywhere}
+.hl-opt span{font-size:12px;color:var(--c500);text-align:right;flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hl-opt[aria-selected="true"]{background:var(--leaf-bg)}
+.hl-combo-note{padding:8px 10px;font-size:11.5px;color:var(--c500)}
+.hl-picked{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--c200);
+  border-radius:var(--r);background:var(--c50)}
+.hl-picked b{display:block;font-size:14px;color:var(--c900)}
+.hl-picked span{font-size:12px;color:var(--c500)}
+.hl-pay-note{font-size:12.5px;line-height:1.5;margin:8px 0 0;padding:8px 10px;border-radius:8px;background:var(--c50);color:var(--c600)}
+.hl-pay-note.unpaid{background:var(--clay-bg);color:#A8432A}
+.hl-dur{font-size:13px;color:var(--c600)}
+.hl-dur b{color:var(--c900);font-variant-numeric:tabular-nums}
+.hl-req{color:#A8432A}
+
+.hl-toast{position:fixed;right:20px;bottom:20px;z-index:60;max-width:min(440px,calc(100vw - 40px));box-shadow:var(--sh);
+  border:1px solid color-mix(in srgb,var(--leaf) 30%,transparent)}
+.hl-toast .hl-toast-x{margin-left:auto;flex:none;border:none;background:none;color:inherit;cursor:pointer;padding:2px;border-radius:6px;line-height:0}
+.hl-toast .hl-toast-x:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+
+@media (max-width:640px){
+  .hl-page .att-head-act{width:100%}
+  .hl-page .att-head-act .btn{flex:1;justify-content:center;min-height:44px}
+  .hl-stat{padding:10px 10px}
+  .hl-stat-v{font-size:19px;white-space:normal}
+  .hl-stat-opt{display:none}
+  .hl-ftoggle{display:inline-flex;align-items:center;gap:6px;min-height:40px;align-self:flex-start}
+  .hl-extra{display:none}
+  .hl-extra[data-open="true"]{display:flex;flex-direction:column;gap:12px;width:100%}
+  .hl-search,.hl-page .att-f{flex:1 1 100%}
+  .hl-sel{max-width:none;width:100%;height:40px}
+  .hl-page .att-date-inp{width:100%;height:40px}
+  .hl-page .att-seg button{height:40px}
+  .hl-page .att-search{height:40px}
+  .hl-toast{left:12px;right:12px;bottom:12px;max-width:none}
+  .hl-acts{justify-content:flex-start}
+  .hl-acts .btn{min-height:40px}
+  .hl-dl{grid-template-columns:minmax(0,1fr);gap:2px}
+  .hl-dl dd{margin-bottom:6px}
+}
+@media (prefers-reduced-motion:reduce){.hl-help summary svg,.hl-more svg,.hl-ftoggle svg{transition:none}}

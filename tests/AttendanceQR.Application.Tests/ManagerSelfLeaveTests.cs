@@ -265,6 +265,16 @@ public class ManagerSelfLeaveTests
     }
 
     [Fact]
+    public async Task The_leave_picker_names_each_persons_branch()
+    {
+        // Two people of one name at two branches are told apart by the branch, not by guessing.
+        using var h = new Harness();
+        var ok = Assert.IsType<OkObjectResult>(await h.Controller.LeaveSubjectList());
+        var rows = Assert.IsAssignableFrom<IEnumerable<object>>(ok.Value).ToList();
+        Assert.All(rows, row => Assert.Equal("Camasirxana", row.GetType().GetProperty("locationName")!.GetValue(row)));
+    }
+
+    [Fact]
     public async Task Another_branchs_manager_and_staff_are_still_out_of_reach()
     {
         // Branch scope is what carries the whole rule now that role no longer does. If this fails,
