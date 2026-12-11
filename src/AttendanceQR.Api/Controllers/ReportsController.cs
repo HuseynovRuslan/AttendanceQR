@@ -248,6 +248,12 @@ public class ReportsController : ControllerBase
     public async Task<IActionResult> Payroll(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] Guid? locationId)
     {
+        // Priced day by day over every month the range touches, so a range is capped at a year (as «İşçi
+        // Statistikaları» is) and a reversed one is refused: an unbounded one was minutes of work for one request,
+        // and a year past 9999 a 500.
+        if (to < from || to.DayNumber - from.DayNumber > 366)
+            return BadRequest(new { error = "InvalidRange" });
+
         var (access, report) = await _reports.GetPayrollAsync(
             from, to, locationId, User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
 
@@ -265,6 +271,12 @@ public class ReportsController : ControllerBase
     public async Task<IActionResult> PayrollExport(
         [FromQuery] DateOnly from, [FromQuery] DateOnly to, [FromQuery] Guid? locationId)
     {
+        // Priced day by day over every month the range touches, so a range is capped at a year (as «İşçi
+        // Statistikaları» is) and a reversed one is refused: an unbounded one was minutes of work for one request,
+        // and a year past 9999 a 500.
+        if (to < from || to.DayNumber - from.DayNumber > 366)
+            return BadRequest(new { error = "InvalidRange" });
+
         var (access, report) = await _reports.GetPayrollAsync(
             from, to, locationId, User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
 
@@ -272,7 +284,8 @@ public class ReportsController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
         var bytes = _exporter.BuildPayroll(report!);
-        var fileName = $"maas_{from:yyyy-MM-dd}_{to:yyyy-MM-dd}.xlsx";
+        // Item 4 of 08.12.2026 (decision list Q-12): the file says which it is too — a branch view is never the final pay.
+        var fileName = $"maas_{from:yyyy-MM-dd}_{to:yyyy-MM-dd}_{(report!.FinalPayroll ? "yekun" : "filial-baxis-yekun-deyil")}.xlsx";
         return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
     }
 
@@ -388,6 +401,20 @@ public class ReportsController : ControllerBase
     public async Task<IActionResult> StuckDevices()
     {
         var (access, rows) = await _reports.GetStuckDevicesAsync(
+            User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
+        if (access == ReportAccess.Forbidden)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
+        return Ok(rows);
+    }
+
+    // GET /api/reports/offline-suspects — SEC-003: records whose offline (phone) time is in doubt and that nobody has
+    // checked or voided yet, each side with the phone's time, the server's receipt and why. Date-independent like the
+    // stuck-device register: an unchecked one stays on top of «Problemlər» until somebody acts on it.
+    [Permission(AccessPermissions.AttendanceView, LegacyRoles = "Admin,Manager")]
+    [HttpGet("offline-suspects")]
+    public async Task<IActionResult> OfflineSuspects()
+    {
+        var (access, rows) = await _reports.GetOfflineSuspectsAsync(
             User.EmployeeId(), User.Role(), HttpContext.RequestAborted);
         if (access == ReportAccess.Forbidden)
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });

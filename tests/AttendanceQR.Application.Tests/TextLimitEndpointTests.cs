@@ -50,6 +50,8 @@ public class TextLimitEndpointTests
                 [
                     new Claim("sub", (who ?? Guid.NewGuid()).ToString()),
                     new Claim("role", nameof(EmployeeRole.Admin)),
+                    // The operator console's own session (SEC-005); every other controller ignores it.
+                    new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue),
                 ], "test")),
             },
         };
@@ -202,7 +204,8 @@ public class TextLimitEndpointTests
         var tenant = new TenantContext();
         tenant.Resolve(TenantId);
         return WithContext(new SuperAdminController(db, tenant, new Hasher(), new Jwt(),
-            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString() }), operatorId);
+            // The owner named Full in configuration (SEC-032: nobody is Full by default).
+            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString(), FullOperatorEmployeeIds = operatorId.ToString() }), operatorId);
     }
 
     private static void AssertTooLarge(IActionResult result, string field)

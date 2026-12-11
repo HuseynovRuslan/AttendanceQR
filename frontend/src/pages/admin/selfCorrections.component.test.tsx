@@ -2,7 +2,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { correctionError } from '../../components/CorrectionReason'
+import { CORRECTION_ERROR, DECISION_ERROR, MAX_SPAN_HOURS, UNDO_ERROR, correctionError } from '../../components/CorrectionReason'
 import { SelfCorrectionsPage } from './SelfCorrectionsPage'
 
 /**
@@ -79,5 +79,52 @@ describe('a refused correction of one’s own day says who can make it', () => {
   it('falls back to the plain refusal and to the screen’s own words', () => {
     expect(correctionError({ error: 'OwnAttendance' }, 'x')).toContain('Öz davamiyyətinizə düzəliş edə bilməzsiniz')
     expect(correctionError({ error: 'Something' }, 'Alınmadı')).toBe('Alınmadı')
+  })
+})
+
+describe('DAT-001: an impossible day is named, and on a decision screen the way out is the request', () => {
+  const codes = ['SpanTooLong', 'CheckInOutsideDay', 'OverlapsAnotherRecord', 'DayTooLong']
+
+  it('has words for every refusal on both kinds of screen, with the server’s limit', () => {
+    for (const code of codes) {
+      expect(CORRECTION_ERROR[code]).toBeTruthy()
+      expect(DECISION_ERROR[code]).toBeTruthy()
+    }
+    expect(MAX_SPAN_HOURS).toBe(28) // ManualTimeRules.MaxSpanHours
+    expect(correctionError({ error: 'SpanTooLong' }, 'x')).toContain('28 saatdan uzun')
+    expect(correctionError({ error: 'DayTooLong' }, 'x')).toContain('sahə ziyarətləri')
+  })
+
+  it('tells the decider to reject the request, not to edit times there is no box for', () => {
+    for (const code of codes) expect(correctionError({ error: code }, 'x', DECISION_ERROR)).toMatch(/rədd edin/)
+    // Everything else reads as on the edit screens.
+    expect(correctionError({ error: 'RecordChanged' }, 'x', DECISION_ERROR)).toBe(CORRECTION_ERROR.RecordChanged)
+  })
+
+  it('tells whoever undoes a check-out to type the real one instead — the only two refusals an undo can get', () => {
+    const undo = { ...CORRECTION_ERROR, ...UNDO_ERROR }
+    expect(Object.keys(UNDO_ERROR).sort()).toEqual(['CheckInOutsideDay', 'OverlapsAnotherRecord'])
+    for (const code of Object.keys(UNDO_ERROR))
+      expect(correctionError({ error: code }, 'x', undo)).toContain('real çıxış vaxtını yazın')
+    // The rest of an undo's refusals read as everywhere else.
+    expect(correctionError({ error: 'AnotherBlockOpen' }, 'x', undo)).toBe(CORRECTION_ERROR.AnotherBlockOpen)
+    // An open day typed onto the evening before is told where it belongs.
+    expect(CORRECTION_ERROR.CheckInOutsideDay).toContain('girişin olduğu günə yazın')
+  })
+
+  it('tells whoever types a stretch beside a day left open to type that day’s real check-out first', () => {
+    // The server refuses it (ManualTimeGuard): the day's next scan could close the open day over the stretch.
+    expect(CORRECTION_ERROR.OverlapsAnotherRecord).toContain('çıxışı yazılmamış (açıq) qeyd')
+    expect(CORRECTION_ERROR.OverlapsAnotherRecord).toContain('real çıxış vaxtını yazın')
+    expect(DECISION_ERROR.OverlapsAnotherRecord).toContain('çıxışı yazılmamış (açıq) qeyd')
+    expect(DECISION_ERROR.OverlapsAnotherRecord).toMatch(/rədd edin/)
+  })
+
+  it('says a change that waited too long for the person’s other write changed nothing and may be sent again', () => {
+    // The server's 409 «PersonBusy» (ManualTimeGuard.LockPersonAsync): nothing was written, on every correcting screen.
+    for (const map of [CORRECTION_ERROR, DECISION_ERROR]) {
+      expect(correctionError({ error: 'PersonBusy' }, 'fallback', map)).toContain('heç nə dəyişmədi')
+      expect(correctionError({ error: 'PersonBusy' }, 'fallback', map)).toContain('yenidən cəhd edin')
+    }
   })
 })

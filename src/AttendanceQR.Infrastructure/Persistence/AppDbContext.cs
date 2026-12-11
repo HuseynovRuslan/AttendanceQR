@@ -68,6 +68,7 @@ public class AppDbContext : DbContext
     public DbSet<AbsenceMark> AbsenceMarks => Set<AbsenceMark>();
     public DbSet<AttendanceSelfCorrection> AttendanceSelfCorrections => Set<AttendanceSelfCorrection>();
     public DbSet<ProcessedScan> ProcessedScans => Set<ProcessedScan>();
+    public DbSet<KeptScan> KeptScans => Set<KeptScan>();
     public DbSet<ScanTelemetry> ScanTelemetry => Set<ScanTelemetry>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementRecipient> AnnouncementRecipients => Set<AnnouncementRecipient>();
@@ -88,6 +89,8 @@ public class AppDbContext : DbContext
     // Global (NOT tenant-scoped) — per-operator role. Who is an operator is the .env allowlist; this only
     // narrows their powers. One row per operator employee id.
     public DbSet<OperatorProfile> OperatorProfiles => Set<OperatorProfile>();
+    // Global (NOT tenant-scoped) — the break-glass «keçid kodu» of a locked-out operator (B1.1). Hashes only. No filter.
+    public DbSet<OperatorUnlockCode> OperatorUnlockCodes => Set<OperatorUnlockCode>();
     public DbSet<EmployeeNotification> EmployeeNotifications => Set<EmployeeNotification>();
     public DbSet<MonthlyVoteBallot> MonthlyVoteBallots => Set<MonthlyVoteBallot>();
     public DbSet<MonthlyVoteTally> MonthlyVoteTallies => Set<MonthlyVoteTally>();
@@ -152,6 +155,7 @@ public class AppDbContext : DbContext
             typeof(DailyReportRecipient), typeof(DailyReportDelivery),
             typeof(NotificationEvent), typeof(Notification), typeof(NotificationDelivery),
             typeof(NotificationPreference), typeof(NotificationBranchPreference),
+            typeof(KeptScan),
             typeof(HourlyLeave),
             typeof(SiteVisit),
             typeof(PendingCheckOutPhoto),
@@ -243,6 +247,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<AttendanceSelfCorrection>().Property(c => c.Kind).HasMaxLength(40);
         modelBuilder.Entity<AttendanceSelfCorrection>().Property(c => c.Reason).HasMaxLength(500);
         modelBuilder.Entity<ProcessedScan>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        modelBuilder.Entity<KeptScan>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<Announcement>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<AnnouncementRecipient>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<AnnouncementRecipient>().HasIndex(r => r.AnnouncementId);
@@ -305,6 +310,11 @@ public class AppDbContext : DbContext
         // For the retention job: rows older than the offline-trust window can never be replayed, so
         // they are deleted nightly by this date index instead of a growing seq scan.
         modelBuilder.Entity<ProcessedScan>().HasIndex(p => new { p.TenantId, p.ProcessedAtUtc });
+        // SEC-003: «did this person's phone reach the server after an offline scan's time, long before the scan itself
+        // arrived?» — asked by every offline scan (OfflineScanRules.OnlineSinceScan). One person's arrivals over a
+        // range: without the person in the index that is the whole tenant's month of scans for each queued tap.
+        modelBuilder.Entity<ProcessedScan>()
+            .HasIndex(p => new { p.TenantId, p.EmployeeId, p.ProcessedAtUtc }, "IX_ProcessedScans_Employee_ProcessedAt");
 
         // The durable photo-upload queue: the worker's poll is "this tenant, due now", so the index
         // leads with what it filters on. One row per record — a scan can't queue its selfie twice.

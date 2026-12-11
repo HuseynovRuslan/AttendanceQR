@@ -29,6 +29,8 @@ const world = vi.hoisted(() => ({
   line: 'up' as 'up' | 'down',
   /** What the phone saved instead of sending. */
   enqueued: [] as Record<string, unknown>[],
+  /** What the drain settled, with its verdict. */
+  settled: [] as Record<string, unknown>[],
 }))
 
 const SUB = 'e1'
@@ -70,7 +72,7 @@ vi.mock('../lib/offlineQueue', async (original) => ({
   scansFor: async () => world.queued,
   allScans: async () => world.queued,
   enqueueScan: async (item: Record<string, unknown>) => { world.enqueued.push(item) },
-  settleScan: async () => {},
+  settleScan: async (item: Record<string, unknown>, outcome: Record<string, unknown>) => { world.settled.push({ ...item, ...outcome }) },
 }))
 vi.mock('html5-qrcode', () => ({
   Html5QrcodeSupportedFormats: { QR_CODE: 0 },
@@ -105,7 +107,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-04T22:10:00Z')) // 02:10 on the 5th in Baku
   Object.assign(world, {
     queued: [], today: { status: 204, data: undefined }, scans: [], answers: [], cameraAsks: 0, camera: 'none',
-    profile: NIGHT_WORKER, line: 'up', enqueued: [],
+    profile: NIGHT_WORKER, line: 'up', enqueued: [], settled: [],
   })
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
@@ -582,5 +584,247 @@ describe("the remembered /me/today answer, once its night is closed (re-review, 
 
     expect(screen.queryByText(/Gecə növbəsi/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Giriş et' })).toBeTruthy()
+  })
+})
+
+describe('a scan the server keeps for a person — CheckOutDeferred (08.12.2026, the owner\'s item 3)', () => {
+  // 13:00 the day after: last night's stretch is still open on the server and this scan came long past its planned end.
+  // The server records it and keeps its time beside the stretch for a person; the phone must say «recorded» — never the
+  // error card a code it did not know used to fall to — and must not keep it to send again.
+  const KEPT = '2026-12-05T09:00:05.000Z'
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    world.today = { status: 204, data: undefined }
+    world.camera = 'working'
+  })
+
+  it('is said as recorded, with the exit to be confirmed by the manager', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'CheckOutDeferred', recordId: 'r1', checkInAtUtc: NIGHT_IN, scanAtUtc: KEPT, proposedCheckOutAtUtc: KEPT },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(screen.getByText('Skanınız qeydə alındı')).toBeTruthy()
+    expect(screen.getByText(/Çıxış vaxtını rəhbəriniz təsdiqləyəcək/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('a replay the ledger answers says the same', async () => {
+    world.answers = [{
+      status: 200,
+      data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'CheckOutDeferred', recordedAtUtc: KEPT },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız qeydə alındı')).toBeTruthy()
+    expect(screen.getByText(/rəhbəriniz təsdiqləyəcək/)).toBeTruthy()
+  })
+
+  it('from the queue: archived as sent — no refusal, nothing reported', async () => {
+    world.queued = [{
+      clientScanId: 'k1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: KEPT, queuedAtMs: Date.parse(KEPT), employeeId: SUB,
+    }]
+    world.answers = [{
+      status: 200,
+      data: { action: 'CheckOutDeferred', recordId: 'r1', checkInAtUtc: NIGHT_IN, scanAtUtc: KEPT, proposedCheckOutAtUtc: KEPT },
+    }]
+    await act(async () => { await syncOfflineScans() })
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.settled).toEqual([expect.objectContaining({ clientScanId: 'k1', outcome: 'sent' })])
+  })
+})
+
+describe('tonight after a finished morning, with no signal (08.12.2026, round 2 — the independent review\'s re-check)', () => {
+  // The day 07:46 → 17:51 is remembered as the server last said it: finished. Shift 20:00–06:00, so tonight's arrival is
+  // taken from 18:00 on. The phone used to read the remembered «finished» as the last word for the whole day: no camera,
+  // no button, nothing even queued — and tonight went unrecorded.
+  const DAY_IN = '2026-12-05T03:46:00.000Z'   // 07:46
+  const DAY_OUT = '2026-12-05T13:51:00.000Z'  // 17:51
+
+  function rememberedFinishedDay() {
+    rememberShift(SUB, NIGHT_WORKER)
+    const day = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: DAY_OUT } as never
+    rememberRecords(SUB, [day], 'all')
+    rememberToday(SUB, day)
+    world.today = 'offline'
+    world.line = 'down'
+  }
+
+  it('from the early tolerance on, the phone offers tonight\'s arrival and keeps it in the queue', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:30:00Z')) // 18:30
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberedFinishedDay()
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Bu gün tamamlandı')).toBeNull()
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+
+  it('tonight\'s arrival already waiting in the queue: the screen reads it, and the next scan is its exit', async () => {
+    // Re-review, round 2: the phone's rule used to answer «arrive» before the queue was read — the 21:00 tap went out as a
+    // second arrival, the server closed the night at 21:00 with it, and the 08:00 exit opened a stray day.
+    vi.setSystemTime(new Date('2026-12-05T17:00:00Z')) // 21:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberedFinishedDay()
+    const arrival = '2026-12-05T14:10:00.000Z' // 18:10
+    world.queued = [{
+      clientScanId: 'q-in', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: arrival, queuedAtMs: Date.parse(arrival), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeNull()
+    expect(screen.getByText(/hələ çıxış etməmisiniz/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Çıxış et' })).toBeTruthy()
+  })
+
+  it('offline all day, the morning\'s exit still in the queue: tonight\'s arrival can still be scanned (the review\'s last look)', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:10:00Z')) // 18:10
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberShift(SUB, NIGHT_WORKER)
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: null } as never
+    rememberRecords(SUB, [morning], 'all')
+    rememberToday(SUB, morning)
+    world.today = 'offline'
+    world.line = 'down'
+    world.queued = [{
+      clientScanId: 'q-out', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: DAY_OUT, queuedAtMs: Date.parse(DAY_OUT), employeeId: SUB,
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText('Çıxış telefonda saxlanılıb')).toBeNull()
+    expect(screen.getByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+
+  it('the morning\'s exit AND tonight\'s arrival both in the queue: at work since 18:10, the next scan its exit (the review\'s last look, 2)', async () => {
+    // Read only at the end, the day stopped at the 17:51 exit and the night rule offered «Giriş et» at 21:00: that tap went
+    // out as a second arrival, the server closed the night at 21:00 with it, and the 08:00 exit opened a stray day.
+    vi.setSystemTime(new Date('2026-12-05T17:00:00Z')) // 21:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberShift(SUB, NIGHT_WORKER)
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: DAY_IN, checkOutAtUtc: null } as never
+    rememberRecords(SUB, [morning], 'all')
+    rememberToday(SUB, morning)
+    world.today = 'offline'
+    world.line = 'down'
+    const arrival = '2026-12-05T14:10:00.000Z' // 18:10
+    world.queued = [DAY_OUT, arrival].map((t, i) => ({
+      clientScanId: `q-${i}`, qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: t, queuedAtMs: Date.parse(t), employeeId: SUB,
+    }))
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.queryByText(/Günün növbəti hissəsi üçün giriş edin/)).toBeNull()
+    expect(screen.getByText(/hələ çıxış etməmisiniz/).textContent).toContain('18:10')
+    expect(screen.getByRole('button', { name: 'Çıxış et' })).toBeTruthy()
+  })
+
+  it('before it, the day reads finished — and «Yenə skan edin» still lets the person scan, the server to decide', async () => {
+    vi.setSystemTime(new Date('2026-12-05T12:30:00Z')) // 16:30
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    rememberedFinishedDay()
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+
+    expect(screen.getByText('Bu gün tamamlandı')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'İşə qayıtmısınız? Yenə skan edin' }))
+    await steps(1500)
+    expect(screen.queryByText('Bu gün tamamlandı')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.enqueued).toHaveLength(1)
+  })
+})
+
+describe('a scan the server could not decide and KEPT for a person (08.12.2026, round 2 — no real scan lost in silence)', () => {
+  // The server answers with the code an older phone reads, and kept = true beside it. This phone must say the scan was
+  // kept — never the refusal it used to be read as, never an error — and must not keep it to send again.
+  const SCAN = '2026-12-05T09:00:05.000Z'
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00
+    localStorage.setItem('attendanceqr.pushGateDay', new Date().toISOString().slice(0, 10))
+    world.today = { status: 204, data: undefined }
+    world.camera = 'working'
+  })
+
+  it('after a finished day: «Bu gün tamamlanıb», and that this scan was kept for the manager', async () => {
+    world.answers = [{
+      status: 409,
+      data: { error: 'AlreadyCompleted', kept: true, keptScanId: 'k1', keptReason: 'AfterDayClosed', scanAtUtc: SCAN },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(screen.getByText('Bu gün tamamlanıb')).toBeTruthy()
+    expect(screen.getByText(/ayrıca saxlanıldı — işə qayıtmısınızsa, rəhbəriniz onu qeyd edəcək/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+    expect(world.enqueued).toHaveLength(0)
+  })
+
+  it('a reason the phone has no words for of its own: «Skanınız saxlanıldı», never an error', async () => {
+    world.answers = [{ status: 409, data: { error: 'SomethingNew', kept: true, keptReason: 'SomethingNew', scanAtUtc: SCAN } }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız saxlanıldı')).toBeTruthy()
+    expect(screen.getByText(/özü yaza bilmədi və itirmədi/)).toBeTruthy()
+    expect(screen.queryByText(/qəbul edilmədi/)).toBeNull()
+  })
+
+  it('a replay the ledger answers as kept says the same', async () => {
+    world.answers = [{
+      status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'KeptForReview', recordedAtUtc: SCAN },
+    }]
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await steps(5000)
+
+    expect(screen.getByText('Skanınız saxlanıldı')).toBeTruthy()
+  })
+
+  it('from the queue: archived as kept — no refusal, nothing reported', async () => {
+    world.queued = [{
+      clientScanId: 'q1', qrToken: '', deviceFingerprint: 'd1', latitude: BRANCH.latitude, longitude: BRANCH.longitude,
+      clientTimestampUtc: SCAN, queuedAtMs: Date.parse(SCAN), employeeId: SUB,
+    }]
+    world.answers = [{ status: 409, data: { error: 'OutOfOrder', kept: true, keptReason: 'OutOfOrder', scanAtUtc: SCAN } }]
+    await act(async () => { await syncOfflineScans() })
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.settled).toEqual([expect.objectContaining({ clientScanId: 'q1', outcome: 'kept', code: 'OutOfOrder' })])
   })
 })

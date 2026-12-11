@@ -39,6 +39,21 @@ public static class HourlyLeaveShare
         AppDbContext db, IReadOnlyCollection<(Guid EmployeeId, DateOnly Date, int UnpaidMinutes)> days, CancellationToken ct)
     {
         var result = new Dictionary<Guid, decimal>();
+        foreach (var ((employeeId, _), share) in await UnpaidDayShareByDayAsync(db, days, ct))
+            result[employeeId] = result.GetValueOrDefault(employeeId) + share;
+        foreach (var key in result.Keys.ToList())
+            result[key] = Math.Round(result[key], 4, MidpointRounding.AwayFromZero);
+        return result;
+    }
+
+    /// <summary>
+    /// The same share day by day (unrounded): the payroll charges each calendar month on its own norm (PayrollMath), so
+    /// it needs to know which month a day's share belongs to, and whether the day is inside the person's employment.
+    /// </summary>
+    public static async Task<Dictionary<(Guid EmployeeId, DateOnly Date), decimal>> UnpaidDayShareByDayAsync(
+        AppDbContext db, IReadOnlyCollection<(Guid EmployeeId, DateOnly Date, int UnpaidMinutes)> days, CancellationToken ct)
+    {
+        var result = new Dictionary<(Guid EmployeeId, DateOnly Date), decimal>();
         var relevant = days.Where(d => d.UnpaidMinutes > 0).ToList();
         if (relevant.Count == 0)
             return result;
@@ -57,10 +72,9 @@ public static class HourlyLeaveShare
                 continue;
             var shift = EffectiveShift.Resolve(e, plan.ScheduleFor(e.Id, date, e.ScheduleId, schedules), location);
             var share = Math.Min(1m, (decimal)unpaid / ShiftMinutes(shift, date));
-            result[employeeId] = result.GetValueOrDefault(employeeId) + share;
+            // Added up as the per-person sum always was; the payroll hands in one row per person and day.
+            result[(employeeId, date)] = result.GetValueOrDefault((employeeId, date)) + share;
         }
-        foreach (var key in result.Keys.ToList())
-            result[key] = Math.Round(result[key], 4, MidpointRounding.AwayFromZero);
         return result;
     }
 }

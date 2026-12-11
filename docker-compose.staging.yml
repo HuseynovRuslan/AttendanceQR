@@ -46,6 +46,9 @@ services:
       QrToken__ExpiryExemptLocationId: ${QrToken__ExpiryExemptLocationId:-}
       Cors__AllowedOrigins: ${Cors__AllowedOrigins}
       App__SuperAdminEmployeeIds: ${App__SuperAdminEmployeeIds:-}
+      # Full operators and the console's session length (SEC-032, SEC-005) — see the prod file.
+      App__FullOperatorEmployeeIds: ${App__FullOperatorEmployeeIds:-}
+      Jwt__OperatorExpiryMinutes: ${Jwt__OperatorExpiryMinutes:-720}
       # Operator/system accounts kept out of the staff lists and reports — see the prod file.
       App__HiddenEmails: ${App__HiddenEmails:-}
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
@@ -81,6 +84,11 @@ services:
       # Change requests (docs/tesdiq-sistemi-faza1.md): the deployment switch is on for staging, so the flow can
       # be accepted here. Nothing changes until an approval area is switched on, structure by structure.
       Approvals__Enabled: ${Approvals__Enabled:-true}
+      # The operator's break-glass code (B1.1) — OFF here too, as a literal: see the prod file. Trying it on staging is a
+      # change to this line, with the owner's permission. Staging uses its own test bot, never production's.
+      OperatorUnlock__Enabled: "false"
+      OperatorUnlock__TelegramBotToken: ${OperatorUnlock__TelegramBotToken:-}
+      OperatorUnlock__TelegramChatId: ${OperatorUnlock__TelegramChatId:-}
       DeviceBinding__AutoBind: ${DeviceBinding__AutoBind:-true}
       DeviceBinding__MaxActiveDevices: ${DeviceBinding__MaxActiveDevices:-3}
       DeviceBinding__MaxBindsPer30Days: ${DeviceBinding__MaxBindsPer30Days:-3}

@@ -17,6 +17,12 @@ const PRESETS = [
   'Rəhbərin təsdiqi ilə',
 ]
 
+/**
+ * DAT-001: the longest one stretch of work — and one day's stretches together — the server lets anybody write by hand
+ * (ManualTimeRules.MaxSpanHours): the 24-hour duty and four hours of handover. Only for the words below; the server decides.
+ */
+export const MAX_SPAN_HOURS = 28
+
 /** What the refusals mean, for every screen that corrects attendance. */
 export const CORRECTION_ERROR: Record<string, string> = {
   ReasonRequired: 'Səbəbi yazın — ən azı 3 hərf.',
@@ -28,7 +34,67 @@ export const CORRECTION_ERROR: Record<string, string> = {
   // Undoing a check-out while a later stretch of the same day is still open would check the person in twice.
   AnotherBlockOpen: 'Bu gün işçinin başqa açıq girişi var — əvvəlcə o girişi bağlayın və ya silin, sonra bu çıxışı silin.',
   AlreadyReviewed: 'Bu sorğuya artıq qərar verilib.',
+  // DAT-001: a day nobody could have worked — refused by the server, whatever the screen sends.
+  SpanTooLong: `Bir qeyd ${MAX_SPAN_HOURS} saatdan uzun ola bilməz — giriş və çıxışın tarixini yoxlayın.`,
+  CheckInOutsideDay:
+    'Giriş vaxtı qeydin gününə aid deyil. Giriş həmin gün olmalıdır: gecə növbəsində ən gec növbəti gün saat 12:00-dək, '
+    + 'çıxışı yazılan qeyddə ən tez əvvəlki gün saat 12:00-dan. Çıxışı yazılmayan (açıq) qeydin girişi qeydin günündən tez ola bilməz '
+    + '— belə qeydi girişin olduğu günə yazın.',
+  OverlapsAnotherRecord:
+    'Bu vaxt işçinin başqa qeydi ilə üst-üstə düşür — əvvəlcə o qeydi düzəldin. Həmin gün çıxışı yazılmamış (açıq) qeyd '
+    + 'varsa, növbəti skan onu bu vaxtın üstündən bağlaya bilər: əvvəlcə onun real çıxış vaxtını yazın.',
+  DayTooLong:
+    `Bu günün qeydləri və sahə ziyarətləri birlikdə ${MAX_SPAN_HOURS} saatdan çox olur — saatları yoxlayın. `
+    + 'Gecə növbəsi səhv tarixdə yazılıbsa, o qeydi silin və növbəni başladığı günə əlavə edin.',
   NoApprover: 'İkinci təsdiq üçün təsdiq hüququ olan başqa şəxs lazımdır — «Səlahiyyətlər»də birinə «Öz düzəlişini təsdiqləmək» verin.',
+  // DAT-001: another write of the same person (a scan, another admin's correction) held their days too long — nothing was
+  // written, and the same press a moment later is judged on the day as it then is.
+  PersonBusy: 'Bu işçinin qeydləri bu an başqa əməliyyatla yazılır — heç nə dəyişmədi. Bir neçə saniyədən sonra yenidən cəhd edin.',
+  // 08.12.2026 (the owner's item 2): a void only for a CLOSED record of a PAST day — a voided open or today's record
+  // would take the person's next real scans with it.
+  VoidOpenRecord:
+    'Açıq qeydi ləğv etmək olmaz — işçinin növbəti real skanları ona yazılardı. Gün bitəndən sonra, çıxışı yazılmış qeydi ləğv edin; '
+    + 'indi xəbərdarlıq göndərə bilərsiniz.',
+  VoidTodayRecord:
+    'Bugünkü qeydi ləğv etmək olmaz — işçinin bu günün qalan skanları qəbul olunmazdı. Sabah ləğv edin; indi xəbərdarlıq göndərə bilərsiniz.',
+  AlreadyVoided: 'Qeyd ləğv edilib — əvvəlcə onu bərpa edin, sonra düzəldin.',
+  // The review list (AttendanceReview): decided meanwhile, or the time missing.
+  NotWaitingForReview: 'Bu qeyd artıq yoxlama gözləmir — siyahını yeniləyin.',
+  CheckOutRequired: 'Real çıxış vaxtını yazın.',
+  // The kept scans (KeptScan, 08.12.2026 round 2): decided meanwhile, or what the decision needs has changed.
+  AlreadyResolved: 'Bu skana artıq qərar verilib — siyahını yeniləyin.',
+  KeptScanNotFound: 'Skan tapılmadı — siyahını yeniləyin.',
+  RelatedRecordMissing: 'Skanın aid olduğu qeyd artıq yoxdur — «Yeni blok» seçin və ya rədd edin.',
+  AnotherStretchOpen:
+    'Bu gün işçinin çıxışı yazılmamış (açıq) qeydi var — əvvəlcə onun real çıxış vaxtını yazın, '
+    + 'və ya yeni blok üçün çıxış vaxtını da yazın.',
+}
+
+/**
+ * The same refusals on the screens that only DECIDE a request (a forgotten check-out, a self-correction): nothing there
+ * can be edited, so the words say what to do with the request — the request is what would make the impossible day.
+ */
+export const DECISION_ERROR: Record<string, string> = {
+  ...CORRECTION_ERROR,
+  SpanTooLong: `Tələb ${MAX_SPAN_HOURS} saatdan uzun qeyd yaradır — rədd edin və günü real vaxtla bağlayın.`,
+  CheckInOutsideDay: 'Tələbdəki giriş vaxtı qeydin gününə aid deyil — rədd edin və günü real vaxtla düzəldin.',
+  OverlapsAnotherRecord:
+    'Tələb işçinin başqa qeydi ilə üst-üstə düşən gün yaradır — rədd edin və ya əvvəlcə o qeydi düzəldin. Həmin gün çıxışı '
+    + 'yazılmamış (açıq) qeyd varsa, əvvəlcə onun real çıxış vaxtını yazın.',
+  DayTooLong: `Tələb bu günün qeydlərini birlikdə ${MAX_SPAN_HOURS} saatdan çox edir — rədd edin və günü real vaxtla bağlayın.`,
+}
+
+/**
+ * The same refusals for «Çıxışı sil». Undoing a check-out leaves the stretch open until the person's next scan, and a
+ * scan's check-out judges no length — so the way out is never another date, it is the real check-out typed instead.
+ */
+export const UNDO_ERROR: Record<string, string> = {
+  CheckInOutsideDay:
+    'Bu qeydin girişi öz gününə aid deyil: çıxışı silinsə, növbəti skan onu bağlayanda gün həddən uzun ola bilər. '
+    + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
+  OverlapsAnotherRecord:
+    'Çıxışı silinsə, qeyd yenidən açıq qalar və növbəti skan onu işçinin sonrakı qeydinin üstündən bağlaya bilər. '
+    + 'Çıxışı silmək əvəzinə real çıxış vaxtını yazın.',
 }
 
 /** The words for a correction that was not made, naming who can make it when the server says (one's own day). */

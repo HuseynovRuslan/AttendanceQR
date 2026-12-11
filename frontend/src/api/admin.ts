@@ -8,6 +8,23 @@ import {
 
 // --- reports / today -------------------------------------------------------
 
+/**
+ * One stretch of a day worked in more than one (DayBlock on the server). SEC-003: each stretch is its own record and
+ * may have come from the offline queue, so it carries its own offline times and doubts — the row's offline fields are
+ * the FIRST stretch's only. Older backends send the two times alone.
+ */
+export interface DayBlockSpan {
+  inAtUtc: string | null
+  outAtUtc: string | null
+  recordId?: string | null
+  wasOffline?: boolean
+  inReceivedAtUtc?: string | null
+  outReceivedAtUtc?: string | null
+  inOfflineFlags?: OfflineScanFlag[] | null
+  outOfflineFlags?: OfflineScanFlag[] | null
+  offlineNeedsReview?: boolean
+}
+
 export interface DayAttendanceRow {
   /** The person corrected this day themselves — only where nobody else could; «öz düzəlişi» on the row. */
   selfCorrected?: boolean
@@ -37,6 +54,15 @@ export interface DayAttendanceRow {
   earlyDepartureReason?: string | null
   // True when captured offline and synced later — the time is the phone's clock (older backends omit).
   wasOffline?: boolean
+  /** SEC-003: when the server actually RECEIVED each offline side. Null for a side scanned online — its time IS the
+   *  server's. The record's own check-in/out time is the phone's clock; these sit beside it. Older backends omit. */
+  checkInReceivedAtUtc?: string | null
+  checkOutReceivedAtUtc?: string | null
+  /** Why each side's phone time is in doubt — OfflineScanFlag names; empty/null for an ordinary scan. */
+  checkInOfflineFlags?: OfflineScanFlag[] | null
+  checkOutOfflineFlags?: OfflineScanFlag[] | null
+  /** A doubtful offline time nobody has checked («Yoxlanıldı») or voided yet. */
+  offlineNeedsReview?: boolean
   /** Where the employee stood at check-in (scan position); null on older/admin records. */
   checkInLatitude?: number | null
   checkInLongitude?: number | null
@@ -67,7 +93,7 @@ export interface DayAttendanceRow {
   /** How many stretches this day was worked in. 1 for everybody but a split-shift crew. */
   blocks?: number
   /** Each stretch, in order — sent only when there is more than one, so an ordinary row is untouched. */
-  blockSpans?: { inAtUtc: string | null; outAtUtc: string | null }[] | null
+  blockSpans?: DayBlockSpan[] | null
   /** When the LAST stretch ended — on a split day the night's departure, not the morning block's. */
   lastCheckOutAtUtc?: string | null
   /** Minutes worked as the SERVER counts them: closed sessions added up, the breaks between them unpaid, an open
@@ -126,6 +152,10 @@ export interface EmployeeReportRow {
   /** Ezamiyyət, apart from leave: on a trip the person WAS working, just away from a poster. */
   tripDays: number
   permissionDays: number
+  /** SEC-003: days with a scan synced from the offline queue (phone time), and of those the ones whose time is in
+   *  doubt and not yet checked. Older backends omit. */
+  offlineDays?: number
+  offlineSuspectDays?: number
   /** Approved hourly leave («saatlıq icazə») in the period: all of it, and the paid / unpaid parts not spent at work.
    *  Beside totalWorkedHours, never inside it. Absent on a server from before the module. */
   hourlyLeaveHours?: number
@@ -561,14 +591,102 @@ export interface PayrollRow {
   overtimeHours: number
   earlyLeaveHours: number
   earlyArriveHours: number
+  /** The daily rate (salary ÷ the month's norm). 0 when the period spans months whose rates differ — see `months`. */
   perDay: number
   deduction: number
   payable: number
   /** Days in the period the person corrected themselves — the accountant sees them before paying. */
   selfCorrectedDays?: number
+  /** SEC-003 — a warning beside the pay, never part of it: days with a doubtful offline time nobody has checked. */
+  offlineSuspectDays?: number
+  /** Of those, the days whose presence rests on a doubtful offline arrival alone — the only ones that could move money. */
+  offlineDoubtfulPresenceDays?: number
+  /** How much less the line would pay if those days were voided as false (the line priced again). NOT part of `payable`. */
+  offlineAtStake?: number
+  // ── Audit DAT-002 / DAT-003 (2026-12). `scheduledDays` above is now the working days the line PAYS for: inside the
+  //    period and inside the employment. Older backends omit everything below. ──
+  /** The person's working days in the WHOLE month(s) — the divisor («Ayda 22 iş günü»). */
+  normDays?: number
+  /** The salary earned for `scheduledDays`: the salary itself for a whole month, its share for a part. */
+  accrued?: number
+  /** Unpaid-leave days that were charged — working days only. `unpaidDays` keeps counting calendar days. */
+  unpaidWorkingDays?: number
+  /** Absences that were charged — those inside the employment. */
+  deductedAbsentDays?: number
+  /** «İşə qəbul» / «İşdən çıxma» as entered (yyyy-MM-dd); null when not. */
+  hireDate?: string | null
+  terminationDate?: string | null
+  /** What to look at before paying — see PAYROLL_NOTE_TEXT. */
+  notes?: PayrollNoteCode[] | null
+  /** Each calendar month of the period, priced on its own; the figures above are their sums. */
+  months?: PayrollMonthLine[] | null
+  // ── Round 2 (2026-12). The money above is what has been EARNED up to today; a period that runs past today carries a
+  //    forecast beside it, never inside it. Older backends omit everything below. ──
+  /** Working days up to today with no day row and nothing on record to explain it: paid, not charged — the tabel
+   *  prints them «Q». See the MissingDayRows note. */
+  missingDayRows?: number
+  /** Working days up to today that a recorded unpaid leave covers but that have no day row (an account switched off,
+   *  say): paid, not charged — the UnpaidLeaveWithoutDays note, with its count. Decision list Q-19. */
+  unpaidLeaveWithoutDayRows?: number
+  /** Set only when the period runs past today: working days after today that the forecast assumes are paid… */
+  forecastDays?: number | null
+  /** …of which an unpaid leave on record already covers these — forecast as not paid. */
+  forecastUnpaidDays?: number | null
+  /** The whole period as it stands if every remaining working day is paid (today's figures plus the rest). A
+   *  forecast, not money earned: never add it to `accrued`/`payable`. Null with no forecast or no salary. */
+  forecastAccrued?: number | null
+  forecastDeduction?: number | null
+  forecastPayable?: number | null
+  /** Decision list Q-12 — a warning beside the pay, never part of it: days of the period up to today on which the person
+   *  has a day row at a branch OUTSIDE this report's scope. The line still pays them, so the same salary is counted in
+   *  that branch's table too — pay it from the company-wide report only. A count only: the branch is never named. 0 on
+   *  the company-wide report. Older backends omit. */
+  otherBranchDays?: number
+  /** Independent audit 09.12.2026, AUD-05 — a warning beside the pay, never part of it: kept scans of the period nobody
+   *  has decided yet… */
+  pendingKeptScans?: number
+  /** …records of the period a scan set aside (a deferred check-out, a parked morning) nobody has decided yet… */
+  pendingReviews?: number
+  /** …and the two together. The money is priced as the days stand now; a decision rebuilds its day. Older backends omit. */
+  pendingDecisions?: number
   /** Hourly leave in the period, and its unpaid part — which «deduction» already includes. */
   hourlyLeaveHours?: number
   unpaidLeaveHours?: number
+}
+
+/** The backend's PayrollRow.Notes codes. */
+export type PayrollNoteCode =
+  | 'Prorated'
+  | 'NoHireDate'
+  | 'NoTerminationDate'
+  | 'WorkedOutsideEmployment'
+  | 'AbsentOutsideEmployment'
+  | 'CalendarNorm'
+  | 'AbsentOnNonWorkingDay'
+  | 'DayOffOnWorkingDay'
+  | 'UnpaidLeaveWithoutDays'
+  | 'EmploymentUnknown'
+  | 'MissingDayRows'
+  | 'OtherBranchDays'
+  | 'PendingDecisions'
+
+/** One calendar month of a payroll line, on its own norm and daily rate. */
+export interface PayrollMonthLine {
+  year: number
+  month: number
+  normDays: number
+  paidDays: number
+  absentDays: number
+  unpaidWorkingDays: number
+  perDay: number
+  accrued: number
+  deduction: number
+  /** As on PayrollRow, for this month's part of the period; set only when the month runs past today. */
+  forecastDays?: number | null
+  forecastUnpaidDays?: number | null
+  forecastAccrued?: number | null
+  forecastDeduction?: number | null
+  forecastPayable?: number | null
 }
 
 export interface PayrollReport {
@@ -579,6 +697,27 @@ export interface PayrollReport {
   totalMonthlySalary: number
   totalDeduction: number
   totalPayable: number
+  /** SEC-003 — see PayrollRow.offlineSuspectDays. Older backends omit. */
+  totalOfflineSuspectDays?: number
+  totalOfflineAtStake?: number
+  /** Σ accrued — what totalPayable is counted down from. Older backends omit. */
+  totalAccrued?: number
+  /** The last day the figures cover (yyyy-MM-dd): `to`, or the company's today when the period runs past it. Null
+   *  when the whole period is still to come. */
+  actualTo?: string | null
+  /** The forecast's first day when the period runs past today; null otherwise — and then every forecast field is. */
+  forecastFrom?: string | null
+  totalForecastAccrued?: number | null
+  totalForecastDeduction?: number | null
+  totalForecastPayable?: number | null
+  /** Decision list Q-12: the report does not cover every branch of the company — a branch picked, or a «Hamısı» that
+   *  reaches only some branches (a manager's). Its totals are not the company's payroll. Older backends omit. */
+  partialScope?: boolean
+  /** Item 4 of 08.12.2026: THE final payroll — the company-level «Hamısı», no branch picked, asked with company scope.
+   *  Every other payroll is a branch view, never paid from. A label only: no figure changes. Older backends omit. */
+  finalPayroll?: boolean
+  /** AUD-05: Σ pendingDecisions of the lines. Informational — blocks nothing, changes no figure. Older backends omit. */
+  totalPendingDecisions?: number
 }
 
 /** Payroll table for the period. Admin only (salaries are sensitive) → 403 for a manager. */
@@ -586,6 +725,23 @@ export function getPayroll(from: string, to: string, locationId?: string) {
   const q = new URLSearchParams({ from, to })
   if (locationId) q.set('locationId', locationId)
   return apiRequest<PayrollReport | { error: string }>(`/api/reports/payroll?${q}`)
+}
+
+/** The file name of an attachment, from its Content-Disposition — null when there is none to read. The RFC 5987 form
+ *  (`filename*=UTF-8''…`, with or without a language tag) wins over the plain `filename=`, as ASP.NET sends both. The
+ *  header reaches a page on another origin only because the API exposes it (SpaCors, AUD-04). */
+export function attachmentName(header: string | null | undefined): string | null {
+  if (!header) return null
+  const star = /filename\*=UTF-8'[^']*'([^;]+)/i.exec(header)
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      /* fall through to the plain name */
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)
+  return plain ? plain[1].trim() : null
 }
 
 /** Streams the payroll .xlsx back as a blob and triggers a browser download. */
@@ -601,7 +757,9 @@ export async function downloadPayrollExcel(from: string, to: string, locationId?
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `maas_${from}_${to}.xlsx`
+  // The server's own name says whether it is the final payroll or a branch view (item 4 of 08.12.2026); a server that
+  // sends none keeps the old one.
+  a.download = attachmentName(res.headers.get('Content-Disposition')) ?? `maas_${from}_${to}.xlsx`
   document.body.appendChild(a)
   a.click()
   a.remove()
@@ -825,6 +983,10 @@ export interface AdminEmployee extends AdminEmployeeRow {
   consentAcceptedAtUtc?: string | null
   /** The last time the account was switched off or back on, and by whom; null when none was recorded. */
   activationChange?: ActivationChange | null
+  /** «İşə qəbul tarixi» / «İşdən çıxma tarixi» (yyyy-MM-dd) — what the payroll prorates by. Entered by a person, set
+   *  only through `setEmploymentDates`; never derived from the account being activated or switched off. */
+  hireDate?: string | null
+  terminationDate?: string | null
   createdAtUtc: string
 }
 
@@ -982,6 +1144,41 @@ export function updateEmployee(id: string, payload: EmployeeUpdatePayload) {
     method: 'PUT',
     body: payload,
   })
+}
+
+/** The longest reason the backend accepts for a change of employment dates (EmploymentDatesAudit.MaxReasonLength). */
+export const EMPLOYMENT_DATES_REASON_MAX = 300
+
+/**
+ * PUT /api/admin/employees/{id}/employment-dates — the hire and leaving dates, on their own endpoint so that no
+ * `updateEmployee` caller has to carry them (the update request blanks whatever it is not sent). null = not entered.
+ * The dates move money (the payroll prorates by them), so a change needs a reason, and it is written to the audit log
+ * with both dates before and after and who made it. Saving the same dates again needs no reason and writes nothing.
+ * Errors: ReasonRequired, ReasonTooLong (with `max`), TerminationBeforeHire, DateOutOfRange, EmployeeNotFound.
+ */
+export function setEmploymentDates(id: string, hireDate: string | null, terminationDate: string | null, reason: string) {
+  return apiRequest<
+    { id: string; hireDate: string | null; terminationDate: string | null } | { error: string; max?: number }
+  >(`/api/admin/employees/${id}/employment-dates`, { method: 'PUT', body: { hireDate, terminationDate, reason } })
+}
+
+/** One recorded change of somebody's hire or leaving date, newest first. */
+export interface EmploymentDatesChange {
+  atUtc: string
+  /** Who made it, by name in the company; null when not known. */
+  byName: string | null
+  /** Made by the platform's support inside a support session. */
+  bySupport: boolean
+  hireFrom: string | null
+  hireTo: string | null
+  terminationFrom: string | null
+  terminationTo: string | null
+  reason: string
+}
+
+/** GET /api/admin/employees/{id}/employment-dates/history — every change of the dates, newest first. */
+export function getEmploymentDatesHistory(id: string) {
+  return apiRequest<EmploymentDatesChange[] | { error: string }>(`/api/admin/employees/${id}/employment-dates/history`)
 }
 
 export function deleteEmployee(id: string, force = false) {
@@ -1195,18 +1392,28 @@ export function resetEmployeeAttendance(id: string) {
   )
 }
 
-/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. */
-export function resetReferencePhoto(id: string) {
-  return apiRequest<{ id: string } | { error: string }>(`/api/admin/employees/${id}/reset-reference-photo`, {
+/** Photo audit: clear ONE employee's reference selfie — re-seeds on their next check-in. The old picture is deleted,
+ *  and the reset is written to the audit log with the admin's `reason` (required, ≤ 300 characters). */
+export function resetReferencePhoto(id: string, reason: string) {
+  return apiRequest<{ id: string } | { error: string; max?: number }>(`/api/admin/employees/${id}/reset-reference-photo`, {
     method: 'POST',
+    body: { reason },
   })
 }
 
-/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). */
-export function resetAllReferencePhotos() {
-  return apiRequest<{ reset: number } | { error: string }>('/api/admin/employees/reset-all-reference-photos', {
-    method: 'POST',
-  })
+/** How many people a «reset everyone» would touch — shown to the admin, who types it back to confirm. */
+export function getReferencePhotoSummary() {
+  return apiRequest<{ withReference: number }>('/api/admin/employees/reference-photos/summary')
+}
+
+/** Photo audit: clear ALL employees' reference selfies (e.g. all were the admin's face at setup). `expectedCount` is the
+ *  number the admin confirmed; when it no longer matches, nothing is cleared and the answer is 409 `CountChanged` with
+ *  the current `count`. */
+export function resetAllReferencePhotos(reason: string, expectedCount: number) {
+  return apiRequest<{ reset: number } | { error: string; count?: number; max?: number }>(
+    '/api/admin/employees/reset-all-reference-photos',
+    { method: 'POST', body: { reason, expectedCount } },
+  )
 }
 
 // --- device changes --------------------------------------------------------
@@ -1215,8 +1422,11 @@ export interface PendingDeviceChange {
   requestId: string
   employeeId: string
   employeeName: string
-  currentDeviceFingerprint: string | null
-  newDeviceFingerprint: string
+  /** A short one-way tag of the device on the account now — never the device id itself, which is half
+   *  of a PIN-recovery credential and does not leave the server. */
+  currentDeviceTag: string | null
+  /** The same tag for the device asking to be added. */
+  newDeviceTag: string | null
   requestedAtUtc: string
   /** New devices this person arrived with in the last 30 days, adopted at a poster or approved. */
   recentNewDevices: number
@@ -1276,7 +1486,6 @@ export interface DeviceBinding {
   employeeId: string
   employeeName: string
   deviceLabel: string | null
-  deviceFingerprint: string
   /** How the binding came to exist — "AutoBind" is the one worth a second look. */
   boundVia: 'Activation' | 'AutoBind' | 'AdminApproval'
   boundAtUtc: string
@@ -1292,7 +1501,9 @@ export function getDeviceBindings() {
 /** A handset carrying more than one employee — a brigade's shared phone. Invisible until now: every
  *  device limit is per EMPLOYEE, so nothing bounded or displayed how many accounts one phone held. */
 export interface SharedDevice {
-  fingerprint: string
+  /** One of the handset's bindings — names the handset for revoke-all. The device id itself stays on the
+   *  server. */
+  deviceKey: string
   label: string | null
   accountCount: number
   lastSeenAtUtc: string | null
@@ -1314,9 +1525,9 @@ export function getSharedDevices() {
 
 /** Revoke every account on one handset — the answer to a lost brigade phone. Does NOT sign anyone
  *  out; it stops that device scanning and leaves every account exactly as it was. */
-export function revokeSharedDevice(fingerprint: string) {
+export function revokeSharedDevice(deviceKey: string) {
   return apiRequest<{ revoked: number } | { error: string }>(
-    `/api/admin/device-bindings/device/revoke-all?fingerprint=${encodeURIComponent(fingerprint)}`,
+    `/api/admin/device-bindings/device/revoke-all?bindingId=${encodeURIComponent(deviceKey)}`,
     { method: 'POST' },
   )
 }
@@ -1616,6 +1827,9 @@ export interface TeamMember {
   phone: string | null
   tenantName: string | null
   role: string
+  /** Named Full in the server's configuration (App__FullOperatorEmployeeIds) — not changeable from the console.
+   *  Absent from a server older than SEC-032. */
+  roleFromConfig?: boolean
   isYou: boolean
   resolved: boolean
 }
@@ -2175,6 +2389,8 @@ export interface TabelLegendItem {
 export interface TabelRow {
   /** Days of the month (1-based) the person corrected themselves — marked on the grid. */
   selfCorrectedDays?: number[] | null
+  /** SEC-003: days (1-based) recorded at a doubtful offline phone time nobody has checked yet — marked «!». */
+  offlineSuspectDays?: number[] | null
   employeeId: string
   employeeName: string
   position: string | null
@@ -2344,6 +2560,39 @@ export interface StuckDeviceRow {
 /** GET /api/reports/stuck-devices */
 export function getStuckDevices() {
   return apiRequest<StuckDeviceRow[] | { error: string }>('/api/reports/stuck-devices')
+}
+
+// --- doubtful offline records (SEC-003) ----------------------------------------
+// An offline scan is written at the phone's time, and the phone's clock is the person's to change. The server records
+// every such scan — a crew with no signal must never lose its day — and marks the ones whose time it cannot believe.
+// This list is those marks nobody has looked at: date-independent, like the stuck devices above.
+
+/** Why an offline scan's phone time is in doubt — the server's OfflineScanFlags, by name. */
+export type OfflineScanFlag = 'LateSync' | 'ClockSkew' | 'ClockBehindServer' | 'OnlineSinceScan'
+
+export interface OfflineSuspectRow {
+  recordId: string
+  employeeId: string
+  employeeName: string
+  locationName: string
+  /** The attendance day (yyyy-MM-dd). */
+  date: string
+  /** Each side: the phone's time (the record's), when the server received it (null = scanned online), and why. */
+  checkInAtUtc: string | null
+  checkInReceivedAtUtc: string | null
+  checkInFlags: OfflineScanFlag[]
+  checkOutAtUtc: string | null
+  checkOutReceivedAtUtc: string | null
+  checkOutFlags: OfflineScanFlag[]
+  /** An admin has since changed the times by hand — their name. */
+  manualBy: string | null
+  /** The requester's own record: they cannot check their own day. */
+  isOwn: boolean
+}
+
+/** GET /api/reports/offline-suspects */
+export function getOfflineSuspects() {
+  return apiRequest<OfflineSuspectRow[] | { error: string }>('/api/reports/offline-suspects')
 }
 
 /** «İşçi Statistikaları» — one person's figures over the period (finished days) plus today, live. */

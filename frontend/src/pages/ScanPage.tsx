@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 // html5-qrcode itself is imported dynamically (see loadScanner) so its ~150 kB (gzipped) of QR-decoder
 // code stays OUT of the eager bundle every employee downloads to reach Login/Home. It is prefetched
@@ -17,6 +17,7 @@ import { successFeedback, errorFeedback, savedFeedback, primeFeedbackOnGesture }
 import { sendOwnQueueFirst } from '../lib/offlineSync'
 import { handOverLeftScan, noteLeftScanSending } from '../lib/leftScan'
 import { mockLocationNow } from '../lib/mockLocation'
+import { lastServerTime } from '../lib/serverClock'
 import { getDeviceFingerprint } from '../lib/device'
 import { deviceRefusalCopy } from '../lib/deviceRefusal'
 import { shouldShowPushGate } from '../lib/push'
@@ -24,7 +25,7 @@ import { enqueueScan, isServerUnavailable, scansFor, type QueuedScan } from '../
 import { mayPassOutsideFence, qrlessRoute, recallFence, recallFreeHours, recallQrless, rememberFence, rememberFreeHours, rememberQrless } from '../lib/qrless'
 import { decodeJwt } from '../lib/jwt'
 import { ForeignQrDetector, looksLikeQrToken, qrLocationId } from '../lib/qrShape'
-import { companyDate, dayRules, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
+import { companyDate, dayRules, nightMayOpenAfterExit, nightMayOpenNow, openAfterQueuedExit, todayStr, withPendingScans, type DayFacts, type TodayState } from '../lib/att'
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
 import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '../lib/chunkLoad'
@@ -51,7 +52,7 @@ import { CameraHelp, cameraFailKind, CAMERA_FAIL_REASON, type CameraFailKind } f
 import { PhotoIntro } from '../components/PhotoIntro'
 import { checkForFace } from '../lib/faceCheck'
 import { getMyProfile, todayAnswered, whyUnreachable, type MyProfile } from '../api/attendance'
-import { fmtTime } from '../lib/format'
+import { fmtDateTime, fmtTime } from '../lib/format'
 import { checkOutCardText, formatDuration } from '../lib/checkOutCard'
 
 type Card = {
@@ -435,7 +436,14 @@ export function ScanPage() {
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const [result, setResult] = useState<Card | null>(null)
-  const [today, setToday] = useState<TodayInfo>({ kind: 'loading' })
+  const [today, setTodayState] = useState<TodayInfo>({ kind: 'loading' })
+  // «Yenə skan et» on a finished day (08.12.2026, round 2 — no real scan lost in silence): the person says they came back,
+  // the scan goes to the server, which opens a stretch by its rules or keeps the scan for a person. Once asked for, a
+  // later answer that the day is finished must not shut the camera under them.
+  const scanAnywayRef = useRef(false)
+  const setToday = useCallback((info: TodayInfo) => {
+    setTodayState(scanAnywayRef.current && info.kind === 'completed' ? { kind: 'none', again: true } : info)
+  }, [])
   // Read by the scan itself: the camera callback is created once per camera session, and the day it
   // decides by must be the current one, not the one it was born with.
   const todayRef = useRef<TodayInfo>(today)
@@ -1015,7 +1023,16 @@ export function ScanPage() {
    * when it gave one, now or earlier today; undefined when there is none to be had.
    */
   function withQueued(info: TodayInfo, queued: QueuedScan[], answer?: AttendanceRecord | null): TodayInfo {
-    if (info.kind === 'loading' || info.kind === 'completed') return info
+    if (info.kind === 'loading') return info
+    if (info.kind === 'completed') {
+      // «Finished» by an answer heard earlier — or by the phone's own close of this evening's exit — while a night worker's
+      // day takes tonight's arrival from now on (lib/att, nightMayOpenNow: the server's rule). Read as finished, the camera
+      // stayed shut and tonight was not scanned at all with no signal (round 2, the independent review's re-check). Read
+      // on as the server's own «may scan again» is: tonight's arrival may already wait in the queue, and then this scan
+      // is its exit, not another arrival.
+      if (!nightMayOpenNow(dayFacts(answer))) return info
+      info = { kind: 'none', again: true }
+    }
     // The home card's reading of the queue and of last night — the same facts, read by the same rules (dayRules) — so
     // the two screens can never tell one person two things (SF-2). The scan screen used to read the queue against
     // today alone: a 02:00 exit kept on the phone became «Giriş: 02:00 (📴 telefonda) — hələ çıxış etməmisiniz», and on
@@ -1032,7 +1049,9 @@ export function ScanPage() {
       // Finished on the phone — but open for the next scan where the server would take one: «Elastik» any time, and
       // after last night's exit once it is past noon (openAfterQueuedExit). «Completed» shuts the checklist and the
       // camera, and a night worker who tapped out at 02:00 with no signal could not arrive at 21:00 (review, BLOCKER).
-      if (openAfterQueuedExit(day, rules.flexible === true))
+      // And a night worker's morning finished on the phone, from tonight's early tolerance on (nightMayOpenAfterExit —
+      // round 2, the review's last look: offline all day, the 17:51 exit queued, tonight could not be scanned at 18:10).
+      if (openAfterQueuedExit(day, rules.flexible === true) || nightMayOpenAfterExit(dayFacts(answer), day))
         return {
           kind: 'none',
           lastOut: day.checkOut,
@@ -1795,6 +1814,9 @@ export function ScanPage() {
     // a second check-in. clientTimestampUtc is only used by the server if the scan syncs offline.
     const clientScanId = crypto.randomUUID()
     const clientTimestampUtc = new Date().toISOString()
+    // SEC-003: the newest server time the phone had seen BEFORE this tap — read now, because the online try below may
+    // bring a newer one. Travels with the scan if it is queued; the server compares the scan's time with it.
+    const serverSeenUtc = lastServerTime()
     // Set once the employee has answered «bəli, çıxıram». Travels with the scan, online or queued —
     // soon after arriving the server takes a check-out only with it (EarlyCheckOutRules).
     let confirmEarlyCheckOut = false
@@ -1905,6 +1927,7 @@ export function ScanPage() {
           // The exit selfie's reason travels with the kept scan too — sent with it whenever it is sent.
           ...(!photoBase64 && photoMissing ? { photoMissingReason: photoMissing } : {}),
           clientTimestampUtc,
+          ...(serverSeenUtc ? { lastServerTimeUtc: serverSeenUtc } : {}),
           queuedAtMs: Date.now(),
           // Stamp WHOSE scan this is. The queue is device storage, not session storage, so on a
           // shared site phone the next person to sign in would otherwise replay this as their own.
@@ -2087,6 +2110,18 @@ export function ScanPage() {
           show(alreadyRecordedCard(data))
           return
         }
+        // Recorded, and kept beside the open stretch for a person to decide its exit — never an error, never a retry.
+        if (status === 200 && data?.action === 'CheckOutDeferred') {
+          successFeedback()
+          show(deferredCard(data))
+          return
+        }
+        // The server could not decide what this scan meant and KEPT it for a person (08.12.2026, the owner's rule: no real
+        // scan is lost in silence). Said as kept — never as a refusal or an error, and never an invitation to scan again.
+        if (data?.kept === true) {
+          show(keptCard(data))
+          return
+        }
         const card = errorResult(status, data, coords.accuracy)
         // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
         // the phone is the only one that can put this on the admin's Problems screen.
@@ -2189,6 +2224,26 @@ export function ScanPage() {
               {' · '}
               <span className="text-blue-400 font-bold">{formatDuration(minutesBetween(today.checkInAtUtc, today.checkOutAtUtc))}</span>
             </p>
+            {/* Somebody back at work after the day was finished — or whose shift this screen does not know — is never left
+                without a way to record it (08.12.2026, round 2): the scan goes to the server, which opens a stretch by its
+                rules or keeps the scan for the manager. Not offered over a check-out still waiting on the phone. */}
+            {!today.pending && (
+              <button
+                type="button"
+                onClick={() => {
+                  scanAnywayRef.current = true
+                  setToday({ kind: 'none', again: true })
+                }}
+                className="mt-4 w-full rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-2.5 text-sm font-semibold text-slate-200 transition active:scale-[0.98]"
+              >
+                İşə qayıtmısınız? Yenə skan edin
+              </button>
+            )}
+            {!today.pending && (
+              <p className="mt-2 text-xs text-slate-400">
+                Skan itməyəcək: sistem onu ya özü yazacaq, ya da saxlayıb rəhbərinizə göstərəcək.
+              </p>
+            )}
           </div>
         )}
 
@@ -2786,11 +2841,20 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
 // --- helpers ---------------------------------------------------------------
 
 interface ScanResponse {
-  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. */
-  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded'
+  /** «AlreadyRecorded»: this clientScanId was recorded before — see alreadyRecordedCard. «CheckOutDeferred»: recorded,
+   *  and kept beside a stretch for a person to decide the exit time — see deferredCard. */
+  action?: 'CheckIn' | 'CheckOut' | 'AlreadyRecorded' | 'CheckOutDeferred'
   alreadyProcessed?: boolean
   /** With AlreadyRecorded, from a server that says so: what the earlier send was recorded as, and when. Optional. */
-  recordedAction?: 'CheckIn' | 'CheckOut'
+  recordedAction?: 'CheckIn' | 'CheckOut' | 'CheckOutDeferred' | 'KeptForReview'
+  /** The server KEPT the scan for a person instead of writing it (KeptScan) — beside the answer an older phone reads. */
+  kept?: boolean
+  keptScanId?: string
+  /** Why it was kept: AfterDayClosed · InsideDay · AfterNightClosed · OutOfOrder · EarlyExitUnconfirmed · … */
+  keptReason?: string
+  /** With CheckOutDeferred: this scan's time — and the time a person will look at first. */
+  scanAtUtc?: string
+  proposedCheckOutAtUtc?: string
   recordedAtUtc?: string
   recordId?: string
   status?: string
@@ -2984,6 +3048,8 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
  * recorded where the server says so (recordedAction, recordedAtUtc); a server that does not yet says only that it was.
  */
 function alreadyRecordedCard(data: ScanResponse): Card {
+  if (data.recordedAction === 'CheckOutDeferred') return deferredCard({ ...data, scanAtUtc: data.recordedAtUtc })
+  if (data.recordedAction === 'KeptForReview') return keptCard({ scanAtUtc: data.recordedAtUtc })
   const what = data.recordedAction === 'CheckIn' ? 'Giriş' : data.recordedAction === 'CheckOut' ? 'Çıxış' : 'Skanınız'
   return {
     tone: 'green',
@@ -2991,6 +3057,81 @@ function alreadyRecordedCard(data: ScanResponse): Card {
     detail: data.recordedAtUtc ? `Saat ${fmtTime(data.recordedAtUtc, '')}` : undefined,
     note: 'Bu skan serverə artıq çatmışdı — təkrar skan etməyin.',
     final: true,
+  }
+}
+
+/**
+ * The server recorded the scan but did not let it close the open stretch by itself (08.12.2026, the owner's item 3): the
+ * stretch would have run past 28 hours, or the scan came long after the shift's planned end. Nothing was lost and nothing
+ * refused — the time waits beside the stretch for a person. Said as recorded, with what happens next, so nobody scans
+ * again or thinks the exit is missing.
+ */
+function deferredCard(data: Pick<ScanResponse, 'scanAtUtc' | 'checkInAtUtc'>): Card {
+  return {
+    tone: 'green',
+    title: 'Skanınız qeydə alındı',
+    detail: data.scanAtUtc ? `Saat ${fmtTime(data.scanAtUtc, '')}` : undefined,
+    note: (data.checkInAtUtc ? `Girişiniz (${fmtDateTime(data.checkInAtUtc)}) çox uzun açıq qalıb. ` : 'Açıq girişiniz çox uzun qalıb. ')
+      + 'Çıxış vaxtını rəhbəriniz təsdiqləyəcək — təkrar skan etməyin.',
+    final: true,
+  }
+}
+
+/**
+ * The server could not decide what the scan meant and KEPT it as it came — time, place and selfie — for a person to decide
+ * (08.12.2026, the owner's rule: no real scan is lost in silence). Nothing was written on the day and nothing refused: the
+ * card says so, with what happens next, so nobody scans again for it. Where the old answer told the person something true
+ * («Bu gün tamamlanıb»), it still does.
+ */
+function keptCard(data: Pick<ScanResponse, 'scanAtUtc' | 'keptReason' | 'checkInAtUtc' | 'minutes'>): Card {
+  const at = data.scanAtUtc ? fmtTime(data.scanAtUtc, '') : ''
+  const kept = `Bu skan${at ? ` (saat ${at})` : ''} ayrıca saxlanıldı`
+  switch (data.keptReason) {
+    // A tap inside the five minutes after the arrival (independent audit 09.12.2026, RQ-01): the arrival stands and this
+    // is not the exit — the card an older phone shows for «TooSoonToCheckOut» — and the tap is kept in case it was one.
+    case 'TooSoonAfterArrival':
+      return {
+        tone: 'green',
+        title: 'Giriş artıq qeydə alınıb',
+        detail: `Çıxış üçün ${data.minutes ?? 5} dəqiqədən sonra skan edin.`,
+        note: `${kept} — real çıxış idisə, rəhbəriniz yoxlayıb qeyd edəcək.`,
+        final: true,
+      }
+    // An offline scan timed ahead of the server (AUD-13): kept, never written by itself — the phone's clock is wrong.
+    case 'ClockAhead':
+      return {
+        tone: 'yellow',
+        title: 'Telefonun saatı səhvdir',
+        detail: 'Skanınız saxlanıldı — rəhbəriniz yoxlayıb qeyd edəcək.',
+        note: 'Telefonun tarix və saatını düzəldin (Parametrlər → Tarix və saat → avtomatik). Təkrar skan etməyin.',
+        final: true,
+      }
+    case 'AfterDayClosed':
+    case 'AfterNightClosed':
+    case 'InsideDay':
+      return {
+        tone: 'yellow',
+        title: 'Bu gün tamamlanıb',
+        detail: 'Giriş və çıxış artıq qeydə alınıb.',
+        note: `${kept} — işə qayıtmısınızsa, rəhbəriniz onu qeyd edəcək. Təkrar skan etməyin.`,
+        final: true,
+      }
+    case 'ForgottenCheckOutToday':
+      return {
+        tone: 'yellow',
+        title: 'Bu günün girişi açıq qalıb',
+        detail: data.checkInAtUtc ? `Bu gün ${fmtTime(data.checkInAtUtc, '')}-da etdiyiniz girişin çıxışı qeyd olunmayıb.` : undefined,
+        note: `${kept}: rəhbəriniz çıxış vaxtını və indiki gəlişinizi qeyd edəcək. Təkrar skan etməyin.`,
+        final: true,
+      }
+    default:
+      return {
+        tone: 'yellow',
+        title: 'Skanınız saxlanıldı',
+        detail: at ? `Saat ${at}` : undefined,
+        note: 'Sistem bu skanı özü yaza bilmədi və itirmədi — rəhbəriniz yoxlayıb qeyd edəcək. Təkrar skan etməyin.',
+        final: true,
+      }
   }
 }
 

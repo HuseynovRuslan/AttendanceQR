@@ -135,6 +135,53 @@ describe('no signal at 02:10, the night\'s exit taken at 02:00 kept on the phone
   })
 })
 
+describe('tonight after a finished morning, with no signal (08.12.2026, round 2 — the re-review)', () => {
+  it('Home offers tonight\'s arrival from the early tolerance on, as the scan screen does — not a finished day', async () => {
+    // The day 07:46 → 17:51, remembered as the server last said it: finished. Shift 20:00–06:00: tonight from 18:00.
+    vi.setSystemTime(new Date('2026-12-05T14:30:00Z')) // 18:30
+    const day = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: '2026-12-05T03:46:00.000Z', checkOutAtUtc: '2026-12-05T13:51:00.000Z' }
+    rememberShift('e1', NIGHT_WORKER)
+    rememberRecords('e1', [day as never], 'all')
+    rememberToday('e1', day as never)
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByRole('button', { name: /Giriş et/ })).toBeTruthy()
+  })
+
+  it('and when the morning\'s exit is itself still in the queue', async () => {
+    vi.setSystemTime(new Date('2026-12-05T14:10:00Z')) // 18:10
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: '2026-12-05T03:46:00.000Z', checkOutAtUtc: null }
+    rememberShift('e1', NIGHT_WORKER)
+    rememberRecords('e1', [morning as never], 'all')
+    rememberToday('e1', morning as never)
+    const out = '2026-12-05T13:51:00.000Z' // 17:51
+    world.queue = [{ ...exitQueued()[0] as object, clientTimestampUtc: out, queuedAtMs: Date.parse(out) }]
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByRole('button', { name: /Giriş et/ })).toBeTruthy()
+  })
+
+  it('and with tonight\'s arrival queued behind that exit: at work since 18:10 — «Çıxış et», not «Giriş et» (the review\'s last look, 2)', async () => {
+    // Read only at the end, the day stopped at the 17:51 exit and the night rule offered «Giriş et» at 21:00: that tap went
+    // out as a second arrival, and the server closed the night at 21:00 with it.
+    vi.setSystemTime(new Date('2026-12-05T17:00:00Z')) // 21:00
+    const morning = { recordId: 'd1', attendanceDate: '2026-12-05', checkInAtUtc: '2026-12-05T03:46:00.000Z', checkOutAtUtc: null }
+    rememberShift('e1', NIGHT_WORKER)
+    rememberRecords('e1', [morning as never], 'all')
+    rememberToday('e1', morning as never)
+    const taps = ['2026-12-05T13:51:00.000Z', '2026-12-05T14:10:00.000Z'] // 17:51 out, 18:10 tonight's arrival
+    world.queue = taps.map((t, i) => ({ ...exitQueued()[0] as object, clientScanId: `q${i}`, clientTimestampUtc: t, queuedAtMs: Date.parse(t) }))
+    world.online = false
+    renderHome()
+
+    expect(await screen.findByText('İşdəsiniz')).toBeTruthy()
+    expect(screen.getByText(/Giriş 18:10/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Giriş et/ })).toBeNull()
+  })
+})
+
 describe('after noon, the night\'s exit (05:50) still on the phone', () => {
   it('no «çıxış etməyi unutmusunuz», and the day is open for the next arrival — the card is a button (review BLOCKER)', async () => {
     vi.setSystemTime(new Date('2026-12-05T09:00:00Z')) // 13:00 on the 5th

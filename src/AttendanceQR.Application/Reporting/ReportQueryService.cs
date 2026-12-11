@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
@@ -71,6 +72,13 @@ public interface IReportQueryService
 
     /// <summary>People whose phones are refusing to scan (GPS/camera family) with no success since.</summary>
     Task<(ReportAccess Access, IReadOnlyList<StuckDeviceRow> Rows)> GetStuckDevicesAsync(
+        Guid requesterId, EmployeeRole role, CancellationToken ct = default);
+
+    /// <summary>
+    /// SEC-003: records whose offline (phone) time is in doubt and that nobody has checked or voided yet — the list at the
+    /// top of «Problemlər». Same scope as the other reports.
+    /// </summary>
+    Task<(ReportAccess Access, IReadOnlyList<OfflineSuspectRow> Rows)> GetOfflineSuspectsAsync(
         Guid requesterId, EmployeeRole role, CancellationToken ct = default);
 
     /// <summary>
@@ -252,13 +260,16 @@ public sealed class ReportQueryService : IReportQueryService
         }
 
         var employees = await query
-            .Select(e => new ScopedEmployee(
-                e.Id, e.FullName, e.LocationId, e.ScheduleId, e.WorkStart, e.WorkEnd,
-                e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor, e.CanShareDevice, e.Position,
-                e.PaperEmployer, e.PaperSite))
+            .Select(ToScopedEmployee)
             .ToListAsync(ct);
         return (ReportAccess.Allowed, employees);
     }
+
+    /// <summary>An employee as the day computation needs them — one projection for every reader of a live day.</summary>
+    private static readonly Expression<Func<Employee, ScopedEmployee>> ToScopedEmployee = e => new ScopedEmployee(
+        e.Id, e.FullName, e.LocationId, e.ScheduleId, e.WorkStart, e.WorkEnd,
+        e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor, e.CanShareDevice, e.Position,
+        e.PaperEmployer, e.PaperSite);
 
     /// <summary>
     /// Computes one date for the given employees straight from raw AttendanceRecords — the same
@@ -470,7 +481,11 @@ public sealed class ReportQueryService : IReportQueryService
                 dayBlocks is { Count: > 1 } ? dayBlocks[^1].CheckOutAtUtc : record?.CheckOutAtUtc,
                 // Only for a split day: an ordinary row already says everything in its two cells.
                 dayBlocks is { Count: > 1 }
-                    ? dayBlocks.Select(b => new DayBlock(b.CheckInAtUtc, b.CheckOutAtUtc)).ToList()
+                    ? dayBlocks.Select(b => new DayBlock(
+                        b.CheckInAtUtc, b.CheckOutAtUtc, b.Id, b.WasOffline,
+                        b.CheckInReceivedAtUtc, b.CheckOutReceivedAtUtc,
+                        OfflineScanRules.Names(b.CheckInOfflineFlags), OfflineScanRules.Names(b.CheckOutOfflineFlags),
+                        b.OfflineNeedsReview)).ToList()
                     : null,
                 LeaveMovedStartLocal: leaveMovedStart));
         }
@@ -499,7 +514,8 @@ public sealed class ReportQueryService : IReportQueryService
     /// like when an admin last touched it, or zeros where no admin had.
     /// </summary>
     private async Task<(ReportAccess Access, List<DayRow> Rows, string Label)> LoadDayRowsAsync(
-        DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct)
+        DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct,
+        DayRowsCoverage? coverage = null)
     {
         // One reading of the clock for the whole call, so «today», «yesterday» and every «Gözlənilir»
         // below are judged at the same instant.
@@ -515,6 +531,13 @@ public sealed class ReportQueryService : IReportQueryService
             requesterId, role, locationId, ct);
         if (scoped.Access == ReportAccess.Forbidden)
             return (ReportAccess.Forbidden, rows, scoped.Label);
+        if (coverage is not null)
+        {
+            coverage.NowLocal = nowLocal;
+            coverage.PersistedTo = persistedTo;
+            coverage.CompanyWide = scoped.CompanyWide;
+            coverage.Branches = scoped.Branches;
+        }
 
         if (persistedTo >= from)
         {
@@ -553,16 +576,47 @@ public sealed class ReportQueryService : IReportQueryService
             // (the dashboard polls this between midnight and the nightly job, when there are two).
             var ids = employees.Select(e => e.Id).ToList();
             var isOnboarding = await OnboardingCheckerAsync(ids, ct);
-            var activatedOn = (await _db.Employees.AsNoTracking()
-                    .Where(e => ids.Contains(e.Id) && e.ActivatedAtUtc != null)
-                    .Select(e => new { e.Id, e.ActivatedAtUtc })
-                    .ToListAsync(ct))
-                .ToDictionary(e => e.Id, e => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(e.ActivatedAtUtc!.Value, _timeZone)));
+            var activatedOn = await ActivatedOnAsync(ids, ct);
             foreach (var day in liveDays)
                 rows.AddRange(await LiveReportRowsAsync(day, employees, isOnboarding, activatedOn, nowLocal, ct));
+            if (coverage is not null)
+            {
+                coverage.LiveDays.AddRange(liveDays);
+                coverage.LivePeople.UnionWith(ids);
+            }
         }
 
         return (ReportAccess.Allowed, rows, scoped.Label);
+    }
+
+    /// <summary>The company-local day each account was activated on — a live day before it is no day at all.</summary>
+    private async Task<Dictionary<Guid, DateOnly>> ActivatedOnAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+        (await _db.Employees.AsNoTracking()
+            .Where(e => ids.Contains(e.Id) && e.ActivatedAtUtc != null)
+            .Select(e => new { e.Id, e.ActivatedAtUtc })
+            .ToListAsync(ct))
+        .ToDictionary(e => e.Id, e => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(e.ActivatedAtUtc!.Value, _timeZone)));
+
+    /// <summary>
+    /// What one load of day rows covered — filled in by <see cref="LoadDayRowsAsync"/> for a caller that asks. The payroll
+    /// reads it to tell which of a person's days were left out of the report because their row is at a branch outside
+    /// its scope (decision list Q-12), against the very load its money was priced from: the same clock, the same days
+    /// computed live, the same people.
+    /// </summary>
+    private sealed class DayRowsCoverage
+    {
+        /// <summary>The instant the load judged «today», «yesterday» and «Gözlənilir» by.</summary>
+        public DateTime NowLocal { get; set; }
+        /// <summary>The last day read from the table; a day after it, or one in <see cref="LiveDays"/>, was computed live.</summary>
+        public DateOnly PersistedTo { get; set; }
+        /// <summary>The scope kept every branch's stored days.</summary>
+        public bool CompanyWide { get; set; }
+        /// <summary>Otherwise the branches it kept; null for own records only (<see cref="ScopedSummaryQuery.Branches"/>).</summary>
+        public IReadOnlyCollection<Guid>? Branches { get; set; }
+        /// <summary>The days computed live (today; yesterday until it is settled) instead of read from the table.</summary>
+        public List<DateOnly> LiveDays { get; } = [];
+        /// <summary>The people the live days were computed for — those at a branch in scope NOW.</summary>
+        public HashSet<Guid> LivePeople { get; } = [];
     }
 
     /// <summary>
@@ -640,6 +694,19 @@ public sealed class ReportQueryService : IReportQueryService
             .Select(e => new { e.Id, e.ActivatedAtUtc })
             .ToDictionaryAsync(x => x.Id, x => x.ActivatedAtUtc, ct);
 
+        var firstPresence = await FirstPresenceAsync(ids, ct);
+
+        return (employeeId, date) => AttendanceCalculator.IsStillOnboarding(
+            date, activated.GetValueOrDefault(employeeId), firstPresence.GetValueOrDefault(employeeId), _timeZone);
+    }
+
+    /// <summary>
+    /// Each person's first day of presence ever — the first scan with a check-in, or the first field visit that was
+    /// started and not cancelled, whichever is earlier. Absent from the map: never turned up yet. The onboarding rule
+    /// reads it, and so does the payroll (a first day inside the period with no hire date entered is said on the line).
+    /// </summary>
+    private async Task<Dictionary<Guid, DateOnly?>> FirstPresenceAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct)
+    {
         var firstScan = await _db.AttendanceRecords
             .Where(r => ids.Contains(r.EmployeeId) && r.CheckInAtUtc != null)
             .GroupBy(r => r.EmployeeId)
@@ -653,14 +720,14 @@ public sealed class ReportQueryService : IReportQueryService
             .Select(g => new { EmployeeId = g.Key, First = g.Min(v => v.VisitDate) })
             .ToDictionaryAsync(x => x.EmployeeId, x => x.First, ct);
 
-        return (employeeId, date) =>
+        var first = new Dictionary<Guid, DateOnly?>();
+        foreach (var id in firstScan.Keys.Concat(firstField.Keys).Distinct())
         {
-            var a = firstScan.TryGetValue(employeeId, out var s1) ? s1 : (DateOnly?)null;
-            var b = firstField.TryGetValue(employeeId, out var s2) ? s2 : (DateOnly?)null;
-            var first = a is null ? b : b is null ? a : (a < b ? a : b);
-            return AttendanceCalculator.IsStillOnboarding(
-                date, activated.GetValueOrDefault(employeeId), first, _timeZone);
-        };
+            var a = firstScan.TryGetValue(id, out var s1) ? s1 : (DateOnly?)null;
+            var b = firstField.TryGetValue(id, out var s2) ? s2 : (DateOnly?)null;
+            first[id] = a is null ? b : b is null ? a : (a < b ? a : b);
+        }
+        return first;
     }
 
     // The Azerbaijani T-13 codes the tabel prints. Kept here so the legend the UI shows and the codes
@@ -825,6 +892,9 @@ public sealed class ReportQueryService : IReportQueryService
 
         // Fast lookup of the computed day per (employee, date).
         var byKey = dayRows.ToDictionary(r => (r.EmployeeId, r.Date));
+
+        // SEC-003: the days whose offline (phone) time nobody has checked yet — «!» on those cells.
+        var offlineDays = await OfflineDaysAsync(from, to, employeeIds, ct);
 
         // Company holidays, for the flexible norm: a bayram is not a day anybody is expected to make hours on.
         var monthHolidays = await _db.NonWorkingDays
@@ -1024,7 +1094,8 @@ public sealed class ReportQueryService : IReportQueryService
                 flexCells,
                 anyNorm ? Math.Round(normMinutes / 60.0, 1) : null,
                 normWeeks,
-                normWeeks is { Count: > 0 } ? normWeeks[^1].NormHours : null));
+                normWeeks is { Count: > 0 } ? normWeeks[^1].NormHours : null,
+                OfflineSuspectDays: SuspectDaysOf(offlineDays, e.Id)));
         }
 
         // Overlay admin-declared non-working days (bayram) as B, on the cells that are otherwise empty
@@ -1258,13 +1329,34 @@ public sealed class ReportQueryService : IReportQueryService
     public async Task<(ReportAccess Access, AttendanceReport? Report)> GetSummaryAsync(
         DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct = default)
     {
+        var (access, report, _) = await SummaryWithDaysAsync(from, to, locationId, requesterId, role, ct);
+        return (access, report);
+    }
+
+    /// <summary>
+    /// The summary AND the day rows it was counted from. The payroll prices those same rows day by day (which month a
+    /// day falls in, whether it was a working day, whether it was inside the person's employment), and it must read
+    /// the very rows the totals beside it were counted from: a second load would read the clock a second time, and a
+    /// «Gözlənilir» turning «Qayıb» between the two would put one absence in the column and another in the money.
+    /// Only rows of people on the report come back.
+    ///
+    /// <paramref name="daysFrom"/>, when earlier than <paramref name="from"/>, loads the rows from that day on in the
+    /// SAME load (one reading of the clock) and returns them too — the payroll's running count from the 1st of the
+    /// month. The summary itself is counted from <paramref name="from"/> only.
+    /// </summary>
+    private async Task<(ReportAccess Access, AttendanceReport? Report, List<DayRow> Days)> SummaryWithDaysAsync(
+        DateOnly from, DateOnly to, Guid? locationId, Guid requesterId, EmployeeRole role, CancellationToken ct,
+        DateOnly? daysFrom = null, DayRowsCoverage? coverage = null)
+    {
         // Enforced (Phase 5): the role the model gives for this report; today's role otherwise.
         role = await LocationScopeRules.EffectiveRoleAsync(_db, requesterId, role, AccessPermissions.AttendanceView, ct);
         // Same scope authority for JSON and Excel — export cannot bypass it. Today is computed live
         // rather than read from DailySummary; see LoadDayRowsAsync.
-        var (access, dayRows, label) = await LoadDayRowsAsync(from, to, locationId, requesterId, role, ct);
+        var loadFrom = daysFrom is DateOnly early && early < from ? early : from;
+        var (access, loadedRows, label) = await LoadDayRowsAsync(loadFrom, to, locationId, requesterId, role, ct, coverage);
         if (access == ReportAccess.Forbidden)
-            return (ReportAccess.Forbidden, null);
+            return (ReportAccess.Forbidden, null, []);
+        var dayRows = loadFrom < from ? loadedRows.Where(r => r.Date >= from).ToList() : loadedRows;
 
         var (employeeNames, locationNames) = await NamesForAsync(dayRows, ct);
         var rows = dayRows
@@ -1374,6 +1466,9 @@ public sealed class ReportQueryService : IReportQueryService
         // distinction (GetDashboardAsync); the report it shares its rows with never did.
         var todayLocal = LocalToday();
 
+        // SEC-003: which of these days rest on a phone's clock, and which of those nobody has checked yet.
+        var offlineDays = await OfflineDaysAsync(from, to, reportEmployeeIds, ct);
+
         var grouped = rows
             .GroupBy(x => new { x.EmployeeId, x.FullName })
             .Select(g => new EmployeeReportRow(
@@ -1422,6 +1517,9 @@ public sealed class ReportQueryService : IReportQueryService
                 PaperEmployer: scheduleOf.GetValueOrDefault(g.Key.EmployeeId)?.PaperEmployer,
                 PaperSite: scheduleOf.GetValueOrDefault(g.Key.EmployeeId)?.PaperSite,
                 PendingDays: g.Count(x => x.Status == DailySummaryStatus.Absent && x.Pending),
+                OfflineDays: g.Select(x => x.Date).Distinct().Count(d => offlineDays.ContainsKey((g.Key.EmployeeId, d))),
+                OfflineSuspectDays: g.Select(x => x.Date).Distinct()
+                    .Count(d => offlineDays.TryGetValue((g.Key.EmployeeId, d), out var suspect) && suspect),
                 HourlyLeaveHours: Math.Round(g.Sum(x => x.LeaveMinutes) / 60.0, 2),
                 PaidLeaveHours: Math.Round(g.Sum(x => x.PaidLeaveMinutes) / 60.0, 2),
                 UnpaidLeaveHours: Math.Round(g.Sum(x => x.UnpaidLeaveMinutes) / 60.0, 2),
@@ -1450,7 +1548,8 @@ public sealed class ReportQueryService : IReportQueryService
             PaidLeaveHours: Math.Round(grouped.Sum(r => r.PaidLeaveHours), 2),
             UnpaidLeaveHours: Math.Round(grouped.Sum(r => r.UnpaidLeaveHours), 2));
 
-        return (ReportAccess.Allowed, new AttendanceReport(from, to, label, grouped, totals));
+        return (ReportAccess.Allowed, new AttendanceReport(from, to, label, grouped, totals),
+            loadedRows.Where(r => employeeNames.ContainsKey(r.EmployeeId)).ToList());
     }
 
     public async Task<(ReportAccess Access, IReadOnlyList<EmployeeDayRow> Days)> GetEmployeeDaysAsync(
@@ -1502,9 +1601,21 @@ public sealed class ReportQueryService : IReportQueryService
     {
         // Enforced (Phase 5): the role the model gives for this report; today's role otherwise.
         role = await LocationScopeRules.EffectiveRoleAsync(_db, requesterId, role, AccessPermissions.PayrollView, ct);
+        // The company's today: the money is what has been earned up to it, and a day after it is only forecast. Read
+        // BEFORE the rows — should midnight pass while they load, a day the rows already hold is taken for one still to
+        // come (forecast, nothing charged), never the other way round: a passed day with no row, paid unrecorded.
+        var today = LocalToday();
         // Reuse the summary — same scope check, same day-counting — then price it. Nothing here can see
-        // a wider scope than GetSummaryAsync already allowed.
-        var (access, summary) = await GetSummaryAsync(from, to, locationId, requesterId, role, ct);
+        // a wider scope than GetSummaryAsync already allowed. The day rows come with it: the money is priced
+        // from the very rows the columns beside it were counted from (SummaryWithDaysAsync). They start on the 1st of
+        // the period's first month: each month's money is rounded on a running count from its 1st (PayrollMath), and
+        // the days before the period are that count — read in the same load, so no «Gözlənilir» can turn «Qayıb» in
+        // between.
+        var monthStart = new DateOnly(from.Year, from.Month, 1);
+        // What that load covered — its scope, its live days — for the branch check below (decision list Q-12).
+        var coverage = new DayRowsCoverage();
+        var (access, summary, dayRows) = await SummaryWithDaysAsync(
+            from, to, locationId, requesterId, role, ct, daysFrom: monthStart, coverage: coverage);
         if (access == ReportAccess.Forbidden || summary is null)
             return (ReportAccess.Forbidden, null);
 
@@ -1533,44 +1644,487 @@ public sealed class ReportQueryService : IReportQueryService
             ids = summary.Rows.Select(r => r.EmployeeId).ToList();
         }
 
-        var salaries = await _db.Employees
+        var people = await _db.Employees.AsNoTracking()
             .Where(e => ids.Contains(e.Id))
-            .ToDictionaryAsync(e => e.Id, e => e.MonthlySalary, ct);
+            .Select(e => new PayrollPerson(
+                e.Id, e.MonthlySalary, e.LocationId, e.ScheduleId, e.WorkStart, e.WorkEnd,
+                e.WorkCycleDays, e.WorkCycleOnDays, e.WorkCycleAnchor,
+                e.HireDate, e.TerminationDate, e.IsActive, e.ActivatedAtUtc))
+            .ToDictionaryAsync(e => e.Id, ct);
+
+        // Everything that decides «was this a working day for this person», for every day of every month the period
+        // touches — the norm is the WHOLE month's, so a report from the 1st to the 7th still divides by 22.
+        var dayKind = await PayrollNormDaysAsync(from, to, ids, people, dayRows, ct);
+        // Which OnLeave days were «Ödənişsiz». The status alone cannot say (every leave type is stored as OnLeave);
+        // the type comes from the leave records — read with the summary's own query and its own rule (the first record
+        // covering the day), so a day the «Ödənişsiz» column counts and a day the money charges are the same days.
+        // From the 1st of the month, like the rows: the running count before the period charges by the same rule.
+        var leaveSpans = (await _db.LeaveRecords
+                .Where(l => l.FromDate <= to && l.ToDate >= monthStart)
+                .Select(l => new { l.EmployeeId, l.FromDate, l.ToDate, l.Type })
+                .ToListAsync(ct))
+            .ToLookup(l => l.EmployeeId);
+        bool UnpaidOn(Guid employeeId, DateOnly date) => leaveSpans[employeeId]
+            .Where(l => l.FromDate <= date && l.ToDate >= date)
+            .Select(l => (LeaveType?)l.Type)
+            .FirstOrDefault() == LeaveType.Unpaid;
+        var daysBy = dayRows.ToLookup(d => d.EmployeeId);
+        // The first day each person turned up at all — a first day inside the period, with no hire date entered, is a
+        // likely new hire paid from the period's start (said on the line, never guessed into a date).
+        var firstPresence = await FirstPresenceAsync(ids, ct);
+        // A day the nightly job writes no row for ON PURPOSE: the account was still being set up (the tabel prints
+        // «–» for it, and it costs nobody anything). The same rule the job, the live rows and the tabel use.
+        bool Onboarding(Guid employeeId, DateOnly date) =>
+            people.TryGetValue(employeeId, out var p)
+            && AttendanceCalculator.IsStillOnboarding(date, p.ActivatedAtUtc, firstPresence.GetValueOrDefault(employeeId), _timeZone);
+        // SEC-003: per person, the dates whose presence rests on a doubtful, unchecked offline arrival alone — the
+        // warning's money side, priced below by voiding them.
+        var doubtfulPresence = await DoubtfulPresenceDatesAsync(from, to, ids, ct);
+        // Decision list Q-12 — a warning beside the pay, never in it. Per person, the days whose row sits at a branch
+        // outside this report's scope: PayrollCalendar pays a working day that has no row HERE, so the line carries the
+        // salary for those days, and that branch's table carries it again. Counts only; the money below is untouched.
+        var otherBranch = await OtherBranchDaysAsync(from, to, today, ids, dayRows, coverage, ct);
+        var partialScope = await PartialScopeAsync(coverage, ct);
+        // Independent audit 09.12.2026, AUD-05 — a warning beside the pay, never in it: per person, what in the period still
+        // waits for somebody's decision (a kept scan, a record a scan set aside). Counts only; the money below is untouched.
+        var pending = await PendingDecisionsAsync(from, to, ids, dayRows, coverage, ct);
+
+        // Unpaid hourly leave («ödənişsiz saatlıq icazə») as a share of each day, against that day's own shift
+        // (HourlyLeaveShare) — charged month by month by PayrollMath, beside the absences and unpaid days. Only the
+        // period's days: the rows start on the 1st of the month for the running count, the leave is charged in the period.
+        var hourShare = (await HourlyLeaveShare.UnpaidDayShareByDayAsync(_db,
+                dayRows.Where(d => d.Date >= from && d.Date <= to && d.UnpaidLeaveMinutes > 0)
+                    .GroupBy(d => (d.EmployeeId, d.Date)).Select(g => g.First())   // one row per day
+                    .Select(d => (d.EmployeeId, d.Date, d.UnpaidLeaveMinutes)).ToList(), ct))
+            .ToLookup(kv => kv.Key.EmployeeId, kv => (kv.Key.Date, Share: kv.Value));
 
         var rows = summary.Rows.Select(r =>
         {
-            var salary = salaries.GetValueOrDefault(r.EmployeeId);
-            // The arithmetic lives in PayrollMath — tested, and with the trip-day story on it. It was
-            // inline here, and when Ezamiyyət was split out of LeaveDays the divisor silently lost
-            // those days: every trip inflated the per-day rate and over-charged any absence.
-            var scheduled = 0;
-            decimal perDay = 0m, deduction = 0m, payable = 0m;
-            if (salary is > 0m)
-                (scheduled, perDay, deduction, payable) = PayrollMath.Compute(
-                    salary.Value, r.WorkDays, r.AbsentDays, r.LeaveDays, r.PermissionDays, r.TripDays,
-                    r.UnpaidDays, r.OffDayLeaveDays, r.PendingDays, r.UnpaidLeaveDayShare);
-            else
-                scheduled = r.WorkDays + r.AbsentDays + r.LeaveDays + r.PermissionDays + r.TripDays
-                            - r.OffDayLeaveDays + r.PendingDays;
+            var person = people.GetValueOrDefault(r.EmployeeId);
+            var salary = person?.MonthlySalary;
+            // The person's day rows as the payroll reads them. Given `voided`, those dates read as the nightly job would
+            // write them had their record been voided: «Qayıb» on a working day, a day off otherwise, and a flexible day
+            // neither (a flexible day without a scan is a day off whatever the schedule) — SEC-003's «at stake» below.
+            List<PayrollCalendar.Day> DaysOf(IReadOnlySet<DateOnly>? voided) => daysBy[r.EmployeeId]
+                .GroupBy(d => d.Date).Select(g => g.First())   // one row per day; a duplicate must not count twice
+                .Select(d =>
+                {
+                    var kind = dayKind(d.EmployeeId, d.Date);
+                    return voided is not null && voided.Contains(d.Date)
+                        ? new PayrollCalendar.Day(
+                            d.Date,
+                            Absent: kind.Working && !kind.Flexible,
+                            Unpaid: false,
+                            Worked: false,
+                            DayOff: !kind.Working && !kind.Flexible)
+                        : new PayrollCalendar.Day(
+                            d.Date,
+                            Absent: d.Status == DailySummaryStatus.Absent && !d.Pending,
+                            Unpaid: d.Status == DailySummaryStatus.OnLeave && UnpaidOn(d.EmployeeId, d.Date),
+                            Worked: d.Status is DailySummaryStatus.OnTime or DailySummaryStatus.Late or DailySummaryStatus.Incomplete,
+                            // A flexible day without a scan is written as a day off whatever the schedule — not a
+                            // judgement about the schedule, so not one the payroll can disagree with.
+                            DayOff: d.Status == DailySummaryStatus.DayOff && !kind.Flexible);
+                })
+                .ToList();
+            PayrollCalendar.Result CalendarOf(IReadOnlySet<DateOnly>? voided) => PayrollCalendar.Build(
+                from, to, person?.HireDate, person?.TerminationDate,
+                date => dayKind(r.EmployeeId, date).Working,
+                DaysOf(voided),
+                unpaidLeaveOn: date => UnpaidOn(r.EmployeeId, date),
+                today: today,
+                onboardingOn: date => Onboarding(r.EmployeeId, date));
+            var calendar = CalendarOf(null);
+            // The months as PayrollMath prices them: the calendar's days, and each month's unpaid hourly leave inside the
+            // employment (the opt-in modules' rule). A voided day is charged whole as «Qayıb», so its hours are not charged again.
+            IReadOnlyList<PayrollMath.MonthInput> Priced(PayrollCalendar.Result cal, IReadOnlySet<DateOnly>? voided) =>
+                cal.Months.Select(m => m with
+                {
+                    UnpaidHourShare = Math.Round(hourShare[r.EmployeeId]
+                        .Where(x => x.Date.Year == m.Year && x.Date.Month == m.Month
+                                    && (person?.HireDate is not { } hired || x.Date >= hired)
+                                    && (person?.TerminationDate is not { } left || x.Date <= left)
+                                    && (voided is null || !voided.Contains(x.Date)))
+                        .Sum(x => x.Share), 4, MidpointRounding.AwayFromZero),
+                }).ToList();
 
+            // The arithmetic lives in PayrollMath — tested, with the trip-day, unpaid-leave and mid-month stories on it.
+            var priced = salary is > 0m ? PayrollMath.ComputePeriod(salary.Value, Priced(calendar, null)) : null;
+            var months = calendar.Months.Select((m, i) =>
+                {
+                    var pm = priced?.Months[i];
+                    return new PayrollMonthLine(
+                        m.Year, m.Month, m.NormDays, m.PaidDays, m.AbsentDays, m.UnpaidDays,
+                        pm?.PerDay ?? 0m, pm?.Accrued ?? 0m, pm?.Deduction ?? 0m,
+                        ForecastDays: m.Forecast ? m.ForecastPaidDays : null,
+                        ForecastUnpaidDays: m.Forecast ? m.ForecastUnpaidDays : null,
+                        ForecastAccrued: pm?.Forecast?.Accrued,
+                        ForecastDeduction: pm?.Forecast?.Deduction,
+                        ForecastPayable: pm?.Forecast?.Payable);
+                })
+                .ToList();
+            // Kept apart from the figures above, always: what the whole period comes to if every remaining working
+            // day is paid. Null when the period does not run past today.
+            var forecast = priced?.Forecast;
+
+            // Read beside the pay, never into it (the owner's payroll rule is unchanged): a doubtful day stays a worked
+            // day until a person voids it. Capped at the worked days — only a day counted as worked can turn into Qayıb.
+            // The money at stake is the line priced AGAIN with those days voided: exact under the month-count rounding
+            // and the per-month floor (PayrollMath), which «days × PerDay» is not — and there is no single PerDay when a
+            // period spans two months.
+            var doubtfulDates = doubtfulPresence.GetValueOrDefault(r.EmployeeId);
+            var presenceInDoubt = Math.Min(doubtfulDates?.Count ?? 0, r.WorkDays);
+            var atStake = 0m;
+            if (priced is not null && salary is > 0m && doubtfulDates is { Count: > 0 })
+            {
+                var repriced = PayrollMath.ComputePeriod(salary.Value, Priced(CalendarOf(doubtfulDates), doubtfulDates));
+                atStake = Math.Max(0m, priced.Payable - repriced.Payable);
+            }
+            var otherBranchDays = otherBranch.GetValueOrDefault(r.EmployeeId);
+            var waiting = pending.GetValueOrDefault(r.EmployeeId);
             return new PayrollRow(
                 r.EmployeeId, r.EmployeeName, r.LocationName, salary,
-                scheduled, r.WorkDays, r.AbsentDays, r.LeaveDays, r.PermissionDays, r.OvertimeHours,
-                perDay, deduction, payable, r.EarlyLeaveHours, r.EarlyArriveHours,
+                ScheduledDays: months.Sum(m => m.PaidDays),
+                r.WorkDays, r.AbsentDays, r.LeaveDays, r.PermissionDays, r.OvertimeHours,
+                // Zero when the months of the period are priced at different daily rates: no single figure is the
+                // one that was charged, so none is printed (the per-month lines carry each).
+                PerDay: priced?.PerDay ?? 0m,
+                Deduction: priced?.Deduction ?? 0m,
+                Payable: priced?.Payable ?? 0m,
+                r.EarlyLeaveHours, r.EarlyArriveHours,
                 r.VacationDays, r.SickDays, r.UnpaidDays, r.RestDays, r.TripDays,
                 selfDays.GetValueOrDefault(r.EmployeeId),
-                r.HourlyLeaveHours, r.UnpaidLeaveHours);
+                OfflineSuspectDays: r.OfflineSuspectDays,
+                OfflineDoubtfulPresenceDays: presenceInDoubt,
+                OfflineAtStake: atStake,
+                NormDays: months.Sum(m => m.NormDays),
+                Accrued: priced?.Accrued ?? 0m,
+                UnpaidWorkingDays: months.Sum(m => m.UnpaidWorkingDays),
+                DeductedAbsentDays: months.Sum(m => m.AbsentDays),
+                HireDate: person?.HireDate,
+                TerminationDate: person?.TerminationDate,
+                Notes: PayrollNotes(from, person, calendar, firstPresence.GetValueOrDefault(r.EmployeeId), otherBranchDays,
+                    waiting.KeptScans + waiting.Reviews),
+                Months: months,
+                MissingDayRows: calendar.MissingDayRows,
+                UnpaidLeaveWithoutDayRows: calendar.UnpaidWithoutDays,
+                ForecastDays: calendar.HasForecast ? calendar.Months.Sum(m => m.ForecastPaidDays) : null,
+                ForecastUnpaidDays: calendar.HasForecast ? calendar.Months.Sum(m => m.ForecastUnpaidDays) : null,
+                ForecastAccrued: forecast?.Accrued,
+                ForecastDeduction: forecast?.Deduction,
+                ForecastPayable: forecast?.Payable,
+                OtherBranchDays: otherBranchDays,
+                PendingKeptScans: waiting.KeptScans,
+                PendingReviews: waiting.Reviews,
+                HourlyLeaveHours: r.HourlyLeaveHours, UnpaidLeaveHours: r.UnpaidLeaveHours);
         })
         .OrderBy(r => r.EmployeeName)
         .ToList();
 
+        // What the figures cover and where the forecast starts — the screen and the sheet print both, so nobody reads
+        // a month-to-date total for a month's pay, or a forecast for money earned.
+        var runsPastToday = to > today;
         var report = new PayrollReport(
             from, to, summary.ScopeLabel, rows,
             TotalMonthlySalary: rows.Sum(r => r.MonthlySalary ?? 0m),
             TotalDeduction: rows.Sum(r => r.Deduction),
-            TotalPayable: rows.Sum(r => r.Payable));
+            TotalPayable: rows.Sum(r => r.Payable),
+            TotalOfflineSuspectDays: rows.Sum(r => r.OfflineSuspectDays),
+            TotalOfflineAtStake: rows.Sum(r => r.OfflineAtStake),
+            TotalAccrued: rows.Sum(r => r.Accrued),
+            ActualTo: from > today ? null : runsPastToday ? today : to,
+            ForecastFrom: runsPastToday ? (from > today ? from : today.AddDays(1)) : null,
+            TotalForecastAccrued: runsPastToday ? rows.Sum(r => r.ForecastAccrued ?? 0m) : null,
+            TotalForecastDeduction: runsPastToday ? rows.Sum(r => r.ForecastDeduction ?? 0m) : null,
+            TotalForecastPayable: runsPastToday ? rows.Sum(r => r.ForecastPayable ?? 0m) : null,
+            PartialScope: partialScope,
+            // Item 4 of 08.12.2026: only the company-level «Hamısı» is the final payroll — a label, the figures as above.
+            FinalPayroll: coverage.CompanyWide,
+            TotalPendingDecisions: rows.Sum(r => r.PendingDecisions));
 
         return (ReportAccess.Allowed, report);
+    }
+
+    /// <summary>
+    /// Decision list Q-12. Per person on the payroll, the days of the period — up to today — on which they have a day row
+    /// OUTSIDE this report's scope: a stored row at another branch, or, on a day still computed live, a live day at the
+    /// branch they are at now. The line pays such a day all the same (PayrollCalendar pays a working day with no row
+    /// here), and that branch's table pays it as well: the same salary twice. A warning beside the pay — nothing here
+    /// moves money — and a count only: no branch is named or returned, so a manager learns how many days, never where.
+    ///
+    /// Measured against the (person, day) pairs the money itself was priced from — <paramref name="dayRows"/>, the load's
+    /// own rows — and not against branch ids. A day can change branch while the payroll reads it: a rebuild of a past day
+    /// (DailySummaryService) stamps it with the person's branch of THAT moment. Keyed on what the money read, the warning
+    /// describes the same snapshot as the money in either order. Every read goes through the tenant's query filters and
+    /// is limited to the people already on the report's lines.
+    /// </summary>
+    private async Task<Dictionary<Guid, int>> OtherBranchDaysAsync(
+        DateOnly from, DateOnly to, DateOnly today, List<Guid> ids, List<DayRow> dayRows, DayRowsCoverage coverage,
+        CancellationToken ct)
+    {
+        var counts = new Dictionary<Guid, int>();
+        var upTo = to < today ? to : today;
+        if (ids.Count == 0 || upTo < from)
+            return counts;
+
+        // The days this report has a row for, person by person.
+        var here = dayRows
+            .Where(d => d.Date >= from && d.Date <= upTo)
+            .Select(d => (d.EmployeeId, d.Date))
+            .ToHashSet();
+        var elsewhere = new HashSet<(Guid EmployeeId, DateOnly Date)>();
+
+        // Finished days, as the table holds them: every row these people have in the period, whichever branch it is at.
+        // A company-wide scope already kept every one of them.
+        var storedTo = coverage.PersistedTo < upTo ? coverage.PersistedTo : upTo;
+        if (!coverage.CompanyWide && storedTo >= from)
+        {
+            var stored = await _db.DailySummaries.AsNoTracking()
+                .Where(s => ids.Contains(s.EmployeeId) && s.SummaryDate >= from && s.SummaryDate <= storedTo)
+                .Select(s => new { s.EmployeeId, s.SummaryDate })
+                .ToListAsync(ct);
+            foreach (var s in stored)
+                // A day the load computed live is judged by the live rule below, never by a stored row.
+                if (!coverage.LiveDays.Contains(s.SummaryDate) && !here.Contains((s.EmployeeId, s.SummaryDate)))
+                    elsewhere.Add((s.EmployeeId, s.SummaryDate));
+        }
+
+        // Days still open (today; yesterday until it is settled) are computed at the branch each person is at NOW. The
+        // load computed them for the people whose branch is in scope; anybody on a line who was not among them is at
+        // another branch now, and their day is in that branch's table — if they have one at all, by the same rules.
+        var openDays = coverage.LiveDays.Where(d => d >= from && d <= upTo).Distinct().ToList();
+        var away = ids.Where(id => !coverage.LivePeople.Contains(id)).ToList();
+        if (openDays.Count > 0 && away.Count > 0)
+        {
+            var employees = await _db.Employees.AsNoTracking()
+                .Where(ReportPopulation.Members(_hiddenEmails))
+                .Where(e => away.Contains(e.Id))
+                .Select(ToScopedEmployee)
+                .ToListAsync(ct);
+            if (employees.Count > 0)
+            {
+                var awayIds = employees.Select(e => e.Id).ToList();
+                var isOnboarding = await OnboardingCheckerAsync(awayIds, ct);
+                var activatedOn = await ActivatedOnAsync(awayIds, ct);
+                foreach (var day in openDays)
+                    foreach (var row in await LiveReportRowsAsync(day, employees, isOnboarding, activatedOn, coverage.NowLocal, ct))
+                        if (!here.Contains((row.EmployeeId, row.Date)))
+                            elsewhere.Add((row.EmployeeId, row.Date));
+            }
+        }
+
+        foreach (var (employeeId, _) in elsewhere)
+            counts[employeeId] = counts.GetValueOrDefault(employeeId) + 1;
+        return counts;
+    }
+
+    /// <summary>
+    /// Independent audit 09.12.2026, AUD-05. Per person on the payroll, what in [from..to] still waits for somebody's
+    /// decision: kept scans (KeptScan) nobody has decided, whose day is in the period, and records of the period a scan set
+    /// aside (AttendanceReview.IsWaiting — a deferred check-out, a parked morning) nobody has decided. The «Problemlər»
+    /// lists hold the same two (unresolved kept scans; records with a review reason and no decision).
+    ///
+    /// A warning beside the pay — nothing here moves money, and it blocks nothing: the line is priced as the days stand
+    /// now, and a decision rebuilds its day. Every read goes through the tenant's query filters and is limited to the
+    /// people already on the report's lines. In a branch view (anything narrower than the company) only the days the line
+    /// holds HERE count — the day rows the money was priced from — as SEC-003's OfflineSuspectDays are counted: a decision
+    /// on a day whose row is at another branch moves that branch's table, not this one. The company-wide report counts
+    /// every one of the period, a day with no row at all included.
+    /// </summary>
+    private async Task<Dictionary<Guid, (int KeptScans, int Reviews)>> PendingDecisionsAsync(
+        DateOnly from, DateOnly to, List<Guid> ids, List<DayRow> dayRows, DayRowsCoverage coverage, CancellationToken ct)
+    {
+        var counts = new Dictionary<Guid, (int KeptScans, int Reviews)>();
+        if (ids.Count == 0)
+            return counts;
+
+        var kept = await _db.KeptScans.AsNoTracking()
+            .Where(k => k.ResolvedAtUtc == null
+                        && k.AttendanceDate >= from && k.AttendanceDate <= to && ids.Contains(k.EmployeeId))
+            .Select(k => new { k.EmployeeId, k.AttendanceDate })
+            .ToListAsync(ct);
+        // AttendanceReview.IsWaiting, spelt out for the query. A parked morning is voided by the system and still waits.
+        var reviews = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => (r.ReviewReason == AttendanceReview.MorningParked || r.ReviewReason == AttendanceReview.CheckOutDeferred)
+                        && r.ReviewResolvedAtUtc == null
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate })
+            .ToListAsync(ct);
+        if (kept.Count == 0 && reviews.Count == 0)
+            return counts;
+
+        var here = coverage.CompanyWide
+            ? null
+            : dayRows.Where(d => d.Date >= from && d.Date <= to).Select(d => (d.EmployeeId, d.Date)).ToHashSet();
+        bool InScope(Guid employeeId, DateOnly date) => here is null || here.Contains((employeeId, date));
+
+        foreach (var k in kept.Where(k => InScope(k.EmployeeId, k.AttendanceDate)))
+        {
+            var c = counts.GetValueOrDefault(k.EmployeeId);
+            counts[k.EmployeeId] = (c.KeptScans + 1, c.Reviews);
+        }
+        foreach (var r in reviews.Where(r => InScope(r.EmployeeId, r.AttendanceDate)))
+        {
+            var c = counts.GetValueOrDefault(r.EmployeeId);
+            counts[r.EmployeeId] = (c.KeptScans, c.Reviews + 1);
+        }
+        return counts;
+    }
+
+    /// <summary>
+    /// Whether the report covers less than the whole company (decision list Q-12): a branch picked, a «Hamısı» that
+    /// reaches only some branches, or own records only. A scope that holds every branch there is — a manager over all of
+    /// them, the one branch of a one-branch company — covers it all.
+    /// </summary>
+    private async Task<bool> PartialScopeAsync(DayRowsCoverage coverage, CancellationToken ct)
+    {
+        if (coverage.CompanyWide)
+            return false;
+        if (coverage.Branches is not { Count: > 0 } branches)
+            return true;
+        var all = await _db.Locations.AsNoTracking().Select(l => l.Id).ToListAsync(ct);
+        return all.Any(id => !branches.Contains(id));
+    }
+
+    /// <summary>What the payroll needs to know about a person, read in one projection.</summary>
+    private sealed record PayrollPerson(
+        Guid Id, decimal? MonthlySalary, Guid LocationId, Guid? ScheduleId, TimeOnly? WorkStart, TimeOnly? WorkEnd,
+        int? WorkCycleDays, int WorkCycleOnDays, DateOnly? WorkCycleAnchor,
+        DateOnly? HireDate, DateOnly? TerminationDate, bool IsActive, DateTime? ActivatedAtUtc);
+
+    /// <summary>
+    /// «Was this a working day for this person?» for every day of every month [from, to] touches — the payroll's norm.
+    ///
+    /// Decided exactly as the nightly job decides it for a day it judges (DailySummaryService): the shift that day
+    /// resolves to — the day's plan, else the standing shift, else the person's own hours, else the branch's
+    /// (<see cref="ShiftOverrideMap.ScheduleFor"/>, <see cref="EffectiveShift.Resolve(TimeOnly?, TimeOnly?, int?, int, DateOnly?, Schedule?, Location)"/>)
+    /// — less the company's and the branch's holidays. On top of the job's rule, a granted «İstirahət» (a Rest leave) is
+    /// not a working day either: the job writes it as a day off, and the plan's own «İstirahət» is one already.
+    ///
+    /// It used to be decided in the summary from the person's rotation and the BRANCH's weekly mask alone, which
+    /// misjudged everyone on a named shift whose days differ from the branch's — a six-day crew at a five-day branch
+    /// had its Saturdays called days off.
+    ///
+    /// A «Elastik qrafik» has no working days (nothing is due), so its norm is the days its daily hour norm applies
+    /// to, or — without one — the branch's working days. The branch for a day is the one the day row was written
+    /// under, where there is one: a person moved mid-month is judged by each branch's calendar in turn.
+    ///
+    /// The settings read are today's. A shift's own edits keep their history (revisions) and so does the plan, but a
+    /// branch's working week, a person's rotation and which shift they are assigned do not: a month re-run after one of
+    /// those changed is priced on the new settings, while its stored days keep the old judgement. Where the two visibly
+    /// disagree — a stored day off on what is now a working day, an absence on what is now a day off — the line says
+    /// so (DayOffOnWorkingDay, AbsentOnNonWorkingDay) rather than the norm guessing at a past it was never told.
+    /// </summary>
+    private async Task<Func<Guid, DateOnly, PayrollDayKind>> PayrollNormDaysAsync(
+        DateOnly from, DateOnly to, List<Guid> ids, IReadOnlyDictionary<Guid, PayrollPerson> people,
+        List<DayRow> dayRows, CancellationToken ct)
+    {
+        var monthsFrom = new DateOnly(from.Year, from.Month, 1);
+        var monthsTo = new DateOnly(to.Year, to.Month, 1).AddMonths(1).AddDays(-1);
+
+        var schedules = await _db.Schedules.AsNoTracking().ToDictionaryAsync(s => s.Id, ct);
+        var overrides = await ShiftOverrideMap.LoadAsync(_db, monthsFrom, monthsTo, ids, ct);
+        var locations = await _db.Locations.AsNoTracking().ToDictionaryAsync(l => l.Id, ct);
+        var holidays = (await _db.NonWorkingDays.AsNoTracking()
+                .Where(n => n.Date >= monthsFrom && n.Date <= monthsTo)
+                .Select(n => new { n.Date, n.LocationId })
+                .ToListAsync(ct))
+            .Select(n => (n.Date, n.LocationId))
+            .ToHashSet();
+        var restSpans = (await _db.LeaveRecords.AsNoTracking()
+                .Where(l => ids.Contains(l.EmployeeId) && l.Type == LeaveType.Rest
+                            && l.FromDate <= monthsTo && l.ToDate >= monthsFrom)
+                .Select(l => new { l.EmployeeId, l.FromDate, l.ToDate })
+                .ToListAsync(ct))
+            .ToLookup(l => l.EmployeeId);
+        var rowLocation = new Dictionary<(Guid, DateOnly), Guid>();
+        foreach (var d in dayRows)
+            rowLocation.TryAdd((d.EmployeeId, d.Date), d.LocationId);
+
+        return (employeeId, date) =>
+        {
+            if (!people.TryGetValue(employeeId, out var p))
+                return default;
+            var locationId = rowLocation.TryGetValue((employeeId, date), out var dayLocation) ? dayLocation : p.LocationId;
+            if (holidays.Contains((date, null)) || holidays.Contains((date, locationId)))
+                return default;
+            if (restSpans[employeeId].Any(l => l.FromDate <= date && l.ToDate >= date))
+                return default;
+            if (!locations.TryGetValue(locationId, out var location))
+                // The branch is gone (defensive — the job skips such a person). Their own rotation or a Mon–Sat week,
+                // the default the summary used for the same case.
+                return new PayrollDayKind(
+                    AttendanceCalculator.IsScheduledWorkingDay(p.WorkCycleDays, p.WorkCycleOnDays, p.WorkCycleAnchor, 126, date),
+                    Flexible: false);
+
+            var schedule = overrides.ScheduleFor(employeeId, date, p.ScheduleId, schedules);
+            // A planned «İstirahət» is a day off on any shift. A fixed shift says so through its empty mask; a flexible
+            // one keeps no mask to say it with, and the branch's week below would have counted the rest day as work.
+            if (schedule?.IsRestDay == true)
+                return default;
+            var shift = EffectiveShift.Resolve(
+                p.WorkStart, p.WorkEnd, p.WorkCycleDays, p.WorkCycleOnDays, p.WorkCycleAnchor, schedule, location);
+            if (!shift.IsFlexible)
+                return new PayrollDayKind(shift.IsWorkingDay(date), Flexible: false);
+            return new PayrollDayKind(
+                shift.NormPeriod == FlexibleNormPeriod.Day && shift.NormMinutes is > 0
+                    ? AttendanceCalculator.IsWorkingDayOfWeek(shift.WorkDaysMask, date.DayOfWeek)
+                    : AttendanceCalculator.IsWorkingDayOfWeek(location.WorkDaysMask, date.DayOfWeek),
+                Flexible: true);
+        };
+    }
+
+    /// <summary>One person-day as the payroll's norm sees it.</summary>
+    /// <param name="Working">A norm day: one the salary is spread over.</param>
+    /// <param name="Flexible">Judged by a «Elastik qrafik». The night job calls no flexible day a working day — it
+    /// writes a day without a scan as a day off — so such a row says nothing about the schedule and is never taken for a
+    /// disagreement with it.</param>
+    private readonly record struct PayrollDayKind(bool Working, bool Flexible);
+
+    /// <summary>The codes on <see cref="PayrollRow.Notes"/>: what the accountant should look at before paying.</summary>
+    private List<string>? PayrollNotes(
+        DateOnly from, PayrollPerson? person, PayrollCalendar.Result calendar, DateOnly? firstPresence, int otherBranchDays,
+        int pendingDecisions)
+    {
+        if (person is null)
+            return null;
+        var notes = new List<string>();
+
+        // Paid for fewer of the period's working days than the period holds: the entered dates cut it short.
+        if (calendar.Prorated)
+            notes.Add("Prorated");
+
+        // The two cases the audit found, where nothing is entered: said, never guessed. An account that came alive —
+        // or a person who first turned up — inside the period may be a new hire, or a re-sent invite, a bulk import,
+        // a replaced phone, a first month on the system; one that is switched off may have left — or have a lost
+        // phone, or be switched off by mistake, or be away on a long leave.
+        var activatedInside = person.ActivatedAtUtc is DateTime activated
+                              && DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(activated, _timeZone)) > from;
+        if (person.HireDate is null && (activatedInside || firstPresence > from))
+            notes.Add("NoHireDate");
+        // No hire date and nothing to suggest a start inside the period: the line assumes the person was employed
+        // before it — said on every such line, because it is an assumption nobody made (owner, 2026-12: an employment
+        // period nobody entered is shown as unknown, never guessed).
+        else if (person.HireDate is null)
+            notes.Add("EmploymentUnknown");
+        if (person.TerminationDate is null && !person.IsActive)
+            notes.Add("NoTerminationDate");
+
+        if (calendar.WorkedOutside > 0) notes.Add("WorkedOutsideEmployment");
+        if (calendar.AbsentOutside > 0) notes.Add("AbsentOutsideEmployment");
+        if (calendar.CalendarNormMonths > 0) notes.Add("CalendarNorm");
+        // What the day rows and the schedule disagree about — charged or not exactly as before, but worth a look.
+        if (calendar.AbsentOffNorm > 0) notes.Add("AbsentOnNonWorkingDay");
+        if (calendar.DayOffOnNorm > 0) notes.Add("DayOffOnWorkingDay");
+        if (calendar.UnpaidWithoutDays > 0) notes.Add("UnpaidLeaveWithoutDays");
+        // Working days that passed with no day row at all and nothing on record to explain it — paid, never charged,
+        // and printed «Q» by the tabel (docs/maas-tabel-uygunsuzlugu.md).
+        if (calendar.MissingDayRows > 0) notes.Add("MissingDayRows");
+        // Days whose row is at a branch outside this report: paid here and in that branch's table (decision list Q-12).
+        if (otherBranchDays > 0) notes.Add("OtherBranchDays");
+        // Kept scans and set-aside records nobody has decided yet: a decision rebuilds the day (AUD-05).
+        if (pendingDecisions > 0) notes.Add("PendingDecisions");
+        return notes.Count == 0 ? null : notes;
     }
 
     /// <summary>Employee and location names for a set of computed rows. The rows carry ids only:
@@ -1744,6 +2298,11 @@ public sealed class ReportQueryService : IReportQueryService
                     // How sure the phone was of its place, and whether the app caught a mock-location app (P1-3, P1-6).
                     d.Record?.CheckInAccuracyMeters, d.Record?.CheckOutAccuracyMeters,
                     d.Record?.CheckInMockLocation, d.Record?.CheckOutMockLocation,
+                    // SEC-003: the server's receipt beside each offline (phone) time, and what is in doubt about it.
+                    d.Record?.CheckInReceivedAtUtc, d.Record?.CheckOutReceivedAtUtc,
+                    d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckInOfflineFlags),
+                    d.Record is null ? null : OfflineScanRules.Names(d.Record.CheckOutOfflineFlags),
+                    d.Record?.OfflineNeedsReview ?? false,
                     // The exit face check («çıxış selfisi») — from the same record, nothing read for it.
                     d.Record?.CheckOutFaceMatchStatus?.ToString(), d.Record?.CheckOutFaceMatchScore,
                     d.Record?.CheckOutPhotoKey != null, d.Record?.CheckOutPhotoMissing);
@@ -1900,6 +2459,7 @@ public sealed class ReportQueryService : IReportQueryService
             // logged as CheckInRejected was a check-OUT attempt mislabelled "Giriş".
             AuditEventType.CheckInRejected => "Scan",
             AuditEventType.CheckInOutsideFence => "Scan",
+            AuditEventType.OfflineScanSuspicious => "Scan",
             AuditEventType.CheckOutRejected => "CheckOut",
             _ => "Device"
         };
@@ -1920,7 +2480,10 @@ public sealed class ReportQueryService : IReportQueryService
             .Where(a => a.EventType is AuditEventType.CheckInRejected
                 or AuditEventType.CheckOutRejected
                 or AuditEventType.ScanBlockedOnDevice
-                or AuditEventType.CheckInOutsideFence)
+                or AuditEventType.CheckInOutsideFence
+                // SEC-003: recorded, not refused — but at a phone time that is in doubt. Its detail says which side,
+                // the day, both times and why; the list above the table is where it is checked or voided.
+                or AuditEventType.OfflineScanSuspicious)
             .Where(a => InScope(a.EmployeeId))
             .Select(a =>
             {
@@ -2297,6 +2860,137 @@ public sealed class ReportQueryService : IReportQueryService
         return (ReportAccess.Allowed, new ShiftMismatchReport(days, judged, rows));
     }
 
+
+    /// <summary>How far back the «Problemlər» list looks for an unchecked offline record: twice the thirty days an
+    /// offline scan may still arrive in, so the last scan the window lets through has a month to be looked at.</summary>
+    internal const int OfflineSuspectLookbackDays = 60;
+
+    public async Task<(ReportAccess Access, IReadOnlyList<OfflineSuspectRow> Rows)> GetOfflineSuspectsAsync(
+        Guid requesterId, EmployeeRole role, CancellationToken ct = default)
+    {
+        // Enforced (Phase 5): the role the model gives for this report; today's role otherwise.
+        role = await LocationScopeRules.EffectiveRoleAsync(_db, requesterId, role, AccessPermissions.AttendanceView, ct);
+        if (role == EmployeeRole.Employee)
+            return (ReportAccess.Forbidden, []);
+
+        var (access, employees) = await ScopedEmployeesAsync(null, requesterId, role, ct);
+        if (access == ReportAccess.Forbidden)
+            return (ReportAccess.Forbidden, []);
+        var names = employees.ToDictionary(e => e.Id, e => (e.FullName, e.LocationId));
+        var ids = names.Keys.ToList();
+        var since = LocalToday().AddDays(-OfflineSuspectLookbackDays);
+
+        // The partial index IX_AttendanceRecords_OfflineToReview is exactly this filter.
+        var records = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => (r.CheckInOfflineFlags != OfflineScanFlags.None || r.CheckOutOfflineFlags != OfflineScanFlags.None)
+                        && r.OfflineReviewedAtUtc == null && r.VoidedAtUtc == null
+                        && r.AttendanceDate >= since && ids.Contains(r.EmployeeId))
+            .ToListAsync(ct);
+        if (records.Count == 0)
+            return (ReportAccess.Allowed, []);
+
+        var manualIds = records.Where(r => r.ManualByEmployeeId != null).Select(r => r.ManualByEmployeeId!.Value).Distinct().ToList();
+        var manualNames = manualIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Employees.AsNoTracking().Where(e => manualIds.Contains(e.Id))
+                .ToDictionaryAsync(e => e.Id, e => e.FullName, ct);
+        var locationNames = await _db.Locations.AsNoTracking().ToDictionaryAsync(l => l.Id, l => l.Name, ct);
+
+        var rows = records
+            // Newest arrival first: what came in last is what nobody has seen yet.
+            .OrderByDescending(r => Max(r.CheckInReceivedAtUtc, r.CheckOutReceivedAtUtc) ?? r.SubmittedAtUtc)
+            .ThenBy(r => r.AttendanceDate)
+            .Select(r => new OfflineSuspectRow(
+                r.Id, r.EmployeeId,
+                names.TryGetValue(r.EmployeeId, out var who) ? who.FullName : "(naməlum)",
+                // The branch the scan was recorded at — that is where the poster was.
+                locationNames.GetValueOrDefault(r.LocationId, "—"),
+                r.AttendanceDate,
+                r.CheckInAtUtc, r.CheckInReceivedAtUtc, OfflineScanRules.Names(r.CheckInOfflineFlags),
+                r.CheckOutAtUtc, r.CheckOutReceivedAtUtc, OfflineScanRules.Names(r.CheckOutOfflineFlags),
+                r.ManualByEmployeeId is Guid by ? manualNames.GetValueOrDefault(by, "—") : null,
+                IsOwn: r.EmployeeId == requesterId))
+            .ToList();
+        return (ReportAccess.Allowed, rows);
+
+        static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
+    }
+
+    /// <summary>
+    /// SEC-003: per (employee, day) in [from..to], whether the day has a record scanned offline (the key is there) and
+    /// whether one of them is in doubt and still unchecked (the value). Voided records count for neither — a voided day
+    /// is already decided. One query for the whole range.
+    /// </summary>
+    private async Task<Dictionary<(Guid EmployeeId, DateOnly Date), bool>> OfflineDaysAsync(
+        DateOnly from, DateOnly to, IReadOnlyCollection<Guid> employeeIds, CancellationToken ct)
+    {
+        var result = new Dictionary<(Guid, DateOnly), bool>();
+        if (employeeIds.Count == 0)
+            return result;
+        var ids = employeeIds.ToList();
+        var offline = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.WasOffline && r.VoidedAtUtc == null
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate, r.CheckInOfflineFlags, r.CheckOutOfflineFlags, r.OfflineReviewedAtUtc })
+            .ToListAsync(ct);
+        foreach (var r in offline)
+        {
+            var suspect = (r.CheckInOfflineFlags | r.CheckOutOfflineFlags) != OfflineScanFlags.None
+                          && r.OfflineReviewedAtUtc is null;
+            var key = (r.EmployeeId, r.AttendanceDate);
+            result[key] = (result.TryGetValue(key, out var already) && already) || suspect;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// SEC-003 — per person, the days in [from..to] whose presence rests on a doubtful offline ARRIVAL alone: an unvoided
+    /// record with a doubtful check-in nobody has checked, and no other unvoided arrival that day that is ordinary or
+    /// already checked. Only such a day could turn into Qayıb if the doubt proved right; a doubtful departure, or a
+    /// doubtful evening block behind an honest morning, moves hours, not the day. A field visit is not looked at, so
+    /// this is an upper bound — which is what a warning should be. The DATES, not a count: the payroll prices its warning
+    /// by voiding exactly these days (GetPayrollAsync).
+    /// </summary>
+    private async Task<Dictionary<Guid, IReadOnlySet<DateOnly>>> DoubtfulPresenceDatesAsync(
+        DateOnly from, DateOnly to, IReadOnlyCollection<Guid> employeeIds, CancellationToken ct)
+    {
+        if (employeeIds.Count == 0)
+            return [];
+        var ids = employeeIds.ToList();
+        var doubtful = await _db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.VoidedAtUtc == null && r.OfflineReviewedAtUtc == null
+                        && r.CheckInAtUtc != null && r.CheckInOfflineFlags != OfflineScanFlags.None
+                        && r.AttendanceDate >= from && r.AttendanceDate <= to && ids.Contains(r.EmployeeId))
+            .Select(r => new { r.EmployeeId, r.AttendanceDate })
+            .Distinct()
+            .ToListAsync(ct);
+        if (doubtful.Count == 0)
+            return [];
+
+        var who = doubtful.Select(d => d.EmployeeId).Distinct().ToList();
+        var when = doubtful.Select(d => d.AttendanceDate).Distinct().ToList();
+        var vouched = (await _db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.VoidedAtUtc == null && r.CheckInAtUtc != null
+                            && (r.CheckInOfflineFlags == OfflineScanFlags.None || r.OfflineReviewedAtUtc != null)
+                            && who.Contains(r.EmployeeId) && when.Contains(r.AttendanceDate))
+                .Select(r => new { r.EmployeeId, r.AttendanceDate })
+                .ToListAsync(ct))
+            .Select(r => (r.EmployeeId, r.AttendanceDate))
+            .ToHashSet();
+
+        return doubtful
+            .Where(d => !vouched.Contains((d.EmployeeId, d.AttendanceDate)))
+            .GroupBy(d => d.EmployeeId)
+            .ToDictionary(g => g.Key, g => (IReadOnlySet<DateOnly>)g.Select(d => d.AttendanceDate).ToHashSet());
+    }
+
+    /// <summary>The 1-based days of the month with an unchecked doubtful offline time, or null when there are none.</summary>
+    private static IReadOnlyList<int>? SuspectDaysOf(Dictionary<(Guid EmployeeId, DateOnly Date), bool> offlineDays, Guid employeeId)
+    {
+        var days = offlineDays.Where(kv => kv.Value && kv.Key.EmployeeId == employeeId)
+            .Select(kv => kv.Key.Date.Day).Order().ToList();
+        return days.Count == 0 ? null : days;
+    }
 
     public async Task<(ReportAccess Access, IReadOnlyList<StuckDeviceRow> Rows)> GetStuckDevicesAsync(
         Guid requesterId, EmployeeRole role, CancellationToken ct = default)

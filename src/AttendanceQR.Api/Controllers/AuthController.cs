@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Application.Common;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using AttendanceQR.Infrastructure.Multitenancy;
@@ -150,6 +151,12 @@ public partial class AuthController : ControllerBase
         // 8b. Store the deliberate enrollment selfie as the reference photo (best-effort — a storage
         // failure must NOT fail activation). This is a far better reference than the silent
         // first-check-in fallback: the employee is looking at the camera on purpose.
+        //
+        // Held to the same rules as every other way a reference is set (ReferencePhoto, SEC-020): a real
+        // image, exactly one face while face matching is on, and written only if the account has none at
+        // that moment. It used to be stored unchecked and unconditionally — the one way round the rule.
+        // A selfie that does not pass is simply not kept; the activation still succeeds and the reference
+        // seeds from a later good check-in, as it does for anyone who skipped the camera here.
         if (!string.IsNullOrWhiteSpace(request.PhotoBase64))
         {
             try
@@ -157,10 +164,13 @@ public partial class AuthController : ControllerBase
                 var bytes = DecodeImage(request.PhotoBase64);
                 if (bytes.Length is > 0 and <= 2 * 1024 * 1024)
                 {
-                    employee.ReferencePhotoKey = await _photoStorage.UploadReferencePhotoAsync(
-                        employee.Id, bytes, HttpContext.RequestAborted);
-                    employee.ReferencePhotoTakenAtUtc = now;
-                    await _db.SaveChangesAsync(HttpContext.RequestAborted);
+                    var verdict = await ReferencePhoto.JudgeAsync(bytes, _faceMatch, HttpContext.RequestAborted);
+                    if (verdict == ReferencePhotoVerdict.Fit)
+                        await ReferencePhoto.StoreIfNoneAsync(
+                            _db, _photoStorage, employee, bytes, now, HttpContext.RequestAborted, _logger);
+                    else
+                        _logger.LogInformation(
+                            "Activation: selfie not kept as the reference for {EmployeeId} ({Verdict})", employee.Id, verdict);
                 }
             }
             catch (Exception ex)
@@ -189,14 +199,28 @@ public partial class AuthController : ControllerBase
         // the CPU cost of the cross-tenant verify from a single source. Over the cap → 429, no work.
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var ipKey = $"applogin-ip:{ip}";
-        if ((_cache.TryGetValue(ipKey, out int ipFails) ? ipFails : 0) >= MaxAppLoginFailPerIp)
+        if (LoginIpBudget.IsSpent(_cache, ipKey, MaxAppLoginFailPerIp))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = (int)AppLoginIpWindow.TotalMinutes });
+
+        // Longer than any account's identifier can be: refused before it is stored anywhere (every failure keeps what
+        // was typed in memory for a while, and the body may be megabytes).
+        if ((request.Email?.Length ?? 0) > MaxIdentifierLength)
+            return Unauthorized(new { error = "InvalidCredentials" });
 
         var identifier = request.Email?.Trim() ?? string.Empty;
         // Tenant-less lockout: this endpoint spans every company, so the brute-force budget is per
         // identifier only (a distinct namespace from the per-tenant web login lockout).
         var lockoutKey = $"applogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}";
+        if (_lockoutStore.IsLockedOut(lockoutKey))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
+
+        // One attempt at a time for this identifier (SEC-024): the lock check, the PIN check and the count below are one
+        // step, so a burst cannot run more PIN checks than the lock allows.
+        using var lane = await LoginLanes.EnterAsync(identifier, HttpContext.RequestAborted);
+        if (lane is null)
+            return LaneBusy();
         if (_lockoutStore.IsLockedOut(lockoutKey))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
@@ -212,6 +236,20 @@ public partial class AuthController : ControllerBase
                 .Where(e => e.Email == identifier || (phone != null && e.PhoneNumber == phone))
                 .ToListAsync();
 
+        // Each account this identifier could open has a budget of its own as well, shared with every other door and
+        // every other identifier of that account (SEC-006). An account whose budget is spent is not tested at all, so
+        // nothing about its PIN can leak while it is locked; when every account behind the identifier is spent, the door
+        // is shut before any PIN is looked at.
+        var (testable, spent) = SplitBySpentBudget(candidates);
+        if (spent.Count > 0 && !testable.Any(Budgeted))
+            return TooManyAttempts(spent);
+
+        // This attempt's place under the address's cap, taken BEFORE the PIN check (SEC-024): a burst of guesses at
+        // many numbers cannot all slip under the cap before the first of them has been counted.
+        if (!LoginIpBudget.TryReserve(_cache, ipKey, lockoutKey, MaxAppLoginFailPerIp, AppLoginIpWindow))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = (int)AppLoginIpWindow.TotalMinutes });
+
         // Verify against each candidate (and a decoy when there are none) so timing doesn't leak whether
         // the identifier exists. A login succeeds only if EXACTLY ONE active, activated account's PIN
         // matches — an identifier+PIN that collides across two companies is ambiguous and rejected, not
@@ -220,21 +258,23 @@ public partial class AuthController : ControllerBase
         Employee? matched = null;
         var matches = 0;
         var switchedOffMatches = 0;
-        var anyoneActive = false;
-        if (candidates.Count == 0)
+        Employee? switchedOffMatch = null;
+        var anyoneActive = candidates.Any(c => c.IsActive && c.ActivatedAtUtc is not null);
+        var wrongFor = new List<Employee>();
+        if (testable.Count == 0)
         {
             _passwordHasher.Verify(decoy, request.Password);
         }
         else
         {
-            foreach (var c in candidates)
+            foreach (var c in testable)
             {
                 var hash = string.IsNullOrEmpty(c.PasswordHash) ? decoy : c.PasswordHash;
                 var pinOk = _passwordHasher.Verify(hash, request.Password);
                 var ok = pinOk && c.IsActive && c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
                 if (ok) { matched = c; matches++; }
-                else if (SwitchedOff(c, pinOk)) switchedOffMatches++;
-                anyoneActive |= c.IsActive && c.ActivatedAtUtc is not null;
+                else if (SwitchedOff(c, pinOk)) { switchedOffMatch = c; switchedOffMatches++; }
+                if (!pinOk && Budgeted(c)) wrongFor.Add(c);
             }
         }
 
@@ -242,27 +282,127 @@ public partial class AuthController : ControllerBase
         // number anywhere. A number left behind by somebody who moved to another of our companies must not tell the
         // person using it today, typing their old PIN by habit, that their account is off: theirs is not.
         if (matches == 0 && switchedOffMatches == 1 && !anyoneActive)
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
-
-        if (matched is null || matches != 1)
         {
-            // Count this failure against the per-IP cap (successes don't count, so a legit user is
-            // never throttled — only a stream of failures from one source is).
-            _cache.Set(ipKey, (_cache.TryGetValue(ipKey, out int f) ? f : 0) + 1, AppLoginIpWindow);
-            var remaining = _lockoutStore.RecordFailure(lockoutKey);
-            if (remaining <= 0)
-                return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
-            return Unauthorized(new { error = "InvalidCredentials", remaining });
+            // The right PIN for ONE account — and a wrong one for every other account tested: those are failed guesses
+            // as on a success below, or a switched-off decoy on the same number would turn «switched off» against
+            // «refused» into an answer about another switched-off account's PIN.
+            // Charged as a success below is (AUD-27): the first time this account proves this PIN.
+            if (wrongFor.Count > 0 && FirstProofOfThisPin(switchedOffMatch!))
+                foreach (var other in wrongFor)
+                    _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
+            LoginIpBudget.Refund(_cache, ipKey, lockoutKey, AppLoginIpWindow);   // the right PIN is not a failure
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
         }
 
+        // The failure was counted against the address when its place was taken above.
+        if (matched is null || matches != 1)
+            return FailedSignIn(lockoutKey, AccountKeysOf(testable));
+
+        // Every OTHER account answering to this identifier was tested with a PIN that is not theirs: a failed guess at
+        // each of them. Without this, an account somebody made in their own company with a colleague's number elsewhere,
+        // its PIN set to each guess in turn, turned «signed in» against «refused» into an answer about the other account's
+        // PIN — and charged that account nothing.
+        //
+        // Charged only the FIRST time this account proves this PIN (independent audit 09.12.2026, AUD-27). The same person
+        // signing in again with the same PIN tells nobody anything new — and charging every sign-in locked the OTHER
+        // account behind the same number after eight of them, so its owner's own right PIN was answered «wrong». A guess
+        // still costs: each guess needs a PIN this account has not signed in with before (a new PIN, or another account),
+        // and that is charged exactly as before.
+        if (wrongFor.Count > 0 && FirstProofOfThisPin(matched))
+            foreach (var other in wrongFor)
+                _lockoutStore.RecordAccountFailure(LoginLockout.AccountKey(other.Id));
+
         _lockoutStore.RecordSuccess(lockoutKey);
-        // A success pays one failure back: a shared NAT with real users on it self-heals instead of
-        // creeping toward the cap on typos alone.
-        if (_cache.TryGetValue(ipKey, out int paid) && paid > 0)
-            _cache.Set(ipKey, paid - 1, AppLoginIpWindow);
+        _lockoutStore.RecordSuccess(LoginLockout.AccountKey(matched.Id));
+        // A success gives back the failures THIS identifier made from here — the typos of the person now signed in,
+        // so a shared NAT still heals — and nobody else's (SEC-024).
+        LoginIpBudget.Refund(_cache, ipKey, lockoutKey, AppLoginIpWindow);
         await CloseMootPinRequestsAsync(matched.Id);
         return Ok(new { token = _jwtService.GenerateToken(matched), employeeId = matched.Id });
+    }
+
+    // The longest identifier an account can have: the e-mail column (a phone number is far shorter).
+    private const int MaxIdentifierLength = 256;
+
+    // An account a PIN can be tested against: activated, with a PIN of its own (SEC-006). Switched-off ones included — the
+    // right PIN of one is told so (AccountDeactivated), which makes it worth guessing too, and a reactivated account keeps
+    // its PIN.
+    private static bool Budgeted(Employee c) => c.ActivatedAtUtc is not null && !string.IsNullOrEmpty(c.PasswordHash);
+
+    /// <summary>
+    /// True the first time <paramref name="account"/> proves its CURRENT PIN at the app door while other accounts answer
+    /// to the same identifier (AUD-27); false for every later proof of the same PIN. Keyed on the stored hash, which is
+    /// salted afresh each time a PIN is set, so a new PIN — even the same digits again — is a first proof. Kept in memory
+    /// like the lockout counts it decides about: after a restart the next proof counts once more, which only ever charges
+    /// more, never less.
+    /// </summary>
+    private bool FirstProofOfThisPin(Employee account)
+    {
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(account.PasswordHash)), 0, 8);
+        var key = $"pin-proven:{account.Id:N}:{digest}";
+        if (_cache.TryGetValue(key, out _))
+            return false;
+        _cache.Set(key, true, new MemoryCacheEntryOptions { SlidingExpiration = PinProofMemory });
+        return true;
+    }
+
+    // How long a proven PIN is remembered without being used again — longer than any lockout window (24 h at most).
+    private static readonly TimeSpan PinProofMemory = TimeSpan.FromDays(30);
+
+    // The account budgets (LoginLockout.AccountKey) an attempt at these candidates spends.
+    private static List<string> AccountKeysOf(IEnumerable<Employee> candidates) => candidates
+        .Where(Budgeted)
+        .Select(c => LoginLockout.AccountKey(c.Id))
+        .ToList();
+
+    // The candidates this attempt may test, and the spent budgets of those it may not. An account whose budget is spent is
+    // left out altogether: its PIN is not checked, so neither the PIN's correctness nor the account's being switched off can
+    // leak while it is locked, and it does not shut the door for another account that answers to the same identifier.
+    private (List<Employee> Testable, List<string> Spent) SplitBySpentBudget(IEnumerable<Employee> candidates)
+    {
+        var testable = new List<Employee>();
+        var spent = new List<string>();
+        foreach (var c in candidates)
+        {
+            var key = LoginLockout.AccountKey(c.Id);
+            if (Budgeted(c) && _lockoutStore.IsLockedOut(key))
+                spent.Add(key);
+            else
+                testable.Add(c);
+        }
+        return (testable, spent);
+    }
+
+    private IActionResult TooManyAttempts(IEnumerable<string> lockedKeys)
+    {
+        var minutes = lockedKeys.Where(_lockoutStore.IsLockedOut).Select(_lockoutStore.MinutesLeft)
+            .DefaultIfEmpty(_lockoutStore.LockoutMinutes).Max();
+        return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "TooManyAttempts", minutes });
+    }
+
+    // The identifier's lane did not come free in time — several attempts at once, or a stalled database. Nothing is locked,
+    // so the answer says «a minute», not a lock's length.
+    private IActionResult LaneBusy() =>
+        StatusCode(StatusCodes.Status429TooManyRequests, new { error = "TooManyAttempts", minutes = 1 });
+
+    // A failed attempt, counted against the door's budget for what was typed and against every account budget it
+    // touched — the account's over its day as well (SEC-006); whichever is spent first answers. The attempts left are
+    // the fewest of them, so «2 tries left» is never a promise another budget breaks.
+    private IActionResult FailedSignIn(string doorKey, IReadOnlyCollection<string> accountKeys)
+    {
+        var remaining = _lockoutStore.RecordFailure(doorKey);
+        foreach (var key in accountKeys)
+            remaining = Math.Min(remaining, _lockoutStore.RecordAccountFailure(key));
+        if (remaining > 0)
+            return Unauthorized(new { error = "InvalidCredentials", remaining });
+
+        var minutes = accountKeys.Prepend(doorKey)
+            .Where(_lockoutStore.IsLockedOut)
+            .Select(_lockoutStore.MinutesLeft)
+            .DefaultIfEmpty(_lockoutStore.MinutesLeft(doorKey))
+            .Max();
+        return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "TooManyAttempts", minutes });
     }
 
     // A PIN that works makes any «PIN-i unutdum» request this person filed moot. Closed here so nobody
@@ -307,9 +447,13 @@ public partial class AuthController : ControllerBase
         // ever trips. This is the cap that costs. Same window and namespace shape as app-login.
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var ipKey = $"login-ip:{ip}";
-        if ((_cache.TryGetValue(ipKey, out int ipFails) ? ipFails : 0) >= MaxAppLoginFailPerIp)
+        if (LoginIpBudget.IsSpent(_cache, ipKey, MaxAppLoginFailPerIp))
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = (int)AppLoginIpWindow.TotalMinutes });
+
+        // Longer than any account's identifier can be: refused before it is stored anywhere, as in app-login.
+        if ((request.Email?.Length ?? 0) > MaxIdentifierLength)
+            return Unauthorized(new { error = "InvalidCredentials" });
 
         // A 4-digit PIN is only 10,000 combinations — without this, an unthrottled attacker could
         // exhaust the whole space in seconds. Checked before touching the DB/hasher, so the key has
@@ -320,11 +464,30 @@ public partial class AuthController : ControllerBase
             return StatusCode(StatusCodes.Status429TooManyRequests,
                 new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
 
+        // One attempt at a time for this identifier, as in app-login (SEC-024).
+        using var lane = await LoginLanes.EnterAsync(request.Email, HttpContext.RequestAborted);
+        if (lane is null)
+            return LaneBusy();
+        if (_lockoutStore.IsLockedOut(lockoutKey))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
+
         // The identifier field carries an email OR a phone number — match either.
         var identifier = request.Email?.Trim() ?? string.Empty;
         var phone = PhoneNumbers.Normalize(identifier);
         var employee = await _db.Employees.FirstOrDefaultAsync(e =>
             e.Email == identifier || (phone != null && e.PhoneNumber == phone));
+
+        // The account's own budget, shared with the app and the operator console and with its other identifier
+        // (SEC-006) — spent there, it shuts this door too, before the PIN is looked at.
+        var accountKeys = employee is null ? new List<string>() : AccountKeysOf([employee]);
+        if (accountKeys.Count > 0 && _lockoutStore.IsLockedOut(accountKeys[0]))
+            return TooManyAttempts(accountKeys);
+
+        // This attempt's place under the address's cap, taken before the PIN check (SEC-024), as in app-login.
+        if (!LoginIpBudget.TryReserve(_cache, ipKey, lockoutKey, MaxAppLoginFailPerIp, AppLoginIpWindow))
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { error = "TooManyAttempts", minutes = (int)AppLoginIpWindow.TotalMinutes });
 
         // Always perform a verification — against a decoy hash when the account is unknown or
         // has no password yet — so timing doesn't leak account existence (email enumeration).
@@ -339,28 +502,23 @@ public partial class AuthController : ControllerBase
 
         // The right PIN for an account that has been switched off: say so (see SwitchedOff).
         if (!canLogin && SwitchedOff(employee, passwordOk))
+        {
+            LoginIpBudget.Refund(_cache, ipKey, lockoutKey, AppLoginIpWindow);   // the right PIN is not a failure
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "AccountDeactivated" });
+        }
 
         // Identical response for every other failure mode (unknown email, wrong password, inactive with a wrong
         // PIN…) — the remaining-attempts count leaks nothing about which, only how close THIS bucket is to a lock,
         // which the attacker could count anyway. It lets a real employee see "2 tries left" before the
-        // cool-off, instead of being surprised by it.
+        // cool-off, instead of being surprised by it. Only failures stay counted against the address — its place was
+        // taken above, and a success gives it back — so a real employee signing in normally is never throttled.
         if (!canLogin)
-        {
-            // Only failures count, so a real employee signing in normally is never throttled — the
-            // cap only bites a stream of failures from one source.
-            _cache.Set(ipKey, (_cache.TryGetValue(ipKey, out int f) ? f : 0) + 1, AppLoginIpWindow);
-            var remaining = _lockoutStore.RecordFailure(lockoutKey);
-            if (remaining <= 0)
-                return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
-            return Unauthorized(new { error = "InvalidCredentials", remaining });
-        }
+            return FailedSignIn(lockoutKey, accountKeys);
 
         _lockoutStore.RecordSuccess(lockoutKey);
-        // Same NAT self-healing as app-login: a success pays one failure back.
-        if (_cache.TryGetValue(ipKey, out int paid) && paid > 0)
-            _cache.Set(ipKey, paid - 1, AppLoginIpWindow);
+        _lockoutStore.RecordSuccess(LoginLockout.AccountKey(employee!.Id));
+        // Same NAT self-healing as app-login: this identifier's own failures from here are given back (SEC-024).
+        LoginIpBudget.Refund(_cache, ipKey, lockoutKey, AppLoginIpWindow);
         await CloseMootPinRequestsAsync(employee!.Id);
         return Ok(new { token = _jwtService.GenerateToken(employee!) });
     }
@@ -441,6 +599,36 @@ public partial class AuthController : ControllerBase
 
         _tenant.Resolve(candidates[0].TenantId);
         return candidates[0];
+    }
+
+    /// <summary>
+    /// Accounts that self-service PIN recovery (forgot-pin/verify) never resets — they get their PIN back
+    /// from a person: another admin through the «PIN-i unutdum» queue, or an operator.
+    ///
+    /// Both of that path's factors can be read by somebody with power over the account. A company admin
+    /// sees every bound device and every reference photo; a branch manager sees those of everybody at
+    /// their branch, an admin who clocks in there included. For an ordinary employee that hands nobody
+    /// anything new — the same admin or manager can reset that PIN from the panel anyway. For an account
+    /// with power over OTHERS it was a way up (full audit 06.12.2026, SEC-001 / SEC-004): a manager into
+    /// the company admin, a company admin into the platform operator, whose console governs every
+    /// company. Every other way of minting a PIN already refuses those targets (AdminController.ResetPin,
+    /// AdminPinResetController.Resolve, ManagerController); this is the same rule on the one path that
+    /// did not have it.
+    ///
+    /// Fail-closed on the role: anything but a plain Employee is refused, so a role added later starts
+    /// on the safe side. A company on the permission model can also hand an ordinary account powers over
+    /// others (a structure operator, a PIN helper) without changing its Role, so any live access-role
+    /// assignment counts too. The tenant is already resolved from the account, so the query stays under
+    /// the normal company filter.
+    /// </summary>
+    private async Task<bool> RecoversOnlyThroughAPersonAsync(Employee employee, AppOptions options, CancellationToken ct)
+    {
+        if (options.SuperAdminIdList().Contains(employee.Id))
+            return true;
+        if (employee.Role != EmployeeRole.Employee)
+            return true;
+        return await _db.RoleAssignments
+            .AnyAsync(a => a.EmployeeId == employee.Id && a.RevokedAtUtc == null, ct);
     }
 
     // POST /api/auth/forgot-pin — an employee who forgot their PIN, and so cannot sign in, asks for a
@@ -578,8 +766,13 @@ public partial class AuthController : ControllerBase
     // device already bound to that account — so a stray photo of an employee is not enough on its own
     // (you also need their bound phone). On success a fresh temp PIN is returned on the spot; on ANY
     // failure the response is a uniform { verified: false } and the client offers the admin-queue path.
+    //
+    // Ordinary staff only. An account with power over other people (a platform operator, a company
+    // admin, a branch manager, anybody holding an access role) is refused here and recovers through a
+    // person instead — see RecoversOnlyThroughAPersonAsync.
     [HttpPost("forgot-pin/verify")]
-    public async Task<IActionResult> ForgotPinVerify([FromBody] ForgotPinVerifyRequest request)
+    public async Task<IActionResult> ForgotPinVerify(
+        [FromBody] ForgotPinVerifyRequest request, [FromServices] AppOptions options)
     {
         // Same per-IP throttle as forgot-pin: bounds brute-forcing the face check and enumeration.
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -625,6 +818,13 @@ public partial class AuthController : ControllerBase
         if (!deviceBound)
             return Miss();
 
+        // After the device, before the face. After: a caller without the bound phone takes exactly the
+        // same path whatever the account is, so the time an answer takes cannot sort numbers into admins
+        // and operators. Before: no Rekognition call and nothing from the account's face budget is spent
+        // on an account this path never resets. The answer is the same false as every other miss.
+        if (await RecoversOnlyThroughAPersonAsync(employee, options, HttpContext.RequestAborted))
+            return Miss();
+
         // Per-account face-attempt cap (independent of IP, which an attacker can rotate): someone
         // holding the bound device must not get unlimited tries to fish for a photo/angle that clears
         // the bar. Over the cap, the self-service path is closed for a while and they use the admin queue.
@@ -645,6 +845,15 @@ public partial class AuthController : ControllerBase
             var selfie = DecodeImage(request.PhotoBase64);
             if (selfie.Length is 0 or > 4 * 1024 * 1024)
                 return Miss();
+            // The stored reference sent straight back is not a face in front of a camera — it is the one
+            // picture certain to score 100, and whoever may look at the reference can download it. Refused
+            // and counted like any near-miss. (A re-encoded copy is not caught by this; the role rule above
+            // is what keeps the people who can download it out.)
+            if (selfie.AsSpan().SequenceEqual(refBytes))
+            {
+                _cache.Set(faceLockKey, fails + 1, FaceVerifyLockWindow);
+                return Miss();
+            }
             outcome = await _faceMatch.CompareAsync(refBytes, selfie, HttpContext.RequestAborted);
         }
         catch (Exception ex)
@@ -702,26 +911,19 @@ public partial class AuthController : ControllerBase
         });
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
 
-        // The account's own company — the lockout keys must match the ones Login/app-login spend, and
-        // an app-shell caller has no ambient tenant to read.
-        var tenantId = employee.TenantId;
-        _lockoutStore.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-        if (employee.PhoneNumber is not null)
-            _lockoutStore.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
-
-        // ...and the tenant-less namespace app-login gates on, which is a DIFFERENT key (Guid.Empty).
+        // Every lock between this person and a sign-in goes with the old PIN (LoginLockout.Forget): each door's budget
+        // for their e-mail and phone — the company's own keys (from the account's tenant: an app-shell caller has no
+        // ambient one) and the tenant-less ones of the app and the console — and the account's own budget (SEC-006).
         // Arriving here already locked out is the normal case, not the rare one: mistyping a PIN eight
         // times is exactly what makes someone open "PIN-i unutdum". Without this they read the fresh PIN
         // off the screen, tap "Girişə keç", and the app answers "Çox sayda cəhd" — and their natural
         // reaction is to run the whole recovery flow again. Proving a face match is a strictly stronger
-        // success signal than the PIN entry that clears the keys above, so it clears these too.
-        _lockoutStore.RecordSuccess($"applogin:{LoginIdentity.LockoutKey(Guid.Empty, employee.Email)}");
-        if (employee.PhoneNumber is not null)
-            _lockoutStore.RecordSuccess($"applogin:{LoginIdentity.LockoutKey(Guid.Empty, employee.PhoneNumber)}");
-        // And pay one failure back into the per-IP budget, exactly as a successful app-login does.
-        var appLoginIpKey = $"applogin-ip:{ip}";
-        if (_cache.TryGetValue(appLoginIpKey, out int appIpFails) && appIpFails > 0)
-            _cache.Set(appLoginIpKey, appIpFails - 1, AppLoginIpWindow);
+        // success signal than a PIN entry, so it clears everything a PIN entry would.
+        LoginLockout.Forget(_lockoutStore, employee);
+        // And the failures this identifier made from here go back into the app's per-IP budget, as after a successful
+        // app-login — its own failures, nobody else's (SEC-024).
+        LoginIpBudget.Refund(_cache, $"applogin-ip:{ip}",
+            $"applogin:{LoginIdentity.LockoutKey(Guid.Empty, identifier)}", AppLoginIpWindow);
 
         return Ok(new { verified = true, pin });
     }
@@ -748,24 +950,35 @@ public partial class AuthController : ControllerBase
         if (PinRules.IsTooWeak(request.NewPassword))
             return BadRequest(new { error = "PinTooWeak" });
 
-        // Wrong current PINs are counted per ACCOUNT, the same budget a login has, and a locked account is
-        // answered without running the hash at all.
+        // Wrong current PINs are counted per ACCOUNT — on this sheet's own key and on the account's budget that every
+        // sign-in door spends, its day included (SEC-006). The «current PIN» question is a PIN oracle for whoever holds
+        // a session — a token left in the account switcher of a shared phone is enough — and on its own key alone it
+        // allowed hundreds of guesses a day, then the found PIN opened every door. A locked account is answered without
+        // running the hash at all.
         var lockoutKey = $"pinchange:{employee.Id}";
-        if (_lockoutStore.IsLockedOut(lockoutKey))
-            return StatusCode(StatusCodes.Status429TooManyRequests,
-                new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
+        var accountKey = LoginLockout.AccountKey(employee.Id);
+        if (_lockoutStore.IsLockedOut(lockoutKey) || _lockoutStore.IsLockedOut(accountKey))
+            return TooManyAttempts([lockoutKey, accountKey]);
+
+        // One attempt at a time per account on this sheet, as on the sign-in doors (SEC-024): requests sent together with
+        // one token must not all pass the lock check before the first of them is counted.
+        using var lane = await LoginLanes.EnterAsync(lockoutKey, HttpContext.RequestAborted);
+        if (lane is null)
+            return LaneBusy();
+        if (_lockoutStore.IsLockedOut(lockoutKey) || _lockoutStore.IsLockedOut(accountKey))
+            return TooManyAttempts([lockoutKey, accountKey]);
 
         if (!_passwordHasher.Verify(employee.PasswordHash, request.CurrentPassword))
         {
             // 400, never 401. The session is fine — the person mistyped their old PIN. Every 401 signs the
             // device out (client.ts), so a typo on this sheet used to throw the worker to the login screen.
-            var remaining = _lockoutStore.RecordFailure(lockoutKey);
+            var remaining = Math.Min(_lockoutStore.RecordFailure(lockoutKey), _lockoutStore.RecordAccountFailure(accountKey));
             if (remaining <= 0)
-                return StatusCode(StatusCodes.Status429TooManyRequests,
-                    new { error = "TooManyAttempts", minutes = _lockoutStore.MinutesLeft(lockoutKey) });
+                return TooManyAttempts([lockoutKey, accountKey]);
             return BadRequest(new { error = "InvalidCurrentPassword", remaining });
         }
         _lockoutStore.RecordSuccess(lockoutKey);
+        _lockoutStore.RecordSuccess(accountKey);
 
         employee.PasswordHash = _passwordHasher.Hash(request.NewPassword);
         employee.MustChangePin = false;

@@ -27,6 +27,16 @@ public sealed class PgFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A theory that needs a real PostgreSQL — skipped, or required, exactly as <see cref="PgFactAttribute"/>.</summary>
+public sealed class PgTheoryAttribute : TheoryAttribute
+{
+    public PgTheoryAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(PgDatabase.Server) && !PgDatabase.Required)
+            Skip = "Needs a real PostgreSQL: set QRLOG_TEST_PG, e.g. Host=127.0.0.1;Port=55432;Username=postgres";
+    }
+}
+
 /// <summary>
 /// One database per test, cloned from a template that has every migration applied — so what is tested is the schema
 /// production runs, its unique and filtered indexes included, and not a model the in-memory store makes up. Faza 1

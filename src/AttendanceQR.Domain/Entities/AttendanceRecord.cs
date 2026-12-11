@@ -35,6 +35,52 @@ public class AttendanceRecord : ITenantScoped
 
     public DateTime? SubmittedAtUtc { get; set; }
 
+    // SEC-003: the phone's time and the server's, side by side, for EACH side of the record. CheckInAtUtc /
+    // CheckOutAtUtc stay what the phone said (the day is paid on it); these say when the server actually received that
+    // scan — null when the side was scanned online, so a null is «server time» and a value is «phone time, received
+    // then». SubmittedAtUtc above is one value for the whole record (the last offline side to arrive) and stays for
+    // what already reads it.
+    public DateTime? CheckInReceivedAtUtc { get; set; }
+
+    public DateTime? CheckOutReceivedAtUtc { get; set; }
+
+    // Why that side's phone time is in doubt — see OfflineScanFlags and OfflineScanRules. None for an online side and
+    // for an ordinary offline one. Never a reason the scan was refused: a doubtful scan is recorded and marked.
+    public OfflineScanFlags CheckInOfflineFlags { get; set; }
+
+    public OfflineScanFlags CheckOutOfflineFlags { get; set; }
+
+    // An admin or manager looked at the doubtful offline time(s) and accepted them («Yoxlanıldı»). Cleared again when a
+    // NEW doubtful side arrives on the same record, so a check-out synced later is looked at in its own right. A
+    // record judged false is voided instead (VoidedAtUtc), which is the other way it leaves the Problems list.
+    public DateTime? OfflineReviewedAtUtc { get; set; }
+
+    public Guid? OfflineReviewedByEmployeeId { get; set; }
+
+    /// <summary>A doubtful offline time nobody has looked at yet, on a record that still counts.</summary>
+    public bool OfflineNeedsReview =>
+        (CheckInOfflineFlags | CheckOutOfflineFlags) != OfflineScanFlags.None
+        && OfflineReviewedAtUtc is null && VoidedAtUtc is null;
+
+    /// <summary>
+    /// One side's phone time is gone — a check-out cleared, a time typed in by hand — so what was said about it goes with
+    /// it: its receipt time and its doubts. Left behind, they would mark the NEXT time on that side (an online check-out,
+    /// an admin's correction) «oflayn · server …» and keep a «!» on a day nobody can check any more.
+    /// </summary>
+    public void ForgetOfflineSide(bool checkOut)
+    {
+        if (checkOut)
+        {
+            CheckOutReceivedAtUtc = null;
+            CheckOutOfflineFlags = OfflineScanFlags.None;
+        }
+        else
+        {
+            CheckInReceivedAtUtc = null;
+            CheckInOfflineFlags = OfflineScanFlags.None;
+        }
+    }
+
     // Set once the "you forgot to check out" push went out for this day, so the reminder job never
     // nags the same person twice for the same record. Null = not reminded (yet, or not needed).
     public DateTime? CheckoutReminderSentAtUtc { get; set; }
@@ -119,6 +165,34 @@ public class AttendanceRecord : ITenantScoped
     // not a poster scan either, and a pay-critical time whose origin cannot be told apart from a real
     // scan is exactly what ManualByEmployeeId exists to prevent. Hence its own column.
     public Guid? ClosedByFieldVisitId { get; set; }
+
+    // ── Yoxlama — set aside for a person to decide (08.12.2026, the owner's items 1 and 3). A scan never deletes a record,
+    // and never closes one into a stretch longer than a hand-typed one may be (ManualTimeRules.MaxSpanHours). What it
+    // cannot decide it keeps here, with the time it saw, on the «Problemlər» list until somebody decides (AttendanceReview).
+
+    /// <summary>Why this record waits for a person — <see cref="AttendanceReview.MorningParked"/> or
+    /// <see cref="AttendanceReview.CheckOutDeferred"/>. Null on every ordinary record.</summary>
+    public string? ReviewReason { get; set; }
+
+    /// <summary>When the scan set it aside (server time).</summary>
+    public DateTime? ReviewRaisedAtUtc { get; set; }
+
+    /// <summary>
+    /// The time a scan saw and could not write. For a deferred check-out: the check-out it would have been. For a parked
+    /// morning: the evening arrival that set it aside — the latest its real end can have been. Never applied by itself:
+    /// a person types the real time, under the same rules as any hand-typed time.
+    /// </summary>
+    public DateTime? ProposedCheckOutAtUtc { get; set; }
+
+    /// <summary>The phone's id of the scan that proposed it. ProcessedScans keeps the scan itself for 31 days; this keeps
+    /// the link for as long as the record lives.</summary>
+    public Guid? ProposedCheckOutScanId { get; set; }
+
+    /// <summary>When somebody decided it; the record then leaves the list. Null while it waits.</summary>
+    public DateTime? ReviewResolvedAtUtc { get; set; }
+
+    /// <summary>Who decided it.</summary>
+    public Guid? ReviewResolvedByEmployeeId { get; set; }
 
     // «Çıxış selfisi» — the opt-in exit face check (TenantFeatures.ExitFaceCheck): the check-out's own selfie, its own
     // object in storage and its own verdict, kept apart from the check-in's. It never becomes the reference photo.

@@ -166,7 +166,7 @@ public class MyTodayCarriedOverTests
     }
 
     [Fact]
-    public async Task After_noon_last_nights_open_row_is_no_longer_carried_and_the_scan_opens_today()
+    public async Task After_noon_last_nights_open_row_is_no_longer_carried_and_the_scan_waits_for_a_person()
     {
         using var h = new Harness(new TimeOnly(22, 0), new TimeOnly(6, 0));
         h.Seed(D0, Utc(D0, 22, 5));
@@ -174,8 +174,21 @@ public class MyTodayCarriedOverTests
 
         Assert.Null(Today(await h.At(now).MyToday()));
 
-        Assert.Equal("CheckIn", Action(await h.At(now).Scan(h.Poster())));
-        Assert.Equal(2, (await h.RecordsAsync()).Count);
+        // 13:00: seven hours past last night's planned end, nine before tonight's start — not last night's exit by the
+        // handover margin, not tonight's arrival. It used to OPEN today at 13:00, and tonight's 22:00 arrival then closed
+        // that phantom (13:00–22:00) and the night was never opened. Now (08.12.2026, the owner's item 3) it is kept beside
+        // last night's open stretch for a person to decide: recorded, nothing opened, nothing closed.
+        Assert.Equal(AttendanceReview.CheckOutDeferred, Action(await h.At(now).Scan(h.Poster())));
+        var night = Assert.Single(await h.RecordsAsync());
+        Assert.Null(night.CheckOutAtUtc);
+        Assert.Equal(AttendanceReview.CheckOutDeferred, night.ReviewReason);
+        Assert.Equal(now, night.ProposedCheckOutAtUtc);
+
+        // 22:00: tonight's own arrival — today's shift claims it, and tonight opens as it should.
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 22, 0)).Scan(h.Poster())));
+        var both = await h.RecordsAsync();
+        Assert.Equal(2, both.Count);
+        Assert.Equal((D1, (DateTime?)null), (both[1].AttendanceDate, both[1].CheckOutAtUtc));
     }
 
     [Fact]

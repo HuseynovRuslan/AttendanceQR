@@ -36,6 +36,12 @@ export interface QueuedScan {
   photoMissingReason?: string
   /** The phone's clock (ISO) when the scan was taken — the server uses this as the record time. */
   clientTimestampUtc: string
+  /**
+   * SEC-003: the latest server time the phone had seen BEFORE the tap (serverClock.ts). A scan timed earlier than that was
+   * taken on a clock moved back; the server marks it for the admin, never refuses it. Absent when the phone had never
+   * reached the server, and on everything queued before this field existed.
+   */
+  lastServerTimeUtc?: string
   queuedAtMs: number
   /**
    * WHOSE scan this is, from the JWT at tap time. The queue lives on the device, not in the session,
@@ -280,6 +286,12 @@ export type ScanOutcome =
   | { outcome: 'ignored'; code?: string }
   /** The server refused it — `code` is its reason. Kept with the selfie: it is the employee's evidence. */
   | { outcome: 'rejected'; code?: string }
+  /**
+   * The server could not decide what the scan meant and KEPT it as it came for a person to decide (08.12.2026, the owner's
+   * rule: no real scan is lost in silence). It has the scan, the selfie included — nothing is waiting on the phone, and
+   * nothing is lost. `code` is the answer an older phone would have read, `reason` the server's why.
+   */
+  | { outcome: 'kept'; code?: string; reason?: string }
   /** Older than the server accepts, or left by an account no longer on this phone. */
   | { outcome: 'expired' }
 
@@ -294,7 +306,7 @@ export type ArchivedScan = QueuedScan & ScanOutcome & { settledAtMs: number }
 export async function settleScan(item: QueuedScan, result: ScanOutcome): Promise<void> {
   const db = await openDb()
   const kept: ArchivedScan = { ...item, ...result, settledAtMs: Date.now() }
-  if (result.outcome === 'sent' || result.outcome === 'ignored') delete kept.photoBase64
+  if (result.outcome === 'sent' || result.outcome === 'ignored' || result.outcome === 'kept') delete kept.photoBase64
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([STORE, ARCHIVE], 'readwrite')
     tx.objectStore(ARCHIVE).put(kept)
@@ -305,6 +317,29 @@ export async function settleScan(item: QueuedScan, result: ScanOutcome): Promise
   })
   db.close()
   notifyChanged()
+}
+
+/**
+ * Scans on this phone that belong to NO account it can still speak for — a profile removed from the phone, an account
+ * signed out after its PIN changed, a stamp that could not be read («unknown»). Nobody can send them until that person
+ * signs in here again, and the drain archives them as expired after thirty days. Listed so they are never lost in silence
+ * (08.12.2026, the owner's rule): the holder of the phone is shown them — counts and times, never another person's
+ * account — and can tell a manager. `waiting`: still in the queue; `lost`: archived as expired in the last thirty days.
+ */
+export async function orphanedScans(
+  isKnown: (employeeId: string) => boolean, nowMs: number,
+): Promise<{ waiting: QueuedScan[]; lost: ArchivedScan[] }> {
+  const orphan = (s: QueuedScan) => s.employeeId !== undefined && !isKnown(s.employeeId)
+  const db = await openDb()
+  const archived = await new Promise<ArchivedScan[]>((resolve, reject) => {
+    const req = db.transaction(ARCHIVE, 'readonly').objectStore(ARCHIVE).getAll()
+    req.onsuccess = () => resolve(req.result as ArchivedScan[])
+    req.onerror = () => reject(req.error)
+  })
+  db.close()
+  const waiting = (await allScans()).filter(orphan)
+  const lost = archived.filter((s) => s.outcome === 'expired' && orphan(s) && nowMs - s.settledAtMs < MAX_QUEUED_AGE_MS)
+  return { waiting, lost }
 }
 
 /** This employee's archived scans, newest first — what the «Oflayn skanlarım» list shows. */

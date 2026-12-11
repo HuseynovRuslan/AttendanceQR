@@ -166,11 +166,8 @@ public class AdminPinResetController : ControllerBase
         });
         await _db.SaveChangesAsync(ct);
 
-        // Clear the lockout for both identifiers, same key Login would have locked on.
-        var tenantId = _db.CurrentTenantId;
-        _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-        if (employee.PhoneNumber is not null)
-            _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
+        // Clear every lock on the account: each door's budget for both identifiers, and the account's own (SEC-006).
+        LoginLockout.Forget(_lockout, employee);
 
         return Ok(new { tempPin = pin });
     }
