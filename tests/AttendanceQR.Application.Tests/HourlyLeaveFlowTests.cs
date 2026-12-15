@@ -304,6 +304,103 @@ public class HourlyLeaveFlowTests
     }
 
     [Fact]
+    public async Task The_list_narrows_by_name_structure_and_pay_and_never_reaches_past_the_callers_branches()
+    {
+        using var r = new Rig();
+        var structure = Guid.NewGuid();
+        r.Seed(db =>
+        {
+            db.Structures.Add(new Structure { Id = structure, TenantId = AccessWorld.TenantA, Name = "Şəhər" });
+            db.Locations.Single(l => l.Id == r.W.B2).StructureId = structure;
+            db.Locations.Single(l => l.Id == r.W.B3).StructureId = structure;
+            db.Employees.Single(e => e.Id == r.W.E2).FullName = "Əli İsmayılov";
+        });
+        var e1 = await r.AskIdAsync(r.W.E1, r.Today, "12:00", "13:00");   // B1
+        var e2 = await r.AskIdAsync(r.W.E2, r.Today, "12:00", "13:00");   // B2, inside the structure
+        await r.AskIdAsync(r.W.E3, r.Today, "12:00", "13:00");            // B3, inside the structure; waits
+        await r.Admin(r.W.Admin1, "Admin").Approve(e1, new(IsPaid: false));
+        await r.Admin(r.W.Admin1, "Admin").Approve(e2, new(IsPaid: true));
+
+        async Task<Guid[]> Who(Guid caller, string role, Guid? structureId = null, bool? paid = null, string? q = null) =>
+            ((List<HourlyLeaveViews.View>)((OkObjectResult)await r.Admin(caller, role)
+                .List("all", null, null, null, structureId, paid, q)).Value!)
+            .Select(v => v.EmployeeId).OrderBy(x => x).ToArray();
+
+        // The staff search's rule: typed in capitals on a keyboard with no «İ» or «ı» — still found.
+        Assert.Equal(new[] { r.W.E2 }, await Who(r.W.Admin1, "Admin", q: "  ISMAYILOV "));
+        Assert.Equal(new[] { r.W.E2, r.W.E3 }.OrderBy(x => x), await Who(r.W.Admin1, "Admin", structureId: structure));
+        // A pay kind is a decision's: the waiting request is in neither list.
+        Assert.Equal(new[] { r.W.E1 }, await Who(r.W.Admin1, "Admin", paid: false));
+        Assert.Equal(new[] { r.W.E2 }, await Who(r.W.Admin1, "Admin", paid: true));
+        // M2 runs B2 only: naming the structure does not bring B3's people into reach.
+        Assert.Equal(new[] { r.W.E2 }, await Who(r.W.M2, "Manager", structureId: structure));
+    }
+
+    [Fact]
+    public async Task Past_one_page_the_list_goes_on_with_skip_and_no_row_is_shown_twice_or_left_out()
+    {
+        using var r = new Rig();
+        var total = AdminHourlyLeavesController.ListPage + 7;
+        // The same day and hour for everybody: only the id tells the rows apart, so the order must end on it.
+        r.Seed(db =>
+        {
+            for (var i = 0; i < total; i++)
+                db.HourlyLeaves.Add(new HourlyLeave
+                {
+                    TenantId = AccessWorld.TenantA, EmployeeId = r.W.E1, Date = r.Today, Reason = "Növbə",
+                    StartsAtUtc = At(r.Today, 10), EndsAtUtc = At(r.Today, 11), Minutes = 60, IsPaid = true,
+                    Status = HourlyLeaveStatus.Approved, RequestedByEmployeeId = r.W.Admin1,
+                    DecidedByEmployeeId = r.W.Admin1, DecidedAtUtc = At(r.Today, 9),
+                });
+        });
+
+        async Task<List<Guid>> Page(int skip) =>
+            ((List<HourlyLeaveViews.View>)((OkObjectResult)await r.Admin(r.W.Admin1, "Admin")
+                .List("all", null, null, null, skip: skip)).Value!)
+            .Select(v => v.Id).ToList();
+
+        var first = await Page(0);
+        var second = await Page(AdminHourlyLeavesController.ListPage);
+        Assert.Equal(AdminHourlyLeavesController.ListPage, first.Count);
+        Assert.Equal(7, second.Count);
+        Assert.Equal(total, first.Concat(second).Distinct().Count());
+        Assert.Equal(first, await Page(0));          // the same question, the same page
+        Assert.Equal(first.Skip(3).Take(4), (await Page(3)).Take(4));
+        Assert.Equal(first, await Page(-5));         // a negative skip is the first page, not an error
+    }
+
+    [Fact]
+    public async Task The_summary_counts_what_waits_what_was_granted_today_and_todays_hours_within_reach()
+    {
+        using var r = new Rig();
+        var granted = await r.AskIdAsync(r.W.E1, r.Today, "12:00", "14:00");       // B1 — granted below, for today
+        await r.AskIdAsync(r.W.E2, r.Today, "12:00", "13:00");                      // B2 — waits
+        await r.AskIdAsync(r.W.E1, r.Today.AddDays(1), "12:00", "13:00");           // B1 — waits, tomorrow
+        await r.Admin(r.W.M1).Approve(granted, new(IsPaid: false));
+        // Entered at the desk today for a later day: granted today, not part of today's hours.
+        await r.Admin(r.W.M1).Create(new HourlyLeaveDeskBody(r.W.E2, r.Today.AddDays(2), "10:00", "11:00", "Bank"));
+        // Granted yesterday for today: part of today's hours, not of today's grants.
+        r.Seed(db => db.HourlyLeaves.Add(new HourlyLeave
+        {
+            TenantId = AccessWorld.TenantA, EmployeeId = r.W.E3, Date = r.Today, Reason = "Köhnə",
+            StartsAtUtc = At(r.Today, 15), EndsAtUtc = At(r.Today, 16), Minutes = 60, IsPaid = true,
+            Status = HourlyLeaveStatus.Approved, RequestedByEmployeeId = r.W.Admin1,
+            DecidedByEmployeeId = r.W.Admin1, DecidedAtUtc = At(r.Today.AddDays(-1), 9),
+        }));
+
+        async Task<(int, int, int, int)> Figures(Guid caller, string role)
+        {
+            var v = ((OkObjectResult)await r.Admin(caller, role).Summary()).Value!;
+            int F(string name) => (int)v.GetType().GetProperty(name)!.GetValue(v)!;
+            return (F("pending"), F("approvedToday"), F("todayCount"), F("todayMinutes"));
+        }
+
+        Assert.Equal((2, 2, 2, 180), await Figures(r.W.Admin1, "Admin"));
+        // M2 runs B2: E2's waiting request and E2's desk leave — nothing of B1's or B3's.
+        Assert.Equal((1, 1, 0, 0), await Figures(r.W.M2, "Manager"));
+    }
+
+    [Fact]
     public void Both_sides_are_behind_the_companys_switch()
     {
         foreach (var type in new[] { typeof(HourlyLeavesController), typeof(AdminHourlyLeavesController) })

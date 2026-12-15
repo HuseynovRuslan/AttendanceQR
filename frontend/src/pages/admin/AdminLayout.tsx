@@ -63,7 +63,8 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/tabel': { title: 'Aylıq tabel', sub: 'Günlər üzrə davamiyyət cədvəli — çap və Excel' },
   '/admin/daily-report': { title: 'Rəhbərlik hesabatı', sub: 'Gündəlik davamiyyət xülasəsi Telegram-a — PDF və link' },
   '/admin/my-leaves': { title: 'Məzuniyyət / İcazə', sub: 'Öz işçiləriniz üçün icazə və məzuniyyət' },
-  '/admin/hourly-leaves': { title: 'Saatlıq icazələr', sub: 'İş günü ərzində bir neçə saatlıq icazə müraciətləri və qərarlar' },
+  // EMPTY like the dashboard's: the page writes its own «Saatlıq icazələr» heading beside its «+ İcazə yaz».
+  '/admin/hourly-leaves': { title: '', sub: 'İdarəetmə · saatlıq icazələr' },
   '/admin/site-visits': { title: 'Ziyarət qeydləri', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
   '/admin/positions': { title: 'Vəzifələr', sub: 'İşçi əlavə edərkən seçilən vəzifələrin siyahısı' },
   '/admin/access': { title: 'Səlahiyyətlər', sub: 'Kimə hansı rol, harada — verilən hüquq növbəti açılışdan qüvvədədir' },

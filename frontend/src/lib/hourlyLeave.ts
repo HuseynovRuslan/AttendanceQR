@@ -30,6 +30,16 @@ export function durationLabel(minutes: number): string {
   return m === 0 ? `${h} saat` : `${h} saat ${m} dəq`
 }
 
+/**
+ * What an unpaid leave costs, said the way payroll counts it (AttendanceCalculator.ApplyHourlyLeave, HourlyLeaveShare):
+ * only the part of the leave the employee did not spend at work is deducted, as a share of that day's own hours. Time
+ * worked inside the leave is never deleted — so the leave's length is the most it can cost, not what it will.
+ */
+export function unpaidPayNote(minutes: number | null): string {
+  const most = minutes !== null && minutes > 0 ? ` — ən çoxu ${durationLabel(minutes)}, günün öz iş saatına nisbətdə` : ' — günün öz iş saatına nisbətdə'
+  return `İcazə vaxtında işçinin işləmədiyi saatlar maaşdan çıxılır${most}. Bu vaxt işləsə, işlədiyi saatlar silinmir və çıxılmır.`
+}
+
 /** What the form says before sending: null when it may be sent. */
 export function formProblem(from: string, to: string, reason: string): string | null {
   const minutes = minutesBetween(from, to)
