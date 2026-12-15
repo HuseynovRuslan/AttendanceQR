@@ -196,6 +196,9 @@ public partial class SuperAdminController
                 holder.TokenVersion++;
                 holder.ActivatedAtUtc ??= DateTime.UtcNow;
                 await _db.SaveChangesAsync(ct);
+                // ...and the locks its guessing left behind (SEC-006): the new PIN must work at once.
+                if (_lockout is not null)
+                    LoginLockout.Forget(_lockout, holder);
                 return (Error: (string?)null, Employee: holder, Changed: false);
             }
 

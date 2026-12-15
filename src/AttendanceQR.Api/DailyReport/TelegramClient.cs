@@ -27,15 +27,24 @@ public interface ITelegramClient
 public sealed class TelegramClient : ITelegramClient
 {
     private readonly IHttpClientFactory _http;
-    private readonly DailyReportOptions _options;
+    private readonly Func<string> _token;
 
     public TelegramClient(IHttpClientFactory http, DailyReportOptions options)
+        : this(http, () => options.TelegramBotToken)
     {
-        _http = http;
-        _options = options;
     }
 
-    private string Url(string method) => $"https://api.telegram.org/bot{_options.TelegramBotToken}/{method}";
+    private TelegramClient(IHttpClientFactory http, Func<string> token)
+    {
+        _http = http;
+        _token = token;
+    }
+
+    /// <summary>A client for another bot than the daily report's — the operator break-glass code has a bot of its own
+    /// (B1.1 review, R-06), whose token nothing else holds.</summary>
+    public static TelegramClient ForBot(IHttpClientFactory http, string botToken) => new(http, () => botToken);
+
+    private string Url(string method) => $"https://api.telegram.org/bot{_token()}/{method}";
 
     public async Task<TelegramResult> SendDocumentAsync(long chatId, byte[] file, string fileName, string captionHtml,
         string buttonText, string buttonUrl, CancellationToken ct)
@@ -55,6 +64,20 @@ public sealed class TelegramClient : ITelegramClient
     public async Task<TelegramResult> SendMessageAsync(long chatId, string textHtml, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new { chat_id = chatId, text = textHtml, parse_mode = "HTML", disable_web_page_preview = true });
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        return await CallAsync("sendMessage", content, ct);
+    }
+
+    /// <summary>
+    /// A message Telegram will not let anybody forward or save (protect_content) — for a secret such as the operator's
+    /// break-glass code. Link previews off, as for every message. The text is HTML: escape every value put into it.
+    /// </summary>
+    public async Task<TelegramResult> SendProtectedMessageAsync(long chatId, string textHtml, CancellationToken ct)
+    {
+        var body = JsonSerializer.Serialize(new
+        {
+            chat_id = chatId, text = textHtml, parse_mode = "HTML", disable_web_page_preview = true, protect_content = true,
+        });
         using var content = new StringContent(body, Encoding.UTF8, "application/json");
         return await CallAsync("sendMessage", content, ct);
     }
@@ -100,7 +123,7 @@ public sealed class TelegramClient : ITelegramClient
     /// <summary>Removes the bot token from any text that might be stored or logged, and keeps it short.</summary>
     public string Scrub(string text)
     {
-        var token = _options.TelegramBotToken;
+        var token = _token();
         if (!string.IsNullOrEmpty(token)) text = text.Replace(token, "***", StringComparison.Ordinal);
         return text.Length > 300 ? text[..300] : text;
     }

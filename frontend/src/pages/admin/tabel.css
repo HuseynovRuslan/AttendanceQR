@@ -85,3 +85,8 @@ thead .tb-name-col { background: var(--c50); z-index: 3; }
 .tb-weekly-grid th { padding: 6px 10px; }
 .tb-weekly-short { color: var(--clay); }
 .tb-weekly-flag { font-weight: 500 !important; color: var(--c500); text-align: left !important; }
+
+/* SEC-003: a day recorded at a doubtful offline phone time nobody has checked yet — the code, a «!», an amber outline.
+   An outline rather than a fill so the day's own colour (İ, Q, …) still reads; on «Problemlər» it is checked or voided. */
+.tb-offline { box-shadow: inset 0 0 0 2px #F59E0B; font-weight: 800; }
+

@@ -76,6 +76,8 @@ public class ImpersonationHandoverTests
             var options = new AppOptions
             {
                 SuperAdminEmployeeIds = $"{OperatorId},{SecondOperatorId}",
+                // Both named Full in configuration (SEC-032: nobody is Full by default).
+                FullOperatorEmployeeIds = $"{OperatorId},{SecondOperatorId}",
             };
 
             Controller = new SuperAdminController(Db, tenant, new StubHasher(), new StubJwt(), options)
@@ -103,6 +105,7 @@ public class ImpersonationHandoverTests
             {
                 new Claim("sub", operatorId.ToString()),
                 new Claim("role", nameof(EmployeeRole.Admin)),
+                new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
             }, "test")),
         };
 

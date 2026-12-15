@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { changePassword } from '../api/auth'
 import { useAuth } from '../auth/AuthContext'
+import { lockWait } from '../lib/lockWait'
 import { IconX } from './icons'
 
 /**
@@ -56,7 +57,7 @@ export function PinChangeSheet({ onClose }: { onClose: () => void }) {
             ? `Cari PIN yanlışdır — ${extra.remaining} cəhdiniz qaldı`
             : 'Cari PIN yanlışdır'
           : code === 'TooManyAttempts'
-            ? `Çox səhv cəhd oldu — ${extra.minutes ?? 5} dəqiqə sonra yenidən yoxlayın`
+            ? `Çox səhv cəhd oldu — ${lockWait(extra.minutes ?? 5)} sonra yenidən yoxlayın`
           : code === 'PinInvalid'
             ? 'Yeni PIN düz 4 rəqəm olmalıdır'
             : code === 'PinTooWeak'

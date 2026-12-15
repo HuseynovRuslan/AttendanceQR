@@ -134,6 +134,23 @@ public class Employee : ITenantScoped, IHasWorkCycle
     // never auto-converted to money (fixed-salary overtime is paid separately, by hand).
     public decimal? MonthlySalary { get; set; }
 
+    // «İşə qəbul tarixi» / «İşdən çıxma tarixi» — the first and the last day this person is EMPLOYED, both inclusive,
+    // as the employer's own papers say. Null = not entered, which the payroll reads as "employed for the whole period".
+    //
+    // They exist because a monthly salary is paid for the days a person was employed, and nothing here knew those
+    // days (audit DAT-003: somebody who worked 7 of 22 working days was priced at the whole 660 ₼ instead of 210 ₼).
+    // They are entered by a person and NEVER derived, on purpose:
+    //   • ActivatedAtUtc is when the ACCOUNT came alive — a bulk import stamps it for two hundred people at once, an
+    //     invite link is opened days before or after the first shift;
+    //   • IsActive is the account's kill-switch (above), not a contract: it is switched off to lock a lost phone, by
+    //     mistake, or weeks after the person left, and switched back on again — and before 04.12.2026 nothing even
+    //     recorded WHEN (ActivationAudit).
+    // Reading either as a hire or a leaving date would move somebody's pay on a guess. Only the payroll reads these
+    // two (ReportQueryService.GetPayrollAsync); they are set on their own endpoint, never through EmployeeUpdateRequest,
+    // whose every omitted field is blanked.
+    public DateOnly? HireDate { get; set; }
+    public DateOnly? TerminationDate { get; set; }
+
     // Admin kill-switch: whether the account is enabled. Independent of activation.
     public bool IsActive { get; set; } = true;
 

@@ -79,6 +79,9 @@ public partial class SuperAdminController
         emp.MustChangePin = true;
         emp.TokenVersion++; // "log out everywhere" — the old token stops validating immediately.
         await _db.SaveChangesAsync(ct);
+        // ...and the new PIN works at once, whatever locks the old one's guessing left behind (SEC-006).
+        if (_lockout is not null)
+            LoginLockout.Forget(_lockout, emp);
 
         await AuditForUserAsync("UserPinReset", emp.TenantId, $"{emp.FullName} ({emp.PhoneNumber})", ct);
         return Ok(new { id = emp.Id, tempPin = pin });

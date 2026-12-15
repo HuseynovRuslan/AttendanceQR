@@ -7,7 +7,13 @@ using AttendanceQR.Infrastructure.Services;
 namespace AttendanceQR.Application.Reporting;
 
 /// <summary>A DailySummary query already narrowed to what the caller may see, plus an access verdict.</summary>
-public sealed record ScopedSummaryQuery(ReportAccess Access, IQueryable<DailySummary> Query, string Label);
+/// <param name="CompanyWide">The query keeps every branch's days: the company-wide view.</param>
+/// <param name="Branches">Otherwise the branches whose days it keeps — one picked, or the caller's own («Hamısı» of a
+/// manager, whose own days ride along wherever they are); null when it keeps only the caller's own records. Read by a
+/// report that has to say it covers part of the company (the payroll, decision list Q-12); never part of the query.</param>
+public sealed record ScopedSummaryQuery(
+    ReportAccess Access, IQueryable<DailySummary> Query, string Label,
+    bool CompanyWide = false, IReadOnlyCollection<Guid>? Branches = null);
 
 /// <summary>
 /// The single authority for report/export visibility — reused by both the JSON summary and the
@@ -36,8 +42,9 @@ public static class LocationScope
             var scope = await LocationScopeRules.RequestScopeAsync(db, requesterId, role, AccessPermissions.AttendanceView, ct);
             if (scope.Company)
                 return requestedLocationId is Guid companyLoc
-                    ? new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery.Where(s => s.LocationId == companyLoc), $"Location {companyLoc}")
-                    : new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery, "All locations");
+                    ? new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery.Where(s => s.LocationId == companyLoc), $"Location {companyLoc}",
+                        Branches: [companyLoc])
+                    : new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery, "All locations", CompanyWide: true);
             if (scope.Branches.Count > 0)
                 return Branches(baseQuery, requesterId, scope.Branches.ToList(), requestedLocationId);
             return new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery.Where(s => s.EmployeeId == requesterId), "Own records");
@@ -47,8 +54,9 @@ public static class LocationScope
         {
             case EmployeeRole.Admin:
                 return requestedLocationId is Guid adminLoc
-                    ? new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery.Where(s => s.LocationId == adminLoc), $"Location {adminLoc}")
-                    : new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery, "All locations");
+                    ? new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery.Where(s => s.LocationId == adminLoc), $"Location {adminLoc}",
+                        Branches: [adminLoc])
+                    : new ScopedSummaryQuery(ReportAccess.Allowed, baseQuery, "All locations", CompanyWide: true);
 
             case EmployeeRole.Manager:
                 // Same managed-location source as the attendance query — one rule, one query. And the
@@ -78,13 +86,15 @@ public static class LocationScope
             return new ScopedSummaryQuery(
                 ReportAccess.Allowed,
                 baseQuery.Where(s => s.LocationId == reqLoc),
-                $"Location {reqLoc}");
+                $"Location {reqLoc}",
+                Branches: [reqLoc]);
         }
 
         // No location filter → everything across their managed locations.
         return new ScopedSummaryQuery(
             ReportAccess.Allowed,
             baseQuery.Where(s => s.EmployeeId == requesterId || managed.Contains(s.LocationId)),
-            "Managed locations");
+            "Managed locations",
+            Branches: managed);
     }
 }

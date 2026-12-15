@@ -3,6 +3,7 @@ import './operator.css'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
 import { getSuperDashboard, getSuperMe, getSuperTenants, searchSuperUsers, type SuperDashboard, type SuperTenant, type SuperUser } from '../../api/admin'
+import { noteOperatorSessionEnded } from '../../api/client'
 import { matchesSearch } from '../../lib/searchFold'
 import { OperatorContext } from './OperatorContext'
 import { Icon, MaskIcon, bakuToday, fmtLongDay, useDismiss } from './ui'
@@ -75,8 +76,16 @@ export function OperatorLayout() {
 
   useEffect(() => {
     void getSuperMe().then((r) => {
+      // Not an operator session (SEC-005): a token from before the console had sessions of its own, or one from an
+      // ordinary sign-in. Every panel would only be refused, so sign it out — the operator login is the way back in.
+      if (r.status === 200 && r.data && !r.data.isSuperAdmin) {
+        noteOperatorSessionEnded()
+        logout()
+        return
+      }
       if (r.status === 200 && r.data) setOperator({ role: r.data.role, permissions: r.data.permissions ?? [] })
     })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // The companies feed the sidebar count and the search; refetched whenever a page says they changed.

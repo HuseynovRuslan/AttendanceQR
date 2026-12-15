@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using AttendanceQR.Domain.Enums;
+using AttendanceQR.Infrastructure.Security;
 
 namespace AttendanceQR.Api;
 
@@ -50,4 +51,12 @@ public static class ClaimsPrincipalExtensions
     /// </summary>
     public static bool IsImpersonating(this ClaimsPrincipal user)
         => user.HasClaim(c => c.Type == "imp");
+
+    /// <summary>
+    /// True when this session came from operator-login (<see cref="OperatorSession"/>, SEC-005) — the only token
+    /// the operator console accepts. An ordinary sign-in of the same account, on a company subdomain or in the app,
+    /// carries no such claim, and an impersonation token never does.
+    /// </summary>
+    public static bool IsOperatorSession(this ClaimsPrincipal user)
+        => user.HasClaim(OperatorSession.ClaimType, OperatorSession.ClaimValue);
 }

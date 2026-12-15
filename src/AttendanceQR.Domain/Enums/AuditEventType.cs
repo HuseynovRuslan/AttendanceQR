@@ -138,12 +138,27 @@ public enum AuditEventType
     // say who had done it. See ActivationAudit.
     EmployeeActivationChanged = 45,
 
-    // 46 to 48 are left to branches not merged yet: 46 is the offline-scan review's (OfflineScanSuspicious), and 47 was
-    // taken by TWO of them at once — the reference-photo reset and the employment-dates record — so one of those moves
-    // to 48 when they meet. Ours start at 49, so that all of them can land in any order without renumbering any of
-    // ours. A number that has reached a database is never reused: AuditEventTypeTests holds every value to one name,
-    // so a merge that keeps both sides of a clash fails the build instead — git does not see one when a branch writes
-    // its number in the middle of the list, as one of those two does.
+    // SEC-003: an OFFLINE scan was recorded at the phone's time, and that time is in doubt (OfflineScanFlags) — the
+    // date may have been set back. Written against the employee, in the scan's own commit; the reason is
+    // «OfflineSuspicious|Giriş · gün … · telefon … · server … · why» (OfflineScanRules.Describe). Not a refusal: the
+    // record stands and counts, and this row puts it on «Problemlər» until somebody checks it or voids it.
+    OfflineScanSuspicious = 46,
+
+    // An admin cleared somebody's face-match reference photo — one person, or everyone at once (one row per person, one
+    // batch id). Written against the person, in the same save as the clear. Reason is JSON: who did it (and the operator
+    // behind a support session), the admin's own reason, the result, and the cleared picture's key with how its deletion
+    // from storage went — PhotoCleanupJob retries the ones that failed. See ReferencePhotoAudit.
+    ReferencePhotoReset = 47,
+
+    // Somebody's hire or leaving date («İşə qəbul» / «İşdən çıxma») changed — the dates the payroll prorates the salary
+    // by. Written against the person, in the same save as the change. Reason is JSON: both dates before and after, the
+    // reason the person who changed them gave, who did it (and the operator behind a support session), and the route
+    // and screen it came through. See EmploymentDatesAudit. 48, not the 47 its branch first had: two branches took 47,
+    // and the integration (integration/security-phase-0) gave this one the next free number before either was stored.
+    EmploymentDatesChanged = 48,
+
+    // 49 to 53 are the company opt-in modules' (feature/company-opt-in-modules), which reached production first
+    // (10.12.2026). Their numbers may already be stored there, so they keep them.
 
     // The platform operator switched one of the company's opt-in features (TenantFeatures.OptIn) on or off. Written
     // into the COMPANY's own audit, in the same save as the change, so the customer can see what the platform changed
@@ -168,5 +183,24 @@ public enum AuditEventType
     // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
     // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
     // the attempt. No photo is kept.
-    SiteVisitRefused = 53
+    SiteVisitRefused = 53,
+
+    // A scan that would have closed a stretch was kept beside it instead, for a person to decide (08.12.2026, the owner's
+    // item 3; AttendanceReview.CheckOutDeferred): the stretch would have run past the hand-typed limit (28 h), or a scan
+    // after noon came past last night's handover margin and may as well be an arrival. Not a refusal — the scan is
+    // recorded and the phone told so. Reason: «CheckOutDeferred|why|record …|date, check-in|scan time|length».
+    // 54, not the 49 its branch first had: the opt-in modules reached production with 49 first (11.12.2026 merge).
+    CheckOutDeferred = 54,
+
+    // A real scan the scan path could not decide by itself was KEPT as it came, for a person (08.12.2026, the owner's rule,
+    // round 2 — KeptScan): a day already closed, an offline exit nobody confirmed, an offline tap from before the stretch on
+    // the books. Not a refusal and not a record — nothing on the attendance changed, and the scan waits on «Problemlər».
+    // Written against the employee, in the kept row's own commit. Reason: «Kept|reason|detail».
+    // 55, not the 50 its branch first had: same reason as CheckOutDeferred.
+    ScanKeptForReview = 55,
+
+    // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
+    // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
+    // and AuditEventTypeTests pin every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in
+    // the audit log.
 }

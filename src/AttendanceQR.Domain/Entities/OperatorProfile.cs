@@ -5,7 +5,8 @@ namespace AttendanceQR.Domain.Entities;
 /// operator's powers. Stored as int; values are stable, never renumber.</summary>
 public enum OperatorRoleType
 {
-    /// <summary>Everything (default for an allowlisted operator with no profile row).</summary>
+    /// <summary>Everything. Held by the operators the owner names in App:FullOperatorEmployeeIds and by those given it on
+    /// the team screen — no longer by every operator without a profile row (SEC-032, see OperatorAccess.EffectiveRole).</summary>
     Full = 0,
 
     /// <summary>Read everything + help users (PIN reset / reactivate / revoke) + impersonate for support.
@@ -31,9 +32,10 @@ public enum OperatorRoleType
 
 /// <summary>
 /// A per-operator role. GLOBAL (no tenant filter, like <see cref="SuperAdminAuditLog"/>): operators are a
-/// platform concept, not a tenant's. One row per operator employee id; an allowlisted operator with NO
-/// row defaults to <see cref="OperatorRoleType.Full"/>, so adding the profile table takes no access away
-/// from anyone who has it today.
+/// platform concept, not a tenant's. One row per operator employee id. An allowlisted operator with NO row
+/// used to be <see cref="OperatorRoleType.Full"/>; since SEC-032 they get the least role the console offers,
+/// unless the owner names them Full in configuration (OperatorAccess.EffectiveRole). Nothing is Full by default —
+/// not a missing row, and not a row created without a role (<see cref="Role"/> starts at the least role).
 /// </summary>
 public class OperatorProfile
 {
@@ -42,7 +44,9 @@ public class OperatorProfile
     /// <summary>The operator's Employee id (unique). Must also be in the .env allowlist to have any access.</summary>
     public Guid EmployeeId { get; set; }
 
-    public OperatorRoleType Role { get; set; } = OperatorRoleType.Full;
+    // The least role, not Full: a row somebody forgets to give a role must not be the one that hands out every power.
+    // A CLR default only — the column has no database default, so this changes no migration.
+    public OperatorRoleType Role { get; set; } = OperatorRoleType.GroupHead;
 
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 

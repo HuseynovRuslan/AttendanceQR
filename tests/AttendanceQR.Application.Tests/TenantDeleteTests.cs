@@ -71,6 +71,8 @@ public class TenantDeleteTests
                     SuperAdminEmployeeIds = asOperator
                         ? $"{OperatorId},{SecondOperatorId}"
                         : Guid.NewGuid().ToString(),
+                    // Both named Full in configuration (SEC-032: nobody is Full by default).
+                    FullOperatorEmployeeIds = asOperator ? $"{OperatorId},{SecondOperatorId}" : "",
                 })
             {
                 ControllerContext = new ControllerContext
@@ -81,6 +83,7 @@ public class TenantDeleteTests
                         [
                             new Claim("sub", OperatorId.ToString()),
                             new Claim("role", nameof(EmployeeRole.Admin)),
+                            new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
                         ], "test")),
                     },
                 },

@@ -59,6 +59,10 @@ services:
       # because Compose only interpolates what this list mentions. (Same trap as TenantSeed__*.)
       # Employee ids allowed to manage tenants; empty = the super-admin screen does not exist.
       App__SuperAdminEmployeeIds: ${App__SuperAdminEmployeeIds:-}
+      # Which operators are Full (SEC-032). Empty = NOBODY is Full by default: the console only reads. Set it before deploying.
+      App__FullOperatorEmployeeIds: ${App__FullOperatorEmployeeIds:-}
+      # How long an operator-console sign-in lasts, in minutes (SEC-005; 720 = 12 hours).
+      Jwt__OperatorExpiryMinutes: ${Jwt__OperatorExpiryMinutes:-720}
       # Employee ids allowed to see the shared "Tapşırıqlar" board (allowlist, not a role).
       App__TaskBoardEmployeeIds: ${App__TaskBoardEmployeeIds:-}
       # Operator/system accounts kept OUT of the staff lists and the reports — "they're operators,
@@ -122,6 +126,14 @@ services:
       # area over it; every other branch, and every company without an area, works as before. "false" is the
       # way back for the whole deployment (docs/tesdiq-sistemi-faza1.md §10).
       Approvals__Enabled: "true"
+      # The operator's break-glass «keçid kodu» (B1.1; ops/operator-unlock.sh). OFF, written out here and not read from
+      # .env: turning it on is a reviewed change to this line and a release, and the owner's decision is that it stays off
+      # until his preconditions are met (the B1.1 plan, kept outside the repository).
+      # Off, the console sign-in ignores a code and the server command refuses to make one.
+      OperatorUnlock__Enabled: "false"
+      # Its own security bot (never the daily report's) and the ONE private chat the code goes to (a positive chat id).
+      OperatorUnlock__TelegramBotToken: ${OperatorUnlock__TelegramBotToken:-}
+      OperatorUnlock__TelegramChatId: ${OperatorUnlock__TelegramChatId:-}
       # One-time new-tenant bootstrap (empty = off). Set in .env, redeploy, then clear. Idempotent by slug.
       TenantSeed__Slug: ${TenantSeed__Slug:-}
       TenantSeed__Name: ${TenantSeed__Name:-}

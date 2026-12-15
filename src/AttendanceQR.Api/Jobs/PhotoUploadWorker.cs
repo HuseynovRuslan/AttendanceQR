@@ -175,6 +175,9 @@ public sealed class PhotoUploadWorker : BackgroundService
         {
             var nowUtc = DateTime.UtcNow;
             var hadReference = !string.IsNullOrEmpty(employee.ReferencePhotoKey);
+            // Set when this photo lost the reference to another writer (below): a reference exists after all,
+            // so this check-in is compared with it like any other.
+            var referenceAppeared = false;
 
             record.CheckInPhotoKey = await storage.UploadCheckInPhotoAsync(employee.Id, record.Id, pending.Bytes, ct);
             record.CheckInPhotoTakenAtUtc = nowUtc;
@@ -203,7 +206,9 @@ public sealed class PhotoUploadWorker : BackgroundService
                 // next good photo seeds instead. When the service cannot say (an AWS error), nothing is promoted this
                 // time either. Switched off altogether (no AWS keys), there is nothing to ask: promoted as before.
                 var face = scope.ServiceProvider.GetService<IFaceMatchService>();
-                var promote = !FaceVerdicts.UnfitAsReference(verdict);
+                // And never something that is not a picture at all (SEC-020) — the rule the other two ways of
+                // setting a reference keep; checked before the paid detection, which would only answer -1.
+                var promote = !FaceVerdicts.UnfitAsReference(verdict) && ReferencePhoto.LooksLikeImage(pending.Bytes);
                 if (promote && verdict != FaceMatchStatus.NoReference && face is { Enabled: true })
                 {
                     var faces = await face.DetectFaceCountAsync(pending.Bytes, ct);
@@ -222,10 +227,13 @@ public sealed class PhotoUploadWorker : BackgroundService
                         promote = false;
                     }
                 }
-                if (promote)
+                // Only if the account still has none at the moment of writing (ReferencePhoto, SEC-020): the
+                // person may have set one on the first-login screen, or at activation, while this photo waited.
+                if (promote && !await ReferencePhoto.StoreIfNoneAsync(db, storage, employee, pending.Bytes, nowUtc, ct, _logger))
                 {
-                    employee.ReferencePhotoKey = await storage.UploadReferencePhotoAsync(employee.Id, pending.Bytes, ct);
-                    employee.ReferencePhotoTakenAtUtc = nowUtc;
+                    // Lost: «no reference» is no longer true of this check-in, and left so it would never be compared.
+                    record.FaceMatchStatus = FaceMatchStatus.NotChecked;
+                    referenceAppeared = true;
                 }
             }
 
@@ -236,7 +244,7 @@ public sealed class PhotoUploadWorker : BackgroundService
 
             // The worker is the retry path for a verdict not yet decided — never a second opinion on one
             // that was (see FaceVerdicts): a QR-less check-in decided its face inside the request.
-            if (hadReference && !FaceVerdicts.IsDecided(record.FaceMatchStatus))
+            if ((hadReference || referenceAppeared) && !FaceVerdicts.IsDecided(record.FaceMatchStatus))
                 _faceQueue.Enqueue(tenantId, record.Id);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

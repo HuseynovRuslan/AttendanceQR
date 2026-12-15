@@ -102,6 +102,43 @@ describe('draining the offline queue', () => {
     expect(reportFailure).not.toHaveBeenCalled()
   })
 
+  it('archives a scan the server KEPT for a person as kept — no report, no banner, nothing lost (08.12.2026)', async () => {
+    // The server could not decide what the scan meant and kept it as it came (KeptScan). Beside `kept` it still sends the
+    // code an older phone reads — which this phone used to file in silence as «already recorded» («AlreadyCompleted»,
+    // «ConfirmEarlyCheckOut») or report as lost («OutOfOrder»). Neither is true now: the admin has the scan.
+    queue.push(item('after-day'), item('early-exit'), item('before-arrival'))
+    apiRequest
+      .mockResolvedValueOnce({ status: 409, data: { error: 'AlreadyCompleted', kept: true, keptScanId: 'k1', keptReason: 'AfterDayClosed' } })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'ConfirmEarlyCheckOut', kept: true, keptReason: 'EarlyExitUnconfirmed' } })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'OutOfOrder', kept: true, keptReason: 'OutOfOrder' } })
+    await syncOfflineScans()
+    expect(removeScan.mock.calls).toEqual([
+      ['after-day', { outcome: 'kept', code: 'AlreadyCompleted', reason: 'AfterDayClosed' }],
+      ['early-exit', { outcome: 'kept', code: 'ConfirmEarlyCheckOut', reason: 'EarlyExitUnconfirmed' }],
+      ['before-arrival', { outcome: 'kept', code: 'OutOfOrder', reason: 'OutOfOrder' }],
+    ])
+    expect(reportFailure).not.toHaveBeenCalled()
+    expect(addReject).not.toHaveBeenCalled()
+  })
+
+  it('archives the ledger\'s «recorded» for a scan kept on an earlier send as kept too', async () => {
+    queue.push(item('kept-before'))
+    apiRequest.mockResolvedValue({
+      status: 200, data: { action: 'AlreadyRecorded', alreadyProcessed: true, recordedAction: 'KeptForReview' },
+    })
+    await syncOfflineScans()
+    expect(removeScan).toHaveBeenCalledWith('kept-before', { outcome: 'kept', code: 'AlreadyRecorded' })
+    expect(reportFailure).not.toHaveBeenCalled()
+  })
+
+  it('still files a true duplicate (no kept) as «already recorded», as before', async () => {
+    queue.push(item('double-tap'))
+    apiRequest.mockResolvedValue({ status: 409, data: { error: 'AlreadyCompleted' } })
+    await syncOfflineScans()
+    expect(removeScan).toHaveBeenCalledWith('double-tap', { outcome: 'ignored', code: 'AlreadyCompleted' })
+    expect(reportFailure).not.toHaveBeenCalled()
+  })
+
   it('keeps a scan the server is still busy with (503 ScanBusy) and sends it again under the same id', async () => {
     // Another scan of the same person was still being written. Not a verdict: the scan stays queued.
     queue.push(item('busy'))
@@ -205,7 +242,35 @@ describe('draining the offline queue', () => {
     expect((apiRequest.mock.calls[0][1] as { body: unknown }).body).toEqual({
       qrToken: 't', deviceFingerprint: 'fp', latitude: 40, longitude: 49,
       clientScanId: 'legacy', clientTimestampUtc: legacy.clientTimestampUtc, offline: true,
+      // SEC-003: the phone's clock as it sends goes with every replay, the old ones too — it only marks, never refuses.
+      clientSentAtUtc: expect.any(String),
     })
+  })
+
+  it('SEC-003: sends the phone clock at send time and the server time seen before the tap', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-07T10:00:00Z'))
+      queue.push({ ...item('dated'), clientTimestampUtc: '2026-12-05T04:55:00.000Z', lastServerTimeUtc: '2026-12-06T18:00:00.000Z' })
+      apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckIn' } })
+      await syncOfflineScans()
+      const body = (apiRequest.mock.calls[0][1] as { body: Record<string, unknown> }).body
+      // The record time is still the phone's — nothing about it changes; the two new fields sit beside it.
+      expect(body.clientTimestampUtc).toBe('2026-12-05T04:55:00.000Z')
+      expect(body.clientSentAtUtc).toBe('2026-12-07T10:00:00.000Z')
+      expect(body.lastServerTimeUtc).toBe('2026-12-06T18:00:00.000Z')
+      expect(body.offline).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('SEC-003: sends no lastServerTimeUtc for a phone that had never reached the server', async () => {
+    queue.push(item('fresh'))
+    apiRequest.mockResolvedValue({ status: 200, data: { action: 'CheckIn' } })
+    await syncOfflineScans()
+    const body = (apiRequest.mock.calls[0][1] as { body: Record<string, unknown> }).body
+    expect('lastServerTimeUtc' in body).toBe(false)
   })
 
   it('keeps every scan: a sent one is archived as sent, a refused one with its reason', async () => {

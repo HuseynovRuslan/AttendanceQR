@@ -23,12 +23,15 @@ public sealed record RequestDeviceChangeResult(RequestDeviceChangeOutcome Outcom
 /// <param name="AutoBindLimitReached">The poster has stopped adopting new devices for this employee —
 /// the same test the scan refuses on. This request is then not a new phone but the allowance running
 /// out, and approving it is what starts the allowance again.</param>
+/// <param name="CurrentDeviceTag">A short one-way tag of the device on the account now (see
+/// <see cref="DeviceTag"/>) — never the fingerprint itself, which is half of a PIN-recovery credential.</param>
+/// <param name="NewDeviceTag">The same tag for the device asking to be added.</param>
 public sealed record PendingDeviceChangeDto(
     Guid RequestId,
     Guid EmployeeId,
     string EmployeeName,
-    string? CurrentDeviceFingerprint,
-    string NewDeviceFingerprint,
+    string? CurrentDeviceTag,
+    string? NewDeviceTag,
     DateTime RequestedAtUtc,
     int RecentNewDevices,
     bool AutoBindLimitReached);

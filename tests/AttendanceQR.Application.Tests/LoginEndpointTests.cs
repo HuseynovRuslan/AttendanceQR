@@ -224,9 +224,12 @@ public class LoginEndpointTests
     [Fact]
     public async Task A_successful_login_clears_the_lockout_budget()
     {
+        // Both budgets the attempt could have spent: what was typed at this door, and the account's own (SEC-006).
         using var h = new Harness();
         await h.Login("+994501234567", RightPin);
-        Assert.Single(h.Lockout.Successes);
+        Assert.Equal(
+            [LoginIdentity.LockoutKey(TenantA, "+994501234567"), LoginLockout.AccountKey(h.EmployeeId)],
+            h.Lockout.Successes);
         Assert.Empty(h.Lockout.Failures);
     }
 
@@ -240,7 +243,11 @@ public class LoginEndpointTests
 
         Assert.Equal(StatusCodes.Status401Unauthorized, status);
         Assert.Equal("InvalidCredentials", error);
-        Assert.Single(h.Lockout.Failures);
+        // Once against what was typed at this door, once against the account — the budget every door and both of its
+        // identifiers share (SEC-006).
+        Assert.Equal(
+            [LoginIdentity.LockoutKey(TenantA, "+994501234567"), LoginLockout.AccountKey(h.EmployeeId)],
+            h.Lockout.Failures);
     }
 
     [Fact]
@@ -265,7 +272,14 @@ public class LoginEndpointTests
 
         Assert.Equal((StatusCodes.Status401Unauthorized, "InvalidCredentials"), deactivated);
         Assert.Equal(unknown, deactivated);
-        Assert.Equal(2, h.Lockout.Failures.Count);
+        // Each door key once — and the switched-off account's own budget too (SEC-006): its right PIN is answered
+        // «switched off», which makes it a PIN worth guessing, and reactivating the account keeps that PIN.
+        Assert.Equal(
+            [
+                LoginIdentity.LockoutKey(TenantA, "+994501111111"), LoginLockout.AccountKey(h.InactiveId),
+                LoginIdentity.LockoutKey(TenantA, "+994509999999"),
+            ],
+            h.Lockout.Failures);
     }
 
     [Fact]
