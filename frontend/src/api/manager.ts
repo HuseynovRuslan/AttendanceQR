@@ -268,6 +268,8 @@ export interface LeaveSubject {
   id: string
   fullName: string
   position: string | null
+  /** The person's branch — tells two people of one name apart. */
+  locationName?: string | null
   isSelf: boolean
   isColleague: boolean
 }

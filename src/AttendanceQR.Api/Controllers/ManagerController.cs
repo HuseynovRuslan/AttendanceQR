@@ -1135,6 +1135,8 @@ public class ManagerController : ControllerBase
                 id = e.Id,
                 fullName = e.FullName,
                 position = e.Position,
+                // Which of the manager's branches — two people of one name are told apart by it.
+                locationName = _db.Locations.Where(l => l.Id == e.LocationId).Select(l => l.Name).FirstOrDefault(),
                 isSelf = e.Id == self,
                 // So the form can say WHY a name that is not ordinary staff is in the list.
                 isColleague = e.Role != EmployeeRole.Employee && e.Id != self,
