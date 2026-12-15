@@ -52,6 +52,8 @@ public static class DeleteRules
         // Exists only beside an attendance row of the same person (and cascades with it); listed because the
         // key is Restrict in its own right.
         ["MissedCheckoutRequest.EmployeeId"] = new(Action.Remove, Kind.Attendance),
+        // A scan of theirs the scan path kept for a person (08.12.2026, round 2) — their attendance, like the records.
+        ["KeptScan.EmployeeId"] = new(Action.Remove, Kind.Attendance),
         ["DeviceChangeRequest.EmployeeId"] = new(Action.Remove, Kind.Requests),
         ["DeviceChangeRequest.ReviewedByEmployeeId"] = new(Action.Detach, Kind.Requests),
         // Not history, so not behind the confirmation. «Revoked, never deleted» is the rule for taking a role

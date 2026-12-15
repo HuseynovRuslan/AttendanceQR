@@ -16,7 +16,7 @@ namespace AttendanceQR.Api.Controllers;
 /// with Restrict, so even by hand the delete would fail on the first employee row.
 ///
 /// So this deletes, and it deletes ONLY a company that never recorded anybody's work. One check-in is
-/// somebody's pay: if a single attendance record, field visit or daily summary exists, this refuses
+/// somebody's pay: if a single attendance record, kept scan, field visit or daily summary exists, this refuses
 /// and says so, and the company can be switched off instead. There is no force flag — an override
 /// exists to be used at 18:00 on a Friday, and the thing on the other side of it is a customer's
 /// entire history.
@@ -142,7 +142,11 @@ public partial class SuperAdminController
     private async Task<(string? Refusal, object Usage)> RefusalAsync(Tenant tenant, CancellationToken ct)
     {
         var id = tenant.Id;
-        var records = await _db.AttendanceRecords.IgnoreQueryFilters().CountAsync(a => a.TenantId == id, ct);
+        // A scan kept for a person to decide (KeptScan) is a scan like any on the books: somebody's possible day of pay
+        // waiting on a decision, with the selfie it carried. Counted with the records, so the console's «N skan» says it
+        // and the rail below refuses it (independent audit 09.12.2026, AUD-08).
+        var records = await _db.AttendanceRecords.IgnoreQueryFilters().CountAsync(a => a.TenantId == id, ct)
+                      + await _db.KeptScans.IgnoreQueryFilters().CountAsync(k => k.TenantId == id, ct);
         var summaries = await _db.DailySummaries.IgnoreQueryFilters().CountAsync(d => d.TenantId == id, ct);
         var visits = await _db.FieldVisits.IgnoreQueryFilters().CountAsync(v => v.TenantId == id, ct);
         var invoices = await _db.TenantInvoices.CountAsync(i => i.TenantId == id, ct);

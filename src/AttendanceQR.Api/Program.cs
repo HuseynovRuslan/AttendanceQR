@@ -21,6 +21,14 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
+// `dotnet AttendanceQR.Api.dll ops <command> …` — the break-glass server commands (B1.1, Ops/OpsMode.cs). Handled before
+// anything of the web host exists: no HTTP server, no migrations, no background jobs. Keep this first.
+if (AttendanceQR.Api.Ops.OpsMode.Requested(args))
+{
+    Environment.ExitCode = await AttendanceQR.Api.Ops.OpsMode.RunAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // The largest body any endpoint takes. Kestrel's own default is 30 MB, and every JSON body is read whole into memory
@@ -121,6 +129,9 @@ builder.Services.AddHostedService<StaffAlertWorker>();
 // Application/Infrastructure layers don't need an Options package reference.
 var appOptions = builder.Configuration.GetSection(AppOptions.SectionName).Get<AppOptions>() ?? new AppOptions();
 builder.Services.AddSingleton(appOptions);
+// The operator's break-glass code at the console sign-in (B1.1). Off unless OperatorUnlock__Enabled — compose says "false".
+builder.Services.AddSingleton(builder.Configuration.GetSection(OperatorUnlockOptions.SectionName).Get<OperatorUnlockOptions>()
+                              ?? new OperatorUnlockOptions());
 
 // Same reason — DeviceChangeService (Infrastructure) needs these without an Options dependency.
 var deviceBindingOptions = builder.Configuration.GetSection(DeviceBindingOptions.SectionName)
@@ -414,16 +425,10 @@ bool IsAllowedOrigin(string origin)
            && (u.Host.Equals("qrlog.az", StringComparison.OrdinalIgnoreCase)
                || u.Host.EndsWith(".qrlog.az", StringComparison.OrdinalIgnoreCase));
 }
+// The rest of the policy — the response headers a cross-origin page may read (Server-Timing, Date, and the payroll
+// export's Content-Disposition), the preflight cache — is SpaCors.Configure, where a test builds the same policy.
 builder.Services.AddCors(options =>
-    options.AddPolicy(SpaCorsPolicy, policy =>
-        policy.SetIsOriginAllowed(IsAllowedOrigin).AllowAnyHeader().AllowAnyMethod()
-            // A cross-origin page reads only the response headers it is told it may. The phone reads this one to tell
-            // the server's time from the line's (see ServerTiming).
-            .WithExposedHeaders(ServerTiming.Header)
-            // Before every signed-in call the browser asks whether it may (OPTIONS) — one more round trip. Told
-            // nothing, it forgets the answer after five seconds and asks again, which a weak line feels on every
-            // call. Chrome keeps it for two hours at most, Safari for ten minutes.
-            .SetPreflightMaxAge(TimeSpan.FromHours(2))));
+    options.AddPolicy(SpaCorsPolicy, policy => SpaCors.Configure(policy, IsAllowedOrigin)));
 
 builder.Services
     // A value that does not fit its column answers 400 TextTooLong/NumberTooLarge with the field and its limit,
@@ -451,13 +456,46 @@ using (var scope = app.Services.CreateScope())
     {
         try
         {
-            db.Database.Migrate();
+            // Every migration may wait at most 5 s for a lock, then gives up whole and is retried below — so a migration
+            // queued behind a long report or the nightly dump never holds the scans up behind it (StartupMigrations).
+            StartupMigrations.Migrate(db);
             break;
         }
         catch (Exception ex) when (attempt < 10)
         {
             startupLogger.LogWarning(ex, "Database not ready (attempt {Attempt}/10); retrying in 3s…", attempt);
             Thread.Sleep(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    // SEC-032: say once, at start, who governs the operator console. Nobody is Full by default (OperatorAccess.EffectiveRole,
+    // the owner's decision of 07.12.2026), so a server started without App__FullOperatorEmployeeIds has no Full operator
+    // unless a role row says so — the console then only reads. Worth a warning on every start until the owner is named.
+    if (operatorIds.Length > 0)
+    {
+        try
+        {
+            var profiled = await db.OperatorProfiles
+                .Where(p => operatorIds.Contains(p.EmployeeId))
+                .ToDictionaryAsync(p => p.EmployeeId, p => p.Role);
+            var namedFull = appOptions.FullOperatorIdList();
+            var fullByRow = profiled.Where(p => p.Value == OperatorRoleType.Full).Select(p => p.Key).ToList();
+            if (namedFull.Length == 0 && fullByRow.Count == 0)
+                startupLogger.LogWarning(
+                    "Operator roles: NO operator is Full — nobody is named in App__FullOperatorEmployeeIds and no role row says Full. The {Count} operator(s) without a role row have the read-only GroupHead role; nothing in the console can be changed until the owner's employee id is named there (SEC-032).",
+                    operatorIds.Count(id => !profiled.ContainsKey(id)));
+            else if (namedFull.Length == 0)
+                startupLogger.LogWarning(
+                    "Operator roles: nobody is named in App__FullOperatorEmployeeIds; Full only through role rows: {FullByRow}. Operators without a row have the read-only GroupHead role (SEC-032).",
+                    string.Join(", ", fullByRow));
+            else
+                startupLogger.LogInformation(
+                    "Operator roles: {Operators} operator(s); named Full in configuration: {Named}; {Profiled} with a role row; the rest have the least role",
+                    operatorIds.Length, string.Join(", ", namedFull), profiled.Count);
+        }
+        catch (Exception ex)
+        {
+            startupLogger.LogWarning(ex, "Operator roles: could not be read at start");
         }
     }
 
@@ -745,12 +783,15 @@ app.Use(async (context, next) =>
     // Abadlıq's data — with several tenants live that is a login pool and a write target belonging
     // to someone else. Reject it here so it surfaces as a clear 400 instead of the wrong company's
     // rows (the tenant context would otherwise throw deeper in, as a 500).
+    // The operator console is the one exception (UnattributedRequest): a request to it names no company and is attributed
+    // only through its token, so unattributable there means the token is missing, expired or not good — and an operator
+    // session now runs out (SEC-005). 401, so the console sends the operator back to its sign-in instead of every panel
+    // saying «Məlumat yüklənmədi».
     if (!tenant.IsResolved
-        && context.Request.Path.StartsWithSegments("/api")
-        && !TenantOptional(context.Request.Path))
+        && UnattributedRequest.Answer(context.Request.Path, TenantOptional(context.Request.Path)) is { } refusal)
     {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await context.Response.WriteAsJsonAsync(new { error = "TenantUnresolved" });
+        context.Response.StatusCode = refusal.Status;
+        await context.Response.WriteAsJsonAsync(new { error = refusal.Error });
         return;
     }
 

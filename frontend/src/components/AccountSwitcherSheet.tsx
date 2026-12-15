@@ -5,6 +5,7 @@ import { getMyAvatar, getMyProfile } from '../api/attendance'
 import { useAuth } from '../auth/AuthContext'
 import { isAppMode } from '../lib/host'
 import { decodeJwt } from '../lib/jwt'
+import { lockWait } from '../lib/lockWait'
 import { putAvatar } from '../lib/avatar'
 import { listProfiles, MAX_PROFILES, saveProfile } from '../lib/profiles'
 import { Avatar } from './Avatar'
@@ -124,7 +125,7 @@ function AddAccountForm({ onAdded, onCancel }: { onAdded: (employeeId: string) =
       if (status !== 200 || !data || !('token' in data)) {
         if (status === 429) {
           const m = data && 'minutes' in data && data.minutes ? data.minutes : 5
-          setError(`Çox sayda cəhd — ${m} dəqiqə sonra yenidən cəhd edin`)
+          setError(`Çox sayda cəhd — ${lockWait(m)} sonra yenidən cəhd edin`)
         } else if (isAccountDeactivated(status, data)) {
           setError(ACCOUNT_DEACTIVATED_TEXT)
         } else {

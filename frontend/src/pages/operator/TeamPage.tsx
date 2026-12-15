@@ -20,6 +20,7 @@ const ERRORS: Record<string, string> = {
   CannotChangeOwnRole: 'Öz rolunuzu dəyişə bilməzsiniz',
   CannotRemoveLastFullOperator: 'Ən azı bir Tam səlahiyyətli operator qalmalıdır',
   RoleInvalid: 'Rol yanlışdır',
+  RoleSetInConfig: 'Bu operatorun Tam səlahiyyəti serverin ayarlarında (.env) təyin olunub — burada dəyişmir',
   Forbidden: 'Bunun üçün icazəniz yoxdur',
 }
 
@@ -85,8 +86,11 @@ export function TeamPage() {
                 </td>
                 <td style={{ fontSize: 13 }}>{m.tenantName ?? '—'}</td>
                 <td>
-                  {m.isYou || !m.resolved ? (
-                    <span style={{ fontWeight: 600 }}>{ROLE_LABEL[m.role] ?? m.role}</span>
+                  {m.isYou || !m.resolved || m.roleFromConfig ? (
+                    <span style={{ fontWeight: 600 }}>
+                      {ROLE_LABEL[m.role] ?? m.role}
+                      {m.roleFromConfig && <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}> · .env</span>}
+                    </span>
                   ) : (
                     <select
                       className="inp"
@@ -115,7 +119,9 @@ export function TeamPage() {
         ))}
         <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
           Kim operator olması <code>.env</code>-də təyin olunur (yeni operator əlavə etmək üçün deploy lazımdır) —
-          burada yalnız mövcud operatorların rolları dəyişilir. Öz rolunuzu dəyişə bilməzsiniz.
+          burada yalnız mövcud operatorların rolları dəyişilir. Öz rolunuzu dəyişə bilməzsiniz. Rolu hələ
+          verilməmiş operator «Qrup rəhbəri» səviyyəsində olur. Tam səlahiyyət heç kimə avtomatik verilmir: onu{' '}
+          <code>.env</code>-də adı yazılan operator, ya da burada Tam səlahiyyətli operatorun «Tam» rolu verdiyi şəxs alır.
         </div>
       </div>
     </div>

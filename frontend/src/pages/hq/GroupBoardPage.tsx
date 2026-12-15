@@ -363,7 +363,17 @@ export function GroupBoardPage({ embedded = false }: { embedded?: boolean } = {}
         </div>
       )
     }
-    return <div className="hq-gate">Bu səhifəyə giriş yalnız qrup administratoru üçündür.</div>
+    // An operator's ordinary sign-in (a company subdomain, the app) no longer opens the board's data (SEC-005): only a
+    // session from the operator panel does. Say where that is rather than only «not for you».
+    return (
+      <div className="hq-gate">
+        <p>Bu səhifəyə giriş yalnız qrup administratoru üçündür.</p>
+        <p>
+          Qrup lövhəsi operator panelində açılır:{' '}
+          <a href="https://admin.qrlog.az" style={{ color: 'inherit', textDecoration: 'underline' }}>admin.qrlog.az</a>
+        </p>
+      </div>
+    )
   }
   if (!data || !totals) {
     if (failed !== null) {

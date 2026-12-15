@@ -321,6 +321,8 @@ public class AdminController : ControllerBase
             workCycleOnDays = x.WorkCycleOnDays,
             workCycleAnchor = x.WorkCycleAnchor,
             monthlySalary = x.MonthlySalary,
+            hireDate = x.HireDate,
+            terminationDate = x.TerminationDate,
             photoExempt = x.PhotoExempt,
             canFieldCheckIn = x.CanFieldCheckIn,
             qrlessCheckInOverride = x.QrlessCheckInOverride,
@@ -436,38 +438,154 @@ public class AdminController : ControllerBase
 
     // Photo audit: clear ONE employee's reference selfie so their next check-in re-seeds it with the
     // correct face. Needed because the reference is auto-seeded from the first check-in photo — if
-    // that first scan was an admin's (their face), the reference is wrong. Nulling the key is enough:
-    // the next check-in overwrites the object at reference/{id}.
+    // that first scan was an admin's (their face), the reference is wrong.
+    //
+    // The cleared picture is deleted too. It used to be overwritten in place by the next seed; every
+    // reference is an object of its own now (SEC-020, ReferencePhoto), so nothing would ever replace it,
+    // and a face nobody uses must not stay in the bucket — the account-deletion page promises it goes.
+    //
+    // On the record (owner's decision of 07.12.2026): the admin gives a reason, and the reset writes an audit row in
+    // the same save as the clear — who, whose, when, why, and how the picture's deletion went (ReferencePhotoAudit).
+    // The deletion is after the commit and never undoes the reset; one that fails is retried nightly (PhotoCleanupJob).
     [Permission(AccessPermissions.EmployeesReferencePhoto)]
     [HttpPost("{id:guid}/reset-reference-photo")]
-    public async Task<IActionResult> ResetReferencePhoto(Guid id)
+    public async Task<IActionResult> ResetReferencePhoto(Guid id, [FromBody] ReferenceResetRequest? request)
     {
+        if (ReferenceResetReasonRefusal(request?.Reason, out var why) is { } refusal)
+            return refusal;
+
         var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == id, HttpContext.RequestAborted);
         if (employee is null)
             return NotFound(new { error = "EmployeeNotFound" });
 
-        employee.ReferencePhotoKey = null;
-        employee.ReferencePhotoTakenAtUtc = null;
-        await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        var cleared = employee.ReferencePhotoKey;
+        var hadReference = !string.IsNullOrEmpty(cleared) || employee.ReferencePhotoTakenAtUtc is not null;
+        AuditLog row;
+        if (_db.Database.IsRelational())
+        {
+            // The clear is conditional on the picture read above, and shares one transaction with its row. If the
+            // reference changed in between — another admin's reset and a re-seed from the next check-in — nothing is
+            // cleared and nothing is recorded: the row must name the picture that was cleared, and a picture the person
+            // just got must not be cut loose with no row naming it (it would never be deleted).
+            var ct = HttpContext.RequestAborted;
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            var changed = await _db.Employees
+                .Where(e => e.Id == id && e.ReferencePhotoKey == cleared)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(e => e.ReferencePhotoKey, (string?)null)
+                    .SetProperty(e => e.ReferencePhotoTakenAtUtc, (DateTime?)null), ct);
+            if (changed == 0)
+                return Conflict(new { error = "ReferenceChanged" });
+            row = ReferencePhotoAudit.Add(_db, User, ClientIp(), employee.TenantId, employee.Id, cleared, hadReference, why,
+                ReferencePhotoAudit.Via.AdminReset, ReferencePhotoAudit.Actions.Reset, batch: null, count: 1);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        else
+        {
+            // The in-memory store used by unit tests has no statements and no transactions; there one save carries both.
+            employee.ReferencePhotoKey = null;
+            employee.ReferencePhotoTakenAtUtc = null;
+            row = ReferencePhotoAudit.Add(_db, User, ClientIp(), employee.TenantId, employee.Id, cleared, hadReference, why,
+                ReferencePhotoAudit.Via.AdminReset, ReferencePhotoAudit.Actions.Reset, batch: null, count: 1);
+            await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        await ReferencePhotoAudit.DeleteClearedAsync(_db, _photoStorage, [row], _logger, DateTime.UtcNow);
         return Ok(new { id = employee.Id });
+    }
+
+    // GET /api/admin/employees/reference-photos/summary — how many people a «reset everyone» would touch: the number the
+    // admin is shown, types back, and sends with the reset (ResetAllReferencePhotos refuses a stale one).
+    [Permission(AccessPermissions.EmployeesReferencePhoto, AtCompany = true)]
+    [HttpGet("reference-photos/summary")]
+    public async Task<IActionResult> ReferencePhotoSummary()
+    {
+        var withReference = await _db.Employees.CountAsync(e => e.ReferencePhotoKey != null, HttpContext.RequestAborted);
+        return Ok(new { withReference });
     }
 
     // Bulk version — clears every employee's reference selfie in one shot (e.g. all references were
     // seeded from the admin's face during setup). Each re-seeds on that employee's next check-in.
-    [Permission(AccessPermissions.EmployeesReferencePhoto)]
+    //
+    // Confirmed twice: the admin is shown how many people it touches and must send that number back; if it changed in
+    // between (a reference seeded or cleared meanwhile), nothing is cleared and the answer carries the new number to
+    // confirm again. Then the same record as ResetReferencePhoto, one row per person with one batch id, all in one save.
+    [Permission(AccessPermissions.EmployeesReferencePhoto, AtCompany = true)]
     [HttpPost("reset-all-reference-photos")]
-    public async Task<IActionResult> ResetAllReferencePhotos()
+    public async Task<IActionResult> ResetAllReferencePhotos([FromBody] ReferenceResetAllRequest? request)
     {
+        if (ReferenceResetReasonRefusal(request?.Reason, out var why) is { } refusal)
+            return refusal;
+        if (request?.ExpectedCount is not int expected || expected < 0)
+            return BadRequest(new { error = "ExpectedCountRequired" });
+
         var employees = await _db.Employees
             .Where(e => e.ReferencePhotoKey != null)
             .ToListAsync(HttpContext.RequestAborted);
-        foreach (var e in employees)
+        if (employees.Count != expected)
+            return Conflict(new { error = "CountChanged", count = employees.Count });
+        if (employees.Count == 0)
+            return Ok(new { reset = 0 });
+
+        var batch = Guid.NewGuid();
+        var ip = ClientIp();
+        var rows = new List<AuditLog>(employees.Count);
+        if (_db.Database.IsRelational())
         {
-            e.ReferencePhotoKey = null;
-            e.ReferencePhotoTakenAtUtc = null;
+            // As in ResetReferencePhoto: cleared only if every reference is still the one read, in one transaction with
+            // the rows. A reference is a new object per upload, so «still one of the keys read» is «unchanged». If any
+            // changed meanwhile, nothing is cleared and the admin confirms the current number again.
+            var ct = HttpContext.RequestAborted;
+            var ids = employees.Select(e => e.Id).ToList();
+            var keys = employees.Select(e => e.ReferencePhotoKey!).Distinct(StringComparer.Ordinal).ToList();
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            var changed = await _db.Employees
+                .Where(e => ids.Contains(e.Id) && e.ReferencePhotoKey != null && keys.Contains(e.ReferencePhotoKey))
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(e => e.ReferencePhotoKey, (string?)null)
+                    .SetProperty(e => e.ReferencePhotoTakenAtUtc, (DateTime?)null), ct);
+            if (changed != employees.Count)
+            {
+                await tx.RollbackAsync(ct);
+                var now = await _db.Employees.CountAsync(e => e.ReferencePhotoKey != null, ct);
+                return Conflict(new { error = "CountChanged", count = now });
+            }
+            foreach (var e in employees)
+                rows.Add(ReferencePhotoAudit.Add(_db, User, ip, e.TenantId, e.Id, e.ReferencePhotoKey, hadReference: true, why,
+                    ReferencePhotoAudit.Via.AdminResetAll, ReferencePhotoAudit.Actions.ResetAll, batch, employees.Count));
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
-        await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        else
+        {
+            // The in-memory store used by unit tests: one save carries every clear and every row.
+            foreach (var e in employees)
+            {
+                var cleared = e.ReferencePhotoKey;
+                e.ReferencePhotoKey = null;
+                e.ReferencePhotoTakenAtUtc = null;
+                rows.Add(ReferencePhotoAudit.Add(_db, User, ip, e.TenantId, e.Id, cleared, hadReference: true, why,
+                    ReferencePhotoAudit.Via.AdminResetAll, ReferencePhotoAudit.Actions.ResetAll, batch, employees.Count));
+            }
+            await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        // Deleted as well — see ResetReferencePhoto.
+        await ReferencePhotoAudit.DeleteClearedAsync(_db, _photoStorage, rows, _logger, DateTime.UtcNow);
         return Ok(new { reset = employees.Count });
+    }
+
+    /// <summary>The admin's reason for a reference reset, cleaned (ReferencePhotoAudit.CleanReason) — or the refusal when
+    /// there is none, or it is longer than the audit row keeps: 300 characters, and — for a reason full of characters
+    /// JSON must escape — whatever still fits the row at its longest, so an accepted reason is never cut later.</summary>
+    private IActionResult? ReferenceResetReasonRefusal(string? reason, out string why)
+    {
+        why = ReferencePhotoAudit.CleanReason(reason) ?? "";
+        if (why.Length == 0)
+            return BadRequest(new { error = "ReasonRequired" });
+        if (why.Length > ReferencePhotoAudit.MaxReasonLength
+            || !ReferencePhotoAudit.ReasonFits(why, RoleChangeAudit.MaxReasonLength(_db)))
+            return BadRequest(new { error = "ReasonTooLong", max = ReferencePhotoAudit.MaxReasonLength });
+        return null;
     }
 
     [Permission(AccessPermissions.EmployeesCreate, AtCompany = true)]
@@ -1354,6 +1472,72 @@ public class AdminController : ControllerBase
         return Ok(new { id = employee.Id });
     }
 
+    /// <summary>
+    /// Sets the hire and leaving dates the payroll prorates by (audit DAT-003: somebody who joined on the 20th was paid
+    /// the whole month). Its own endpoint rather than two more fields on <see cref="EmployeeUpdateRequest"/>, which
+    /// null-defaults whatever it is not handed: every form that saves a person — the profile, the bulk edits, the
+    /// activate/deactivate switch — would otherwise have to carry the dates, and one that did not would wipe them.
+    ///
+    /// Nothing here is derived. Switching an account off is not leaving the job — it is also a lock, a mistake, a
+    /// person on long leave — and activation is not hiring: a bulk import activates a whole crew on one day. The
+    /// payroll says so on the line when a date is missing instead of guessing one.
+    ///
+    /// Every change is audited (<see cref="EmploymentDatesAudit"/>): the dates before and after, a reason — required
+    /// whenever a date changes — who made it and from where, written by the same save as the change. A save that
+    /// changes nothing needs no reason and writes no row.
+    /// </summary>
+    [Permission(AccessPermissions.EmployeesUpdate, AtCompany = true)]
+    [HttpPut("{id:guid}/employment-dates")]
+    public async Task<IActionResult> SetEmploymentDates(Guid id, [FromBody] EmploymentDatesRequest request)
+    {
+        var ct = HttpContext.RequestAborted;
+        var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null)
+            return NotFound(new { error = "EmployeeNotFound" });
+
+        // A date picker's empty value can arrive as 0001-01-01; a typed year can lose a digit. Neither is a date a
+        // payroll should prorate by.
+        static bool Plausible(DateOnly? d) => d is null || (d.Value.Year >= 1900 && d.Value.Year <= 2100);
+        if (!Plausible(request.HireDate) || !Plausible(request.TerminationDate))
+            return BadRequest(new { error = "DateOutOfRange" });
+        if (request.HireDate is { } hire && request.TerminationDate is { } leave && leave < hire)
+            return BadRequest(new { error = "TerminationBeforeHire" });
+
+        var hireBefore = employee.HireDate;
+        var terminationBefore = employee.TerminationDate;
+        if (hireBefore == request.HireDate && terminationBefore == request.TerminationDate)
+            return Ok(new { id = employee.Id, hireDate = employee.HireDate, terminationDate = employee.TerminationDate });
+
+        // These dates move money: say why. Kept with the change, never asked for twice.
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason))
+            return BadRequest(new { error = "ReasonRequired" });
+        if (reason.Length > EmploymentDatesAudit.MaxReasonLength)
+            return BadRequest(new { error = "ReasonTooLong", max = EmploymentDatesAudit.MaxReasonLength });
+
+        employee.HireDate = request.HireDate;
+        employee.TerminationDate = request.TerminationDate;
+        EmploymentDatesAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id,
+            hireBefore, terminationBefore, employee.HireDate, employee.TerminationDate, reason,
+            EmploymentDatesAudit.Via.AdminEmploymentDates);
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { id = employee.Id, hireDate = employee.HireDate, terminationDate = employee.TerminationDate });
+    }
+
+    /// <summary>
+    /// Every recorded change of the person's hire and leaving dates, newest first — what was there before, what it
+    /// became, the reason given, and who made it. Seen by whoever may see the dates themselves.
+    /// </summary>
+    [Permission(AccessPermissions.EmployeesView, AtCompany = true)]
+    [HttpGet("{id:guid}/employment-dates/history")]
+    public async Task<IActionResult> EmploymentDatesHistory(Guid id)
+    {
+        var ct = HttpContext.RequestAborted;
+        if (!await _db.Employees.AnyAsync(e => e.Id == id, ct))
+            return NotFound(new { error = "EmployeeNotFound" });
+        return Ok(await EmploymentDatesAudit.HistoryAsync(_db, id, ct));
+    }
+
     /// <summary>Whitespace and empty are the same as "not set" — a blank box must not become a value.</summary>
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -1602,6 +1786,8 @@ public class AdminController : ControllerBase
         // Exit selfies still waiting for those records: bytes in the database under no foreign key.
         await _db.PendingCheckOutPhotos.Where(p => p.EmployeeId == id).ExecuteDeleteAsync();
         var summariesDeleted = await _db.DailySummaries.Where(d => d.EmployeeId == id).ExecuteDeleteAsync();
+        // The scans kept for a person are attendance too (KeptScan): a clean slate has none waiting.
+        await _db.KeptScans.Where(k => k.EmployeeId == id).ExecuteDeleteAsync();
         return Ok(new { attendanceRecordsDeleted = recordsDeleted, summariesDeleted });
     }
 
@@ -1697,13 +1883,10 @@ public class AdminController : ControllerBase
         employee.TokenVersion++;         // kill any session still holding the old PIN's token
         await _db.SaveChangesAsync();
 
-        // Clear the lockout for both identifiers they can log in with. No longer needs to guess at
-        // spellings ("0"+phone, +994…): LoginIdentity collapses every spelling of a number onto one
-        // key, which is the same key Login would have locked.
-        var tenantId = _db.CurrentTenantId;
-        _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-        if (employee.PhoneNumber is not null)
-            _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
+        // Clear every lock between them and a sign-in with the new PIN: each door's budget for both identifiers they can
+        // log in with — LoginIdentity collapses every spelling of a number onto one key, the same key Login would have
+        // locked — and the account's own budget (LoginLockout.Forget, SEC-006).
+        LoginLockout.Forget(_lockout, employee);
 
         return Ok(new { tempPin = pin });
     }
@@ -1893,7 +2076,6 @@ public class AdminController : ControllerBase
 
         var issued = new List<object>();
         var skipped = new List<object>();
-        var tenantId = _db.CurrentTenantId;
 
         foreach (var employee in employees)
         {
@@ -1930,9 +2112,7 @@ public class AdminController : ControllerBase
             employee.MustChangePin = true;
             employee.TokenVersion++;
 
-            _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.Email));
-            if (employee.PhoneNumber is not null)
-                _lockout.RecordSuccess(LoginIdentity.LockoutKey(tenantId, employee.PhoneNumber));
+            LoginLockout.Forget(_lockout, employee);
 
             issued.Add(new
             {

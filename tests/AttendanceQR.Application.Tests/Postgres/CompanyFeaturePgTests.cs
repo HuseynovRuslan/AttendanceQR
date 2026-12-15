@@ -100,14 +100,16 @@ public class CompanyFeaturePgTests
         var tenant = new TenantContext();
         tenant.Resolve(OperatorTenantId);
         return new SuperAdminController(db, tenant, new Hasher(), new Jwt(),
-            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString(), TimeZone = "Asia/Baku" })
+            // Phase 0 (SEC-032): an operator with no role row is Full only when the owner names them so.
+            new AppOptions { SuperAdminEmployeeIds = operatorId.ToString(), FullOperatorEmployeeIds = operatorId.ToString(), TimeZone = "Asia/Baku" })
         {
             ControllerContext = new ControllerContext
             {
                 HttpContext = new DefaultHttpContext
                 {
                     User = new ClaimsPrincipal(new ClaimsIdentity(
-                        [new Claim("sub", operatorId.ToString()), new Claim("role", "Admin")], "test")),
+                        [new Claim("sub", operatorId.ToString()), new Claim("role", "Admin"),
+                         new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue)], "test")), // SEC-005
                 },
             },
         };

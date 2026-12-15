@@ -67,12 +67,15 @@ public class TenantHandoverTests
             var options = new AppOptions
             {
                 SuperAdminEmployeeIds = asOperator ? OperatorId.ToString() : Guid.NewGuid().ToString(),
+                // The owner named Full in configuration (SEC-032: nobody is Full by default).
+                FullOperatorEmployeeIds = asOperator ? OperatorId.ToString() : "",
             };
 
             var claims = new List<Claim>
             {
                 new("sub", OperatorId.ToString()),
                 new("role", nameof(EmployeeRole.Admin)),
+                new(OperatorSession.ClaimType, OperatorSession.ClaimValue), // operator-login's session
             };
             if (impersonating) claims.Add(new Claim("imp", OperatorId.ToString()));
 

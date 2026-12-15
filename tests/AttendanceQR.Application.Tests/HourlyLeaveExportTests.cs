@@ -15,6 +15,11 @@ public class HourlyLeaveExportTests
 {
     private const int HeaderRow = 5;
 
+    // The fixed layouts the hourly columns come after, as Phase 0 left them when main met it (11.12.2026): the
+    // attendance sheet ends with the two offline columns (SEC-003), the payroll sheet with DAT-002/003's seven.
+    private const int AttendanceColumns = 17;
+    private const int PayrollColumns = 25;
+
     private static EmployeeReportRow Row(string name, double worked, double leave = 0, double paid = 0, double unpaid = 0)
         => new(
             Guid.NewGuid(), name, "Ofis", WorkDays: 20, LateCount: 0, AbsentDays: 0, IncompleteDays: 0,
@@ -69,8 +74,8 @@ public class HourlyLeaveExportTests
     {
         using var wb = Attendance(Row("Aysel", 160), Row("Zaur", 150));
         var headers = HeadersOf(wb.Worksheet("Davamiyyət"));
-        Assert.Equal(15, headers.Length);
-        Assert.Equal("Tez gəlmə (saat)", headers[^1]);
+        Assert.Equal(AttendanceColumns, headers.Length);
+        Assert.Equal("Şübhəli oflayn (yoxlanılmayıb)", headers[^1]);
         Assert.DoesNotContain(headers, h => h.Contains("icazə (saat)") || h.Contains("Ödənişə"));
     }
 
@@ -80,10 +85,10 @@ public class HourlyLeaveExportTests
         using var wb = Attendance(Row("Aysel", 158, leave: 4, paid: 2, unpaid: 1.5), Row("Zaur", 150));
         var ws = wb.Worksheet("Davamiyyət");
         var headers = HeadersOf(ws);
-        Assert.Equal(19, headers.Length);
+        Assert.Equal(AttendanceColumns + 4, headers.Length);
         Assert.Equal(
             new[] { "Saatlıq icazə (saat)", "Ödənişli icazə (saat)", "Ödənişsiz icazə (saat)", "Ödənişə hesablanan saat" },
-            headers[15..]);
+            headers[AttendanceColumns..]);
 
         var aysel = RowOf(ws, "Aysel");
         Assert.Equal(158, ws.Cell(aysel, ColOf(ws, "İşlənmiş saat")).GetDouble());
@@ -107,7 +112,7 @@ public class HourlyLeaveExportTests
     {
         using var wb = Payroll(Pay("Aysel"), Pay("Zaur"));
         var ws = wb.Worksheet("Maaş");
-        Assert.Equal(18, HeadersOf(ws).Length);
+        Assert.Equal(PayrollColumns, HeadersOf(ws).Length);
         Assert.DoesNotContain(ws.CellsUsed(), c => c.GetString().Contains("Ödənişsiz saatlıq icazə"));
     }
 
@@ -117,12 +122,12 @@ public class HourlyLeaveExportTests
         using var wb = Payroll(Pay("Aysel", leave: 3, unpaid: 1), Pay("Zaur"));
         var ws = wb.Worksheet("Maaş");
         var headers = HeadersOf(ws);
-        Assert.Equal(new[] { "Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *" }, headers[18..]);
+        Assert.Equal(new[] { "Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *" }, headers[PayrollColumns..]);
         var aysel = RowOf(ws, "Aysel");
-        Assert.Equal(3, ws.Cell(aysel, 19).GetDouble());
-        Assert.Equal(1, ws.Cell(aysel, 20).GetDouble());
+        Assert.Equal(3, ws.Cell(aysel, PayrollColumns + 1).GetDouble());
+        Assert.Equal(1, ws.Cell(aysel, PayrollColumns + 2).GetDouble());
         var total = RowOf(ws, "CƏMİ");
-        Assert.Equal(3, ws.Cell(total, 19).GetDouble());
+        Assert.Equal(3, ws.Cell(total, PayrollColumns + 1).GetDouble());
         // Somewhere under the table — another note may stand there first — and never overwritten by one.
         Assert.Contains(Enumerable.Range(total + 1, 5), line =>
             ws.Cell(line, 1).GetString().Contains("«Çıxılan» məbləğinə artıq daxildir"));
@@ -136,10 +141,52 @@ public class HourlyLeaveExportTests
         using var wb = Payroll(Pay("Aysel", leave: 2, unpaid: 2, selfCorrected: 1), Pay("Zaur"));
         var ws = wb.Worksheet("Maaş");
         var headers = HeadersOf(ws);
-        Assert.Equal(new[] { "Öz düzəlişi (gün)", "Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *" }, headers[18..]);
+        Assert.Equal(new[] { "Öz düzəlişi (gün)", "Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *" }, headers[PayrollColumns..]);
         var aysel = RowOf(ws, "Aysel");
-        Assert.Equal(1, ws.Cell(aysel, 19).GetDouble());
-        Assert.Equal(2, ws.Cell(aysel, 20).GetDouble());
-        Assert.Equal(2, ws.Cell(aysel, 21).GetDouble());
+        Assert.Equal(1, ws.Cell(aysel, PayrollColumns + 1).GetDouble());
+        Assert.Equal(2, ws.Cell(aysel, PayrollColumns + 2).GetDouble());
+        Assert.Equal(2, ws.Cell(aysel, PayrollColumns + 3).GetDouble());
+    }
+    [Fact]
+    public void Beside_the_offline_and_pending_columns_the_hourly_columns_come_last_and_overwrite_nothing()
+    {
+        // 11.12.2026, main met Phase 0: both appended optional columns after the fixed ones (MRG-03). The offline pair
+        // (SEC-003) and the pending decisions (AUD-05) come first, the hourly pair after them.
+        var aysel = Pay("Aysel", leave: 3, unpaid: 1) with { OfflineSuspectDays = 2, OfflineAtStake = 90m, PendingKeptScans = 1 };
+        var report = new PayrollReport(
+            new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 31), "Bütün filiallar", [aysel, Pay("Zaur")],
+            2000m, 0m, 2000m, TotalOfflineSuspectDays: 2, TotalOfflineAtStake: 90m, TotalPendingDecisions: 1);
+        using var wb = new XLWorkbook(new MemoryStream(new ExcelReportExporter().BuildPayroll(report)));
+        var ws = wb.Worksheet("Maaş");
+        Assert.Equal(
+            new[]
+            {
+                "Şübhəli oflayn gün (yoxlanılmayıb)", "Təsir, ən çox (₼)", ExcelReportExporter.PendingDecisionsHeader,
+                "Saatlıq icazə (saat)", "Ödənişsiz icazə (saat) *",
+            },
+            HeadersOf(ws)[PayrollColumns..]);
+        var line = RowOf(ws, "Aysel");
+        Assert.Equal(2, ws.Cell(line, PayrollColumns + 1).GetDouble());
+        Assert.Equal(90, ws.Cell(line, PayrollColumns + 2).GetDouble());
+        Assert.Equal(1, ws.Cell(line, PayrollColumns + 3).GetDouble());
+        Assert.Equal(3, ws.Cell(line, PayrollColumns + 4).GetDouble());
+        Assert.Equal(1, ws.Cell(line, PayrollColumns + 5).GetDouble());
+        var total = RowOf(ws, "CƏMİ");
+        Assert.Equal(1, ws.Cell(total, PayrollColumns + 3).GetDouble());
+        Assert.Equal(3, ws.Cell(total, PayrollColumns + 4).GetDouble());
+    }
+
+    [Fact]
+    public void Beside_the_offline_columns_the_attendance_hourly_columns_come_last()
+    {
+        var aysel = Row("Aysel", 158, leave: 4, paid: 2, unpaid: 1.5) with { OfflineDays = 3, OfflineSuspectDays = 1 };
+        using var wb = Attendance(aysel, Row("Zaur", 150));
+        var ws = wb.Worksheet("Davamiyyət");
+        var line = RowOf(ws, "Aysel");
+        Assert.Equal(3, ws.Cell(line, ColOf(ws, "Oflayn gün")).GetDouble());
+        Assert.Equal(1, ws.Cell(line, ColOf(ws, "Şübhəli oflayn (yoxlanılmayıb)")).GetDouble());
+        Assert.Equal(AttendanceColumns + 1, ColOf(ws, "Saatlıq icazə (saat)"));
+        Assert.Equal(4, ws.Cell(line, AttendanceColumns + 1).GetDouble());
+        Assert.Equal(160, ws.Cell(line, ColOf(ws, "Ödənişə hesablanan saat")).GetDouble());
     }
 }

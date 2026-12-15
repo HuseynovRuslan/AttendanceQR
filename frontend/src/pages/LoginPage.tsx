@@ -3,6 +3,7 @@ import { endedSessionNotice, forgetEndedSessionNotice } from '../api/client'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { login, appLogin, ACCOUNT_DEACTIVATED_TEXT, isAccountDeactivated } from '../api/auth'
 import { isAppMode, isNativeApp } from '../lib/host'
+import { lockWait } from '../lib/lockWait'
 import { useAuth } from '../auth/AuthContext'
 import { decodeJwt, roleHome } from '../lib/jwt'
 import { listProfiles } from '../lib/profiles'
@@ -146,7 +147,7 @@ export function LoginPage() {
         navigate(from ?? roleHome(role), { replace: true })
       } else if (status === 429) {
         const m = data && 'minutes' in data && data.minutes ? data.minutes : 5
-        setFormAlert(`Çox sayda cəhd — ${m} dəqiqə sonra yenidən cəhd edin`)
+        setFormAlert(`Çox sayda cəhd — ${lockWait(m)} sonra yenidən cəhd edin`)
         setLockedUntil(Date.now() + m * 60_000)
       } else if (isAccountDeactivated(status, data)) {
         // The right PIN, an account switched off: «wrong PIN» here sent people round to the attempt lock.
