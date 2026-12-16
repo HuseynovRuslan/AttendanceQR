@@ -5,11 +5,18 @@
 # clocks in, and no amount of care makes a first deploy of a change safe. This is where a release
 # gets to be wrong.
 #
-#   cd /opt/attendanceqr
-#   docker compose -f docker-compose.staging.yml --env-file .env.staging up -d --build
+# It runs on the production host, so THIS FILE is what keeps it from production. ops/staging-autodeploy.sh
+# starts it with the production checkout's copy of this file — never the staging branch's — and checks what
+# it renders with ops/staging-compose-guard.py first (see ops/README.md, «Staging — test.qrlog.az»). A
+# change here reaches staging only through main and a production release, and the staging branch must
+# carry the same file or its deploys are refused.
 #
-# It joins production's network so the existing Caddy can route to it, and touches nothing else:
-# separate containers, separate volume, separate secrets, separate database.
+# Its own network, its own containers, volume, secrets and database. The one thing it shares is Caddy,
+# which joins staging's edge network (qrlog-staging_edge) to route test.qrlog.az here; staging never
+# joins production's network, where production's database would be one password away from the branch's
+# code (moved off it on 2026-10-15 on the staging branch; here since SEC-002).
+#
+# The branch's code runs with no-new-privileges, and under the ceilings of docker-compose.limits.staging.yml.
 #
 # Every external integration is deliberately OFF (see .env.staging.example). Staging must never send
 # a push to a real employee, upload to the real photo bucket, or spend money on face matching.
@@ -26,6 +33,12 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - stgdata:/var/lib/postgresql/data
+    # No raw sockets (nothing here needs them, and on a shared bridge they allow layer-2 tricks), no gaining
+    # privileges through setuid binaries — the same on every staging service.
+    cap_drop:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -94,9 +107,20 @@ services:
     depends_on:
       stg-db:
         condition: service_healthy
+    cap_drop:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - default
-      - edge
+      default:
+        # frontend/nginx.conf proxies /manifest.webmanifest to `backend:8080` and nginx resolves that name
+        # at start-up, so it must exist here, as staging's own backend. On THIS project's private network
+        # only, never under `edge`: Caddy sits on edge and reaches production's API as `backend:8080`, so a
+        # second `backend` there could route production traffic to staging (ops/staging-compose-guard.py
+        # refuses any alias on the shared network).
+        aliases:
+          - backend
+      edge: {}
 
   stg-frontend:
     container_name: qrlog-stg-frontend
@@ -111,17 +135,21 @@ services:
     restart: unless-stopped
     depends_on:
       - stg-backend
+    cap_drop:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     networks:
       - default
       - edge
 
 networks:
   default:
-  # Production's own network, joined rather than recreated: Caddy already sits on it, so it can reach
-  # these containers by name without production's compose file being touched at all.
+  # Staging's own edge, shared ONLY with Caddy. ops/staging-autodeploy.sh creates it when it is missing and
+  # attaches Caddy to it on every run, so a recreated Caddy finds it again within two minutes.
   edge:
     external: true
-    name: attendanceqr_default
+    name: qrlog-staging_edge
 
 volumes:
   stgdata:

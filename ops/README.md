@@ -291,16 +291,86 @@ backend first unless you intend it to be writing during the restore.
 
 # Staging — test.qrlog.az
 
-Same code, its own database, on the same machine. Production and staging share nothing but the
-Docker network Caddy uses to reach them.
+Same code, its own database, on the same machine as production. Until it existed, every change went
+straight to the system people use to record that they came to work.
 
-Until this existed, every change went straight to the system 114 people use to record that they came
-to work. That held only because nothing had gone wrong yet.
+## The boundary (SEC-002)
+
+Staging runs on the PRODUCTION host, started by root from cron. Whoever can push to `staging` decides
+what code runs there — and, until SEC-002, also decided the compose file that root ran, which is the same
+as root on this host: production's `.env`, its database, every other project on the box. Now the branch
+supplies code and nothing else:
+
+| What decides it | Where it comes from |
+|---|---|
+| The code that is built | the `staging` branch (the clone at `/opt/qrlog-staging`) |
+| Containers, networks, mounts, privileges, ceilings | `docker-compose.staging.yml` + `docker-compose.limits.staging.yml` from the production checkout `/opt/attendanceqr` — they change only through `main` and a production release |
+| Staging's secrets | `/opt/attendanceqr/.env.staging` (root, 600) — never in the clone, never in git |
+| The deploy itself | `/opt/attendanceqr/ops/staging-autodeploy.sh` and `ops/staging-compose-guard.py`, the production checkout's copies — the cron line must never run the clone's |
+
+`ops/staging-autodeploy.sh` refuses — logs and alerts once, and leaves staging on what is running — a push
+whose compose files differ from the pinned ones, that tracks a symlink or an `.env.staging`, a missing or
+linked env file, and any configuration `ops/staging-compose-guard.py` rejects: host mounts, the Docker
+socket, host namespaces, devices, added capabilities, privileged mode, published ports, production's
+network, volumes or names (aliases or hostnames on the shared network, a branch build tagged with another
+image), a branch-built service without no-new-privileges, a service without ceilings — the guard is an
+allowlist, so an unknown Compose option is refused too. The running staging containers have no-new-privileges
+and no CAP_NET_RAW.
+
+Staging's own network is `qrlog-staging_edge`, shared only with Caddy; the autodeploy creates it when it is
+missing and attaches Caddy on every run (a recreated Caddy drops the attachment). Every run also checks — by
+Compose's project label, not by name — that only Caddy and staging are on that network, only staging on
+staging's own `qrlog-staging_default`, and no staging container on production's `attendanceqr_default`; it
+alerts once when that changes, and deploys nothing while it does not hold (Docker not answering counts as
+not holding).
+
+Nothing is built during the scan peaks (07:30–09:30, 17:00–19:00 Asia/Baku); a push made then deploys
+right after. A build is cut off after 45 minutes and a fetch after 5.
+
+Who may push to `staging` is GitHub's to decide, and it should be few people: the branch's code still runs
+on this host. `docs/github/staging-ruleset.json` lets only the repository admin update it (Settings → Rules →
+Rulesets → Import a ruleset); everybody else pushes their own branch and asks for it to be merged.
+
+What it is tested by, in CI:
+- `ops/tests/staging-compose-guard.test.py`: the guard's rules, one case per refusal.
+- `ops/tests/staging-autodeploy.test.sh`: every refusal path of the script, in a sandbox with a stand-in
+  docker.
+- `ops/tests/staging-isolation.test.sh`: staging started from the pinned files with the script's flags, on
+  real Docker, next to a stand-in production network with a database (`db`) and a `backend`. It plants a
+  `.env` (naming production's project, carrying a canary) and every override-file name in the project
+  directory and shows none of them reaches the configuration. Checked from inside the containers and Docker's
+  record of them:
+  - the stand-in database is unreachable by name and by address;
+  - on staging's edge, no production name answers;
+  - no planted or production canary is in staging's environment;
+  - no Docker socket or `DOCKER_HOST`;
+  - not privileged, no added capabilities, no devices, no host mounts or namespaces, nothing published;
+  - no-new-privileges and no NET_RAW in force.
+  The guard must refuse 16 bad overlays rendered by the real Compose.
+
+What these tests do NOT show: a stand-in is not the real host. The Docker daemon has no TCP port to probe
+on a CI runner, and the build step is not exercised. The read-only server check covers the real host.
+
+What it does NOT remove — known, and planned separately:
+- **The kernel and the daemon.** Staging shares them with production: a container escape (a kernel, runc or
+  BuildKit vulnerability) would still reach production.
+- **The build.** It is the branch's code too. A Dockerfile runs on this host's daemon with none of the
+  containers' hardening and no resource ceiling, and the daemon's builder can read every image on this host
+  (other projects' images included).
+- **The same user id.** Staging's and production's backends run as the same host user id, so per-user kernel
+  limits are shared.
+
+Only staging on its own machine, or a rootless Docker of its own with its own builder, removes these.
+
+- **The root of trust is now `main`.** The pinned files come from it, and `main` takes a pull request with 0
+  approvals. A change to `ops/`, the compose files, the `Caddyfile` or `.github/` should need the owner's
+  review: `.github/CODEOWNERS` names the owner for those paths, and the `main` ruleset must require code-owner
+  review for it to bind.
 
 ## How it is reached
 
-`test.qrlog.az` and `api-test.qrlog.az` are two blocks in the repository's `Caddyfile`, pointing at
-the `stg-frontend` / `stg-backend` aliases on the shared Docker network.
+`test.qrlog.az` and `api-test.qrlog.az` are two blocks in the repository's `Caddyfile`, pointing at the
+`stg-frontend` / `stg-backend` names on `qrlog-staging_edge`.
 
 They belong in git, and the reason is not tidiness. They previously existed only as a hand edit of
 the file on the server, so recreating the Caddy container for an unrelated change was enough to take
@@ -309,12 +379,50 @@ building and starting had in fact worked. Nothing reported a problem until someo
 
 ## Deploying to staging
 
-    cd /opt/attendanceqr
-    git pull
-    docker compose -f docker-compose.staging.yml --env-file .env.staging up -d --build
+Push to the `staging` branch; within a couple of minutes it is on https://test.qrlog.az (outside the scan
+peaks). The log is `/opt/attendanceqr/backups/staging-deploy.log`; a refusal also arrives on the alert
+channel. Log in with the seeded admin from `.env.staging` (`TenantSeed__AdminPhone` / `TenantSeed__AdminPin`).
 
-Then open https://test.qrlog.az and check the change. Log in with the seeded admin from
-`.env.staging` (`TenantSeed__AdminPhone` / `TenantSeed__AdminPin`).
+A change to staging's compose files goes to `main` like any other change, reaches the production checkout
+with the next production release, and is then merged into `staging` — until both carry the same files,
+staging refuses every push. Never `docker compose … up` for staging by hand, and never in the production
+checkout: a `git pull` there moves production's files without a release.
+
+### Once, on the server, when this lands (root, outside the scan peaks)
+
+0. First, look for traces of the old route. Until now a push to `staging` meant root on this host. Run the
+   read-only server check (`SEC-002_SERVER_YOXLAMA.sh`, kept with the owner's documents). It covers:
+   - every container with host access;
+   - the commits staging deployed, checked against the branch's history (a force-pushed one stands out);
+   - root's cron and timers;
+   - SSH keys;
+   - recently changed setuid files.
+   If anything is unexplained, stop here: production's secrets are rotated before anything else.
+1. Release the commit that brings this through the release helper, as usual — it updates the production
+   checkout, which is where staging's deploy now reads everything from. From now until step 5 every staging
+   push is refused (with an alert): staging is never less isolated than before.
+2. Move staging's secrets out of the clone — but only if the clone's file is a plain file, never a link
+   (`install` would copy whatever a link points at):
+
+       f=/opt/qrlog-staging/.env.staging
+       [ -f "$f" ] && [ ! -L "$f" ] && install -m 600 -o root -g root "$f" /opt/attendanceqr/.env.staging
+
+   The old copy in the clone is removed by the next deploy's `git clean`. Then give staging new JWT and QR
+   secrets (anything a staging push could read before). Its database password must stay, or be changed with
+   `ALTER ROLE` in `stg-db` at the same time. If any key matched production's (the server check compares them
+   without printing), production's own value is rotated too.
+3. The cron line must run the production checkout's script. `grep -n staging-autodeploy /etc/cron.d/*` and
+   `crontab -l` must show `/opt/attendanceqr/ops/staging-autodeploy.sh` and nothing under `/opt/qrlog-staging`.
+   Fix it in the cron file if not, and check `systemctl list-timers` for any other staging job.
+4. Remove `/etc/cron.d/qrlog-staging-edge` (it re-attached Caddy; the autodeploy does that now).
+5. Merge `main` into `staging`, so both carry the same compose files. The two branches changed
+   `docker-compose.staging.yml` differently, so the merge conflicts there: take main's copies, byte for byte
+   (`git checkout origin/main -- docker-compose.staging.yml docker-compose.limits.staging.yml`). Any other
+   resolution makes every push be refused. The next run deploys it.
+6. Check:
+   - `tail /opt/attendanceqr/backups/staging-deploy.log` shows `deployed`;
+   - https://test.qrlog.az answers;
+   - `docker network inspect qrlog-staging_edge` lists only Caddy and `qrlog-stg-*`.
 
 ## Then production
 
@@ -326,8 +434,10 @@ ceilings and the log archive, and recreates the backend with its log gone.
 
 ## What staging deliberately cannot do
 
-Photo upload, face matching and push notifications are switched off — the app no-ops each rather
-than failing. Staging must never send a notification to a real employee, write into the real photo
+Reach production through its configuration: not production's network, database, volumes or secrets, nor the
+Docker socket (see «The boundary» above for what the build and a kernel escape still could). Photo upload,
+face matching and push notifications are switched off — the app no-ops
+each rather than failing. Staging must never send a notification to a real employee, write into the real photo
 bucket, or spend money on a face API. If a change touches those paths, that part is verified in
 production during a quiet hour, with the change already proven everywhere else.
 
