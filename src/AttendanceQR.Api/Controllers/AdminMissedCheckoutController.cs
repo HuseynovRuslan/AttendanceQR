@@ -1,4 +1,5 @@
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Enums;
@@ -20,15 +21,21 @@ namespace AttendanceQR.Api.Controllers;
 [ApiController]
 [Authorize(Roles = "Admin,Manager")]
 [Route("api/admin/missed-checkout")]
+// DAT-001: a decision that waited too long for the person's lock is answered «PersonBusy», not a 500.
+[PersonBusyRefusal]
 public class AdminMissedCheckoutController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly IDailySummaryService _dailySummaryService;
+    private readonly TimeZoneInfo _timeZone;
 
-    public AdminMissedCheckoutController(AppDbContext db, IDailySummaryService dailySummaryService)
+    // The options are optional only so the tests that build this controller by hand keep compiling; the container
+    // always has them (Program.cs registers the one AppOptions), and their default zone is the company's.
+    public AdminMissedCheckoutController(AppDbContext db, IDailySummaryService dailySummaryService, AppOptions? appOptions = null)
     {
         _db = db;
         _dailySummaryService = dailySummaryService;
+        _timeZone = TimeZoneInfo.FindSystemTimeZoneById((appOptions ?? new AppOptions()).TimeZone);
     }
 
     [Permission(AccessPermissions.AttendanceView)]
@@ -128,6 +135,14 @@ public class AdminMissedCheckoutController : ControllerBase
         else if (!await LocationScopeRules.CanCorrectAttendanceAsync(_db, callerId, role, mc.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
+        // DAT-001: from here on the person's days are written by this request alone (ManualTimeGuard.LockPersonAsync) — an
+        // approval pressed twice, or beside an edit or a scan of the same person, is judged on the day as the other left
+        // it. The request is read again under the lock: decided meanwhile, it is not decided twice.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, mc.EmployeeId, ct);
+        await _db.Entry(mc).ReloadAsync(ct);
+        if (mc.Status != MissedCheckoutStatus.Pending)
+            return Conflict(new { error = "AlreadyReviewed" });
+
         var record = await _db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == mc.AttendanceRecordId, ct);
         if (record is null)
             return NotFound(new { error = "RecordNotFound" });
@@ -135,7 +150,17 @@ public class AdminMissedCheckoutController : ControllerBase
         // Only write the checkout if the day is still open (an admin may have closed it in the meantime).
         var beforeOut = record.CheckOutAtUtc;
         if (record.CheckOutAtUtc is null)
+        {
+            // DAT-001: the time the employee claimed, held to what a hand-typed time is held to — and asked now, not
+            // only when it was filed: a request from before this rule, or one whose day has since gained a neighbour,
+            // must not be approved into an impossible day. Refused, nothing changes: the request still waits, and
+            // «Rədd et» or closing the day by hand with the real time is the way on.
+            if (await ManualTimeGuard.RefusalAsync(_db, record.EmployeeId, record.AttendanceDate, record.Id,
+                    record.CheckInAtUtc, null, record.CheckInAtUtc, mc.RequestedCheckOutAtUtc, _timeZone,
+                    judgeCheckInDay: false, zeroLengthAllowed: false, ct: ct) is { } refusal)
+                return BadRequest(new { error = refusal });
             record.CheckOutAtUtc = mc.RequestedCheckOutAtUtc;
+        }
 
         mc.Status = MissedCheckoutStatus.Approved;
         mc.ReviewedByEmployeeId = callerId;
@@ -146,11 +171,16 @@ public class AdminMissedCheckoutController : ControllerBase
                 record.CheckInAtUtc, beforeOut, record.CheckInAtUtc, record.CheckOutAtUtc, reason, awaitsApproval: false, ip);
         else
             _db.AuditLogs.Add(CorrectionReason.Audit(mc.EmployeeId, callerId, ip,
-                $"Unudulmuş çıxış təsdiqləndi, record {record.Id}: {record.AttendanceDate:yyyy-MM-dd} çıxış "
-                + $"{mc.RequestedCheckOutAtUtc:HH:mm} UTC (işçinin səbəbi: {mc.Reason})", reason));
+                // The day before and after with their dates (DAT-001): after equals before when the day had been closed
+                // in the meantime and the claimed time was therefore not written.
+                $"Unudulmuş çıxış təsdiqləndi, record {record.Id}: {record.AttendanceDate:yyyy-MM-dd}, "
+                + $"tələb olunan çıxış {mc.RequestedCheckOutAtUtc:yyyy-MM-dd HH:mm} UTC, "
+                + $"{SelfCorrection.Times(record.CheckInAtUtc, beforeOut)} → {SelfCorrection.Times(record.CheckInAtUtc, record.CheckOutAtUtc)} "
+                + $"(işçinin səbəbi: {mc.Reason})", reason));
         // Noted with the approval and rebuilt to the end even if the reviewer has gone (PlanRebuilds): a retry
         // cannot repair the day, it answers AlreadyReviewed.
         await PlanRebuilds.SaveWithNotesAsync(_db, [record.AttendanceDate], ct);
+        await work.CommitAsync();
         await PlanRebuilds.FinishAsync(_db, _dailySummaryService, [record.AttendanceDate], null);
 
         return Ok(new { status = "Approved" });
@@ -185,12 +215,21 @@ public class AdminMissedCheckoutController : ControllerBase
         else if (!await LocationScopeRules.CanCorrectAttendanceAsync(_db, callerId, role, mc.EmployeeId, ct))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Forbidden" });
 
+        // Under the same lock as the approval (DAT-001): a rejection racing an approval used to leave the claimed time
+        // written into the day under a request that reads «Rədd edildi». Read again, a request decided meanwhile is not
+        // decided twice.
+        await using var work = await ManualTimeGuard.LockPersonAsync(_db, mc.EmployeeId, ct);
+        await _db.Entry(mc).ReloadAsync(ct);
+        if (mc.Status != MissedCheckoutStatus.Pending)
+            return Conflict(new { error = "AlreadyReviewed" });
+
         mc.Status = MissedCheckoutStatus.Rejected;
         mc.ReviewedByEmployeeId = callerId;
         mc.ReviewedAtUtc = DateTime.UtcNow;
         _db.AuditLogs.Add(CorrectionReason.Audit(mc.EmployeeId, callerId, HttpContext.Connection.RemoteIpAddress?.ToString(),
             $"Unudulmuş çıxış rədd edildi, record {mc.AttendanceRecordId} (işçinin səbəbi: {mc.Reason})", reason));
         await _db.SaveChangesAsync(ct);
+        await work.CommitAsync();
 
         return Ok(new { status = "Rejected" });
     }
