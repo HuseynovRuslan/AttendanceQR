@@ -33,6 +33,7 @@ export function SetPinPage() {
   const [camReady, setCamReady] = useState(false)
   const [camError, setCamError] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [photoError, setPhotoError] = useState<string | null>(null)
 
   // Start the front camera when we reach the photo step; release it on leave.
   useEffect(() => {
@@ -143,10 +144,32 @@ export function SetPinPage() {
   async function saveAndFinish() {
     if (!photo) return
     setSaving(true)
-    // Best-effort: a storage hiccup shouldn't trap the employee — the reference still auto-seeds from
-    // their first check-in if this fails.
-    await setMyReferencePhoto(photo).catch(() => {})
+    setPhotoError(null)
+    // The server keeps a reference only if the picture shows exactly one face (SEC-020), so a refusal
+    // for THAT is said here and the camera reopens — it is the one answer a retake can fix. Anything
+    // else stays best-effort, as before: already set, the face service unable to say, a storage hiccup
+    // or no signal must not trap the employee — the reference still auto-seeds from a later check-in.
+    let code = ''
+    try {
+      const { status, data } = await setMyReferencePhoto(photo)
+      if (status === 400 && data && 'error' in data) code = data.error
+    } catch {
+      /* best-effort */
+    }
     setSaving(false)
+    const retakeReason =
+      code === 'NoFace'
+        ? 'Şəkildə üz görünmədi. Üzünüzü aydın kameraya tutub yenidən çəkin.'
+        : code === 'MultipleFaces'
+          ? 'Şəkildə bir neçə üz var. Kadrda yalnız siz olun və yenidən çəkin.'
+          : code === 'InvalidPhoto'
+            ? 'Şəkil oxunmadı. Yenidən çəkin.'
+            : null
+    if (retakeReason) {
+      setPhotoError(retakeReason)
+      retake()
+      return
+    }
     goHome()
   }
 
@@ -172,6 +195,12 @@ export function SetPinPage() {
               <video ref={videoRef} playsInline muted autoPlay className="h-full w-full -scale-x-100 object-cover" />
             )}
           </div>
+
+          {photoError && !photo && (
+            <p role="alert" className="mt-3 text-center text-sm text-amber-700">
+              {photoError}
+            </p>
+          )}
 
           {camError ? (
             <>

@@ -131,6 +131,15 @@ public enum AuditEventType
     // phone or e-mail. See RoleChangeAudit.
     EmployeeRoleChanged = 44,
 
+    // 46 is taken on the unmerged offline-attendance branch (SEC-003, OfflineScanSuspicious). Written up here, not at the
+    // end, so the two can meet without a conflict.
+
+    // An admin cleared somebody's face-match reference photo — one person, or everyone at once (one row per person, one
+    // batch id). Written against the person, in the same save as the clear. Reason is JSON: who did it (and the operator
+    // behind a support session), the admin's own reason, the result, and the cleared picture's key with how its deletion
+    // from storage went — PhotoCleanupJob retries the ones that failed. See ReferencePhotoAudit.
+    ReferencePhotoReset = 47,
+
     // An account was switched off (deactivated) or back on: Employee.IsActive. Written against the person whose account
     // it is, in the same save as the change. Reason is JSON: which way, who did it (and the operator behind a support
     // session), and the route and screen it came through. Until 04.12.2026 nothing recorded it — three accounts at one
