@@ -44,6 +44,11 @@ jobs:
           xcodebuild -version | grep -Fx 'Xcode 26.6'
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Check the committed iPhone project and its guard tests
+        run: |
+          python3 -B scripts/test_ios_unsigned.py
+          plutil -lint ios/App/App/Info.plist ios/App/App/PrivacyInfo.xcprivacy ios/App/App.xcodeproj/project.pbxproj
+
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
@@ -51,7 +56,8 @@ jobs:
         run: |
           node -e "
             import('vitest/node').then(async ({startVitest}) => {
-              const tests = ['scripts/', 'src/lib/iosApp.test.ts', 'src/appRoutesIos.component.test.tsx', 'src/pages/iosLogin.component.test.tsx']
+              const tests = ['scripts/', 'src/lib/iosApp.test.ts', 'src/appRoutesIos.component.test.tsx',
+                             'src/pages/iosLogin.component.test.tsx', 'src/pages/helpChatIos.component.test.tsx']
               const ctx = await startVitest('test', tests, {run: true, watch: false, maxWorkers: 1}, {envDir: false})
               await ctx.close()
             })
@@ -61,15 +67,4 @@ jobs:
         run: npm run build:ios:test
 
       - name: Verify Capacitor, compile without signing and check the app
-        id: native
         run: python3 scripts/ios-unsigned.py
-
-      - name: Upload verified template sources for the first project only
-        if: success() && steps.native.outputs.created == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-native-source
-          path: ${{ runner.temp }}/ios-native-source/
-          if-no-files-found: error
-          include-hidden-files: false
-          retention-days: 1

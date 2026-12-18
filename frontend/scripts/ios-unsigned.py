@@ -7,7 +7,6 @@ import plistlib
 import re
 import subprocess
 import sys
-import tarfile
 
 IOS = Path("ios")
 PROJECT = IOS / "App/App.xcodeproj"
@@ -16,9 +15,8 @@ PACKAGE = "App/CapApp-SPM/Package.swift"
 PBX = "App/App.xcodeproj/project.pbxproj"
 PLIST = "App/App/Info.plist"
 CLI = Path("node_modules/@capacitor/cli")
-TEMPLATE = CLI / "assets/ios-spm-template.tar.gz"
-# SHA-256 of the SPM template distributed in the locked @capacitor/cli 8.4.2 package.
-TEMPLATE_SHA = "2145cb3b60f9fc4880d1f60b4ee6d1944c0e58a1bd0d25e4854d1a3a715bb276"
+PRIVACY = "App/App/PrivacyInfo.xcprivacy"
+PACKAGE_SHA = "d71ed7c2f7ed8ca0543f70e788ee3fefe06bec571663ec098f0e08c19c73e9cb"
 APP_ID = "az.qrlog.app.dev"
 APP_NAME = "QRLog Test"
 API = "https://api-test.qrlog.az"
@@ -28,9 +26,8 @@ CAP_CONFIG = {
     "ios": {"contentInset": "always", "webContentsDebuggingEnabled": False, "includePlugins": []},
     "packageClassList": [],
 }
-# No recursive copy from ios/. Only these template files are eligible for publication.
 SOURCES = (
-    PBX, PLIST, PACKAGE, "debug.xcconfig",
+    PBX, PLIST, PRIVACY, PACKAGE, "debug.xcconfig",
     "App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift",
     "App/App/AppDelegate.swift",
     "App/App/Base.lproj/LaunchScreen.storyboard",
@@ -55,8 +52,9 @@ def digest(data):
 
 
 def regular(path):
+    require(path.is_file(), f"Missing file: {path.name}")
     require(not any(p.is_symlink() for p in (path, *path.parents)), "Unexpected symbolic link")
-    require(path.is_file() and path.stat().st_nlink == 1, "Missing or linked input")
+    require(path.stat().st_nlink == 1, "Unexpected hard link")
     return path.read_bytes()
 
 
@@ -96,79 +94,120 @@ def check_copy(target, expected):
     require(web_hashes(target / "public") == expected, "Copied web files differ from the verified build")
 
 
-def template_sources():
-    # Compare bytes against an independent, pinned template, not a pattern search for known secrets.
-    require(digest(regular(TEMPLATE)) == TEMPLATE_SHA, "Unreviewed Capacitor template")
-    sources = {}
-    with tarfile.open(TEMPLATE, "r:gz") as archive:
-        for name in SOURCES:
-            member = archive.getmember(name)
-            require(member.isfile(), "Unexpected template member")
-            sources[name] = archive.extractfile(member).read()
-    sources[PBX] = sources[PBX].replace(b"com.getcapacitor.App", APP_ID.encode())
-    sources[PACKAGE] = sources[PACKAGE].replace(b'from: "8.0.0"', b'exact: "8.4.2"')
-    info = plistlib.loads(sources[PLIST])
-    info["CFBundleDisplayName"] = APP_NAME
-    sources[PLIST] = plistlib.dumps(info, sort_keys=False)
-    return sources
+def check_info(info):
+    require(info.get("CFBundleDisplayName") == APP_NAME, "Expected QRLog Test")
+    orientations = {key: value for key, value in info.items() if key.startswith("UISupportedInterfaceOrientations")}
+    require(orientations == {"UISupportedInterfaceOrientations": PORTRAIT}, "Expected portrait only")
+    for key in ("NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"):
+        value = info.get(key)
+        require(isinstance(value, str) and value.strip(), f"Missing {key}")
+    require(not any(key.startswith(("NSMicrophone", "NSLocationAlways")) for key in info)
+            and "location" not in info.get("UIBackgroundModes", []), "Unexpected microphone or background location")
 
 
-def verify_sources(sources):
-    for name, expected in sources.items():
-        data = regular(IOS / name)
-        if name == PLIST:
-            # Capacitor changes whitespace around the display name.
-            data = plistlib.dumps(plistlib.loads(data), sort_keys=False)
-        require(data == expected, "Native source differs from the reviewed template")
+def check_project(project):
+    # Check the four source configurations even when only Release is compiled.
+    configs = re.findall(r"isa = XCBuildConfiguration;.*?buildSettings = \{(.*?)\};\s*name = (\w+);",
+                         project, re.S)
+    found = []
+    for settings, name in configs:
+        target = "INFOPLIST_FILE" in settings
+        found.append((target, name))
+        required = {"IPHONEOS_DEPLOYMENT_TARGET": "15.4", "TARGETED_DEVICE_FAMILY": "1"}
+        if target:
+            required.update(INFOPLIST_FILE="App/Info.plist", PRODUCT_BUNDLE_IDENTIFIER=APP_ID)
+        for key, value in required.items():
+            matches = re.findall(rf"^\s*{key}\s*=\s*([^;]+);", settings, re.M)
+            require(matches == [value], f"Invalid {name} {key}")
+    require(sorted(found) == [(False, "Debug"), (False, "Release"), (True, "Debug"), (True, "Release")],
+            "Expected project and App Debug/Release settings")
+    resources = re.search(r"isa = PBXResourcesBuildPhase;.*?files = \((.*?)\);", project, re.S)
+    require(resources and "PrivacyInfo.xcprivacy in Resources" in resources[1], "Missing privacy resource")
 
 
-def stage_sources(sources, output):
-    verify_sources(sources)
-    output.mkdir()  # A pre-existing destination must never be uploaded.
-    manifest = []
-    for name in sorted(SOURCES):
-        # Publish only the verified template bytes. Never include generated web assets or Xcode state.
-        relative = IOS / name
-        file = output / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(sources[name])
-        manifest.append(f"{digest(regular(file))}  {relative.as_posix()}\n")
-    (output / "SHA256SUMS").write_text("".join(manifest), encoding="utf-8")
+def check_manifest(manifest):
+    entries = manifest.get("NSPrivacyCollectedDataTypes", [])
+    types = {item["NSPrivacyCollectedDataType"] for item in entries}
+    require(manifest.get("NSPrivacyTracking") is False and len(types) == len(entries)
+            and all("NSPrivacyCollectedDataType" + name in types for name in
+                    ("PreciseLocation", "PhotosorVideos", "UserID", "DeviceID", "SensitiveInfo")),
+            "Invalid app privacy manifest")
+    for item in entries:
+        require(type(item.get("NSPrivacyCollectedDataTypeLinked")) is bool
+                and item.get("NSPrivacyCollectedDataTypeTracking") is False
+                and item.get("NSPrivacyCollectedDataTypePurposes"), "Incomplete privacy declaration")
 
 
-def check_portrait(info):
-    require(info.get("UISupportedInterfaceOrientations") == PORTRAIT
-            and info.get("UISupportedInterfaceOrientations~iphone", PORTRAIT) == PORTRAIT,
-            "Unexpected iPhone orientation")
+def check_sources(root):
+    for name in SOURCES:
+        require((root / name).is_file(), f"Missing native source: ios/{name}")
+    check_project(regular(root / PBX).decode())
+    info = plistlib.loads(regular(root / PLIST))
+    check_info(info)
+    require(info.get("CFBundleIdentifier") == "$(PRODUCT_BUNDLE_IDENTIFIER)", "Expected build setting for bundle ID")
+    check_manifest(plistlib.loads(regular(root / PRIVACY)))
+    # Keep the exact, plugin-free CLI-generated package from the reviewed first build.
+    require(digest(regular(root / PACKAGE).replace(b"\r\n", b"\n")) == PACKAGE_SHA,
+            "Expected exactly Capacitor SPM 8.4.2")
+
+
+def tracked_sources():
+    names = run("List tracked iOS files", "git", "ls-files", "-z", "--", "ios").decode().split("\0")
+    paths = {Path(name) for name in names if name}
+    for name in SOURCES:
+        require(IOS / name in paths, f"Untracked native source: ios/{name}")
+    return {path: digest(regular(path)) for path in paths}
+
+
+def check_sdk_manifests(app):
+    # The app manifest cannot stand in for either of these SwiftPM dependencies.
+    for sdk in ("Capacitor", "Cordova"):
+        names = {sdk + ".framework", sdk + ".bundle"}
+        if sdk == "Cordova":
+            names.add("CapacitorCordova.bundle")
+        manifests = [path for path in app.rglob("PrivacyInfo.xcprivacy") if path.parent.name in names]
+        require(manifests, f"Missing {sdk} SDK privacy manifest in App.app")
+        for path in manifests:
+            require(isinstance(plistlib.loads(regular(path)), dict), f"Invalid {sdk} SDK manifest")
 
 
 def check_product(app, expected):
     info = plistlib.loads(regular(app / "Info.plist"))
-    require(info["CFBundleIdentifier"] == APP_ID and info["CFBundleDisplayName"] == APP_NAME,
+    require(info["CFBundleIdentifier"] == APP_ID,
             "Product identity mismatch")
     require(info["UIDeviceFamily"] == [1] and info["MinimumOSVersion"] == "15.4",
             "Invalid product device family or minimum iOS")
-    check_portrait(info)
+    check_info(info)
+    original = plistlib.loads(regular(IOS / PLIST))
+    for key in ("NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"):
+        require(info[key] == original[key], f"Product changed {key}")
+    require(plistlib.loads(regular(app / "PrivacyInfo.xcprivacy")) == plistlib.loads(regular(IOS / PRIVACY)),
+            "Product privacy manifest mismatch")
+    check_sdk_manifests(app)
     require(info["CFBundleExecutable"] == "App" and (app / "App").is_file(), "Missing app executable")
     require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(),
             "Unexpected signing output")
     check_copy(app, expected)
 
 
-def compile_app(temp, expected):
-    project = ["xcodebuild", "-project", str(PROJECT)]
-    listing = json.loads(run("Discover Xcode scheme", *project, "-list", "-json"))["project"]
-    require("App" in listing["schemes"] and "App" in listing["targets"], "Missing App scheme or target")
-    args = [*project, "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS",
+def build_settings(project, temp, configuration):
+    args = [*project, "-scheme", "App", "-configuration", configuration, "-destination", "generic/platform=iOS",
             "-derivedDataPath", str(temp / "DerivedData"), "CODE_SIGNING_ALLOWED=NO"]
-    # These two overrides apply to this compilation only. Never override an incorrect bundle ID.
-    args += ["TARGETED_DEVICE_FAMILY=1", "IPHONEOS_DEPLOYMENT_TARGET=15.4"]
-    rows = json.loads(run("Verify build settings", *args, "-showBuildSettings", "-json"))
+    rows = json.loads(run(f"Verify {configuration} settings", *args, "-showBuildSettings", "-json"))
     settings, = [row["buildSettings"] for row in rows if row.get("target") == "App"]
     for key, value in {"PRODUCT_BUNDLE_IDENTIFIER": APP_ID, "CODE_SIGNING_ALLOWED": "NO",
                        "PLATFORM_NAME": "iphoneos", "TARGETED_DEVICE_FAMILY": "1",
                        "IPHONEOS_DEPLOYMENT_TARGET": "15.4", "WRAPPER_NAME": "App.app"}.items():
-        require(settings.get(key) == value, f"Unexpected {key}")
+        require(settings.get(key) == value, f"Unexpected {configuration} {key}")
+    return args, settings
+
+
+def compile_app(temp, expected):
+    project = ["xcodebuild", "-project", str(PROJECT)]
+    listing = json.loads(run("Discover Xcode scheme", *project, "-list", "-json"))["project"]
+    require("App" in listing["schemes"] and "App" in listing["targets"], "Missing App scheme or target")
+    build_settings(project, temp, "Debug")
+    args, settings = build_settings(project, temp, "Release")
     app = Path(settings["TARGET_BUILD_DIR"]) / "App.app"
     require(app.resolve().is_relative_to((temp / "DerivedData").resolve()) and not app.exists(),
             "Unexpected or stale product path")
@@ -180,40 +219,19 @@ def compile_app(temp, expected):
 def main():
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true",
             "Only run on the macOS CI runner")
-    temp = Path(os.environ["RUNNER_TEMP"])
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
     for name in ("cli", "core", "ios"):
         package = Path("node_modules/@capacitor") / name / "package.json"
         require(json.loads(regular(package))["version"] == "8.4.2", "Unexpected Capacitor version")
-    sources = template_sources()
+    check_sources(IOS)
+    before = tracked_sources()
     expected = web_hashes(Path("dist"))
     expected.update({"cordova.js": digest(b""), "cordova_plugins.js": digest(b"")})
-
-    require(not IOS.is_symlink(), "Linked platform directory")
-    created = not IOS.exists()
-    cap = ["node", str(CLI / "bin/capacitor")]
-    env = {**os.environ, "QRLOG_IOS_PROFILE": "test"}
-    if created:
-        run("cap add ios (SPM)", *cap, "add", "ios", "--packagemanager", "SPM", env=env)
-    require(PROJECT.is_dir() and (IOS / PACKAGE).is_file()
-            and not any(path.is_symlink() for path in IOS.rglob("*")), "Expected a local SPM project")
-    run("cap sync ios", *cap, "sync", "ios", env=env)
-    require(regular(IOS / PACKAGE) == sources[PACKAGE], "Expected exactly Capacitor SPM 8.4.2")
+    run("cap sync ios", "node", str(CLI / "bin/capacitor"), "sync", "ios",
+        env={**os.environ, "QRLOG_IOS_PROFILE": "test"})
+    require(tracked_sources() == before, "cap sync ios changed tracked native sources")
     check_copy(TARGET, expected)
-
-    if created:
-        verify_sources(sources)
-        # Apply portrait only to this runner's new template. Keep the original plist for source review.
-        info = plistlib.loads(sources[PLIST])
-        info["UISupportedInterfaceOrientations"] = PORTRAIT
-        info.pop("UISupportedInterfaceOrientations~ipad", None)
-        (IOS / PLIST).write_bytes(plistlib.dumps(info, sort_keys=False))
-    check_portrait(plistlib.loads(regular(IOS / PLIST)))
     compile_app(temp, expected)
-    if created:
-        (IOS / PLIST).write_bytes(sources[PLIST])
-        stage_sources(sources, temp / "ios-native-source")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write("created=true\n")
 
 
 if __name__ == "__main__":
