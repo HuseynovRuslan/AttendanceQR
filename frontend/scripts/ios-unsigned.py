@@ -7,6 +7,7 @@ import plistlib
 import re
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 IOS = Path("ios")
 PROJECT = IOS / "App/App.xcodeproj"
@@ -21,24 +22,26 @@ APP_ID = "az.qrlog.app.dev"
 APP_NAME = "QRLog Test"
 API = "https://api-test.qrlog.az"
 PORTRAIT = ["UIInterfaceOrientationPortrait"]
+ICON = "App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png"
+LAUNCH = "App/App/Base.lproj/LaunchScreen.storyboard"
+INTRO = "QRLog-Winter-Intro.png"
+ICON_SHA = "2d978d758ee9381a914223158152dc3731889c50e3198c9d5ba091becd8bfab5"
+INTRO_SHA = "ea0c592275a3f74367595cf7b0aadba4df83289a883ab50b3c81159bcb9e89dc"
 CAP_CONFIG = {
     "appId": APP_ID, "appName": APP_NAME, "webDir": "dist",
-    "ios": {"contentInset": "always", "webContentsDebuggingEnabled": False, "includePlugins": []},
+    "ios": {"contentInset": "always", "backgroundColor": "#77BDFF",
+            "webContentsDebuggingEnabled": False, "includePlugins": []},
     "packageClassList": [],
 }
 SOURCES = (
     PBX, PLIST, PRIVACY, PACKAGE, "debug.xcconfig",
     "App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift",
     "App/App/AppDelegate.swift",
-    "App/App/Base.lproj/LaunchScreen.storyboard",
+    LAUNCH,
     "App/App/Base.lproj/Main.storyboard",
     "App/App/Assets.xcassets/Contents.json",
     "App/App/Assets.xcassets/AppIcon.appiconset/Contents.json",
-    "App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png",
-    "App/App/Assets.xcassets/Splash.imageset/Contents.json",
-    "App/App/Assets.xcassets/Splash.imageset/splash-2732x2732.png",
-    "App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-1.png",
-    "App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-2.png",
+    ICON, INTRO, "winter-start.js",
 )
 
 
@@ -96,6 +99,8 @@ def check_copy(target, expected):
 
 def check_info(info):
     require(info.get("CFBundleDisplayName") == APP_NAME, "Expected QRLog Test")
+    require(info.get("UILaunchStoryboardName") == "LaunchScreen"
+            and info.get("UIStatusBarStyle") == "UIStatusBarStyleDarkContent", "Invalid launch settings")
     orientations = {key: value for key, value in info.items() if key.startswith("UISupportedInterfaceOrientations")}
     require(orientations == {"UISupportedInterfaceOrientations": PORTRAIT}, "Expected portrait only")
     for key in ("NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"):
@@ -138,10 +143,28 @@ def check_manifest(manifest):
                 and item.get("NSPrivacyCollectedDataTypePurposes"), "Incomplete privacy declaration")
 
 
+def check_brand(root):
+    icon = regular(root / ICON)
+    catalog = json.loads(regular((root / ICON).with_name("Contents.json")))
+    require(catalog["images"] == [{"filename": Path(ICON).name, "size": "1024x1024",
+                                   "idiom": "universal", "platform": "ios"}], "Incorrect app icon reference")
+    # Pin the original 1024px RGB PNG from the approved V3 archive, without re-encoding.
+    require(icon[16:26] == bytes.fromhex("00000400 00000400 08 02") and digest(icon) == ICON_SHA,
+            "Invalid or unreviewed 1024px RGB icon")
+    require(digest(regular(root / INTRO)) == INTRO_SHA, "Unexpected winter art")
+    launch = ElementTree.fromstring(regular(root / LAUNCH))
+    sky = launch.find(".//viewController/view/color[@key='backgroundColor']")
+    require(launch.get("launchScreen") == "YES" and sky is not None and sky.get("customColorSpace") == "sRGB"
+            and [round(float(sky.get(key)) * 255) for key in ("red", "green", "blue", "alpha")] == [119, 189, 255, 255]
+            and launch.find(".//imageView") is None and launch.find(".//image") is None, "Expected a static sky launch")
+    require(not ((root / ICON).parents[1] / "Splash.imageset/Contents.json").exists(), "Unexpected stock splash")
+
+
 def check_sources(root):
     for name in SOURCES:
         require((root / name).is_file(), f"Missing native source: ios/{name}")
     check_project(regular(root / PBX).decode())
+    check_brand(root)
     info = plistlib.loads(regular(root / PLIST))
     check_info(info)
     require(info.get("CFBundleIdentifier") == "$(PRODUCT_BUNDLE_IDENTIFIER)", "Expected build setting for bundle ID")
@@ -226,6 +249,8 @@ def main():
     check_sources(IOS)
     before = tracked_sources()
     expected = web_hashes(Path("dist"))
+    require(expected.get(INTRO) == INTRO_SHA and b"qrlog-winter" in regular(Path("dist/index.html")),
+            "Test build missing the verified winter intro")
     expected.update({"cordova.js": digest(b""), "cordova_plugins.js": digest(b"")})
     run("cap sync ios", "node", str(CLI / "bin/capacitor"), "sync", "ios",
         env={**os.environ, "QRLOG_IOS_PROFILE": "test"})

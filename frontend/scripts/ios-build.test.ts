@@ -253,7 +253,12 @@ describe('capacitor.config.ts, loaded the way the Capacitor command line loads i
         appId: name === 'test' ? 'az.qrlog.app.dev' : 'az.qrlog.app',
         appName: name === 'test' ? 'QRLog Test' : 'QRLog',
         webDir: 'dist',
-        ios: { contentInset: 'always', webContentsDebuggingEnabled: false, includePlugins: [] },
+        ios: {
+          contentInset: 'always',
+          ...(name === 'test' ? { backgroundColor: '#77BDFF' } : {}),
+          webContentsDebuggingEnabled: false,
+          includePlugins: [],
+        },
       })
     }
   })

@@ -16,6 +16,26 @@ class NativeProject(unittest.TestCase):
     def test_checked_in_project(self):
         ci.check_sources(ci.IOS)
 
+    def test_launch_art_and_color_cannot_drift(self):
+        for name, old, new, error in (
+            (ci.ICON, b"IHDR", b"FAIL", "RGB icon"),
+            (ci.INTRO, b"IHDR", b"FAIL", "winter art"),
+            (ci.LAUNCH, b'blue="1"', b'blue="0"', "static sky"),
+            (ci.LAUNCH, b"</document>", b'<resources><image name="Splash"/></resources></document>', "static sky"),
+        ):
+            def changed(path):
+                data = path.read_bytes()
+                return data.replace(old, new, 1) if path == ci.IOS / name else data
+
+            with self.subTest(name=name), patch.object(ci, "regular", changed), self.assertRaisesRegex(SystemExit, error):
+                ci.check_brand(ci.IOS)
+
+    def test_dark_status_bar_on_light_sky(self):
+        info = plistlib.loads((ci.IOS / ci.PLIST).read_bytes())
+        info["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
+        with self.assertRaisesRegex(SystemExit, "launch settings"):
+            ci.check_info(info)
+
     def test_missing_native_source(self):
         with TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(SystemExit, "Missing native source: ios/App/App.xcodeproj"):
