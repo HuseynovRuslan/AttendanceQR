@@ -22,6 +22,7 @@ type Env = Record<string, string | undefined>
 export function iosProfileGuard(options: { env?: Env } = {}): Plugin {
   let profile: Profile | null = null
   let outDir = ''
+  let iosDir = ''
   let written = false
   return {
     name: 'qrlog-ios-profile-guard',
@@ -38,6 +39,7 @@ export function iosProfileGuard(options: { env?: Env } = {}): Plugin {
       return profile ? { envDir: false } : undefined
     },
     configResolved(config) {
+      iosDir = resolve(config.root, 'ios')
       outDir = resolve(config.root, config.build.outDir)
       if (!profile) return
       // Check again with the settings Vite actually resolved, in case one arrived by another route.
@@ -47,6 +49,18 @@ export function iosProfileGuard(options: { env?: Env } = {}): Plugin {
       if (!config.isProduction) {
         throw new Error(`The ${profile.name} iPhone build must be a production build: NODE_ENV is "${process.env.NODE_ENV ?? ''}".`)
       }
+    },
+    // Keep seasonal files outside public/ and the shared entry graph. Only the
+    // verified test profile reads them, so web builds need no native directory.
+    generateBundle() {
+      if (profile?.name !== 'test') return
+      const fileName = 'QRLog-Winter-Intro.png'
+      this.emitFile({ type: 'asset', fileName, source: readFileSync(join(iosDir, fileName)) })
+    },
+    transformIndexHtml(html) {
+      if (profile?.name !== 'test') return
+      const startup = readFileSync(join(iosDir, 'winter-start.js'), 'utf8')
+      return { html, tags: [{ tag: 'script', children: startup, injectTo: 'body' }] }
     },
     writeBundle() {
       written = true

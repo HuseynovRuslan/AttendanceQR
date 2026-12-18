@@ -43,6 +43,7 @@ const ios = (profile: Profile): CapacitorConfig => ({
   webDir: android.webDir,
   ios: {
     contentInset: 'always',
+    ...(profile.name === 'test' ? { backgroundColor: '#77BDFF' } : {}),
     webContentsDebuggingEnabled: false,
     includePlugins: [],
   },
