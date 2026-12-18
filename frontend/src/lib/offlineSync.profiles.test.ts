@@ -10,6 +10,7 @@ vi.mock('../api/client', () => ({
   apiRequest: (...a: unknown[]) => apiRequest(...a),
   getToken: () => 'jwt-active',
   getImpersonation: () => null,
+  isOwnerUnavailable: (e: unknown) => (e as { ownerUnavailable?: unknown } | null)?.ownerUnavailable === true,
 }))
 vi.mock('./jwt', () => ({ decodeJwt: () => ({ sub: 'emp-active' }) }))
 
@@ -52,9 +53,13 @@ vi.mock('./offlineRejects', () => ({ addReject: vi.fn() }))
 
 import { syncOfflineScans } from './offlineSync'
 
-/** The `token` option a call was made with — undefined means "the active session". */
-function tokensUsed() {
-  return apiRequest.mock.calls.map((c) => (c[1] as { token?: string }).token)
+/**
+ * Whom each call was made as. Every scan now goes `asOwner` — the active session's own included — and api/client picks
+ * that owner's token as the request leaves (see offlineSync.isolation.test.ts for the token on the wire). It used to be
+ * an explicit saved `token`, read at the start of the pass, and `undefined` for the active session.
+ */
+function ownersUsed() {
+  return apiRequest.mock.calls.map((c) => (c[1] as { asOwner?: string }).asOwner)
 }
 
 beforeEach(() => {
@@ -71,20 +76,21 @@ describe('draining a crew phone', () => {
     await syncOfflineScans()
 
     expect(apiRequest).toHaveBeenCalledTimes(3)
-    // The active session goes through the ordinary path (no explicit token) so that ITS 401 still
-    // ends the session of the person holding the phone; the saved profiles carry their own.
-    expect(tokensUsed()).toEqual([undefined, 'jwt-b', 'jwt-c'])
+    // Each as its owner — the holder's own first. A 401 still ends the holder's session only when it is their own
+    // token, still active, that was refused (api/client).
+    expect(ownersUsed()).toEqual(['emp-active', 'emp-b', 'emp-c'])
+    expect(apiRequest.mock.calls.every((c) => (c[1] as { token?: string }).token === undefined)).toBe(true)
     expect(queue).toHaveLength(0)
   })
 
   it('keeps going when one account is refused', async () => {
     // B's PIN was reset this morning. That is B's problem; C was standing at the poster too.
-    apiRequest.mockImplementation((_p: string, opts: { token?: string }) =>
-      Promise.resolve(opts.token === 'jwt-b' ? { status: 401, data: {} } : { status: 200, data: {} }),
+    apiRequest.mockImplementation((_p: string, opts: { asOwner?: string }) =>
+      Promise.resolve(opts.asOwner === 'emp-b' ? { status: 401, data: {} } : { status: 200, data: {} }),
     )
     await syncOfflineScans()
 
-    expect(tokensUsed()).toContain('jwt-c')
+    expect(ownersUsed()).toContain('emp-c')
     // B's scan is kept, not thrown away — the refusal is a state of the account, not a verdict on
     // the scan, and it clears the moment the profile is re-added with the new PIN.
     expect(queue.map((q) => q.clientScanId)).toEqual(['b1'])

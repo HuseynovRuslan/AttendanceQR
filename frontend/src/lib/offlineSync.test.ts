@@ -9,6 +9,8 @@ const apiRequest = vi.fn()
 vi.mock('../api/client', () => ({
   apiRequest: (...a: unknown[]) => apiRequest(...a),
   getToken: () => 'jwt',
+  // The drain tells «no token on this phone for the owner» (api/client) from a dropped line.
+  isOwnerUnavailable: (e: unknown) => (e as { ownerUnavailable?: unknown } | null)?.ownerUnavailable === true,
 }))
 vi.mock('./jwt', () => ({ decodeJwt: () => ({ sub: 'emp-1' }) }))
 

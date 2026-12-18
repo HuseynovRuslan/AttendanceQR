@@ -1,3 +1,9 @@
+// lib/profiles imports this module too. The cycle is safe because neither side uses the other at module load — only
+// inside functions, long after both have finished loading — so the saved profiles can be read here directly instead
+// of through a resolver somebody has to remember to register.
+import { decodeJwt } from '../lib/jwt'
+import { listProfiles } from '../lib/profiles'
+
 export const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:5103'
 const TOKEN_KEY = 'attendanceqr.jwt'
 
@@ -90,12 +96,69 @@ export function exitImpersonation(): void {
   else clearToken()
 }
 
+// --- Speaking as the owner of a record ---------------------------------------
+// A crew phone holds several accounts, and the active one can change while a request is still waiting to go: a queued
+// scan, a failure report, a site visit. Each of those belongs to the person who made it, fixed when it was made. The
+// token it goes out with is chosen here, at the last moment before the request leaves — never earlier, because the
+// active account may change in between, and never by falling back to whoever is signed in.
+
+/** The employee id of the active session, read now — null when nobody is signed in. */
+export function activeEmployeeId(): string | null {
+  const t = getToken()
+  return t ? decodeJwt(t)?.sub ?? null : null
+}
+
+/**
+ * The token to speak as `owner` with, right now: the active session's when it is theirs, otherwise their saved
+ * profile's (lib/profiles). Null when this device holds neither. `active` says which one it was.
+ *
+ * A saved row is trusted only when its token really is that person's: a corrupted row must not put one worker's
+ * record under another's name.
+ */
+export function tokenForOwner(owner: string): { token: string; active: boolean } | null {
+  const active = getToken()
+  if (active && decodeJwt(active)?.sub === owner) return { token: active, active: true }
+  const saved = listProfiles().find((p) => p.employeeId === owner && decodeJwt(p.token)?.sub === owner)
+  return saved ? { token: saved.token, active: false } : null
+}
+
+/**
+ * Thrown by apiRequest, before anything is sent, for a request made `asOwner` of somebody this device holds no token
+ * for: they signed out, or their saved profile was removed. A throw and not a status on purpose: every caller already
+ * treats a throw as «not sent, keep it» (the network-error path), so a caller that forgets to look for this one still
+ * keeps the record, where a made-up status could have been read as an answer and the record archived as sent.
+ */
+export class OwnerUnavailableError extends Error {
+  readonly ownerUnavailable = true
+  readonly owner: string
+
+  constructor(owner: string) {
+    super('No token on this device for the owner of this request.')
+    this.name = 'OwnerUnavailable'
+    this.owner = owner
+  }
+}
+
+/** Was this thrown because the owner has no token on this device (not because the line is down)? */
+export function isOwnerUnavailable(err: unknown): boolean {
+  return (err as { ownerUnavailable?: unknown } | null)?.ownerUnavailable === true
+}
+
 // --- 401 handling ----------------------------------------------------------
 // AuthContext registers a handler so an expired/invalid token bounces to /login.
 
-let onUnauthorized: (() => void) | null = null
+/**
+ * `deadToken` is the token the server refused — the one the request went out with, not whatever is active when the
+ * answer arrives. `sessionEnded` is true only when that token was still the active session's: then the session has
+ * been cleared and the person goes to the login screen. False when the active account changed while the request was
+ * on its way, or the request spoke as a saved profile: the person now holding the phone keeps their session, and only
+ * the dead token's own saved profile is dropped.
+ */
+export type UnauthorizedHandler = (deadToken: string | null, sessionEnded: boolean) => void
 
-export function setUnauthorizedHandler(handler: () => void): void {
+let onUnauthorized: UnauthorizedHandler | null = null
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler): void {
   onUnauthorized = handler
 }
 
@@ -128,17 +191,26 @@ interface RequestOptions {
    */
   timeoutMs?: number
   /**
-   * Speak as SOMEBODY ELSE on this device, using their saved profile's JWT instead of the active
-   * session's. Set by exactly one caller: the offline drain, which has to replay each queued scan
-   * under the account that made it. A crew phone can come back from a day with no signal holding
-   * thirty people's taps, and draining only the profile that happens to be active would leave the
-   * other twenty-nine queued until somebody switched to each of them in turn.
+   * Speak with THIS exact JWT instead of the active session's — for a token in hand that is not (yet) a
+   * saved profile: the account switcher checking a profile it is adding. A record that belongs to
+   * somebody — a queued scan, a failure report, a site visit — is sent with `asOwner` instead, which
+   * picks its owner's token at the moment it leaves.
    *
-   * A 401 on such a request is that PROFILE's problem — its PIN was changed, its token retired — and
+   * A 401 on such a request is that TOKEN's problem — its PIN was changed, its token retired — and
    * must never end the session of the person actually holding the phone, so the bounce below is
    * suppressed whenever this is set.
    */
   token?: string
+  /**
+   * Speak as THIS employee (an employee id) — the owner of the record being sent, fixed when it was made. The token is
+   * chosen at the last moment before the request leaves (tokenForOwner): the active session's if it is still theirs,
+   * else their saved profile's. If the device holds neither, nothing is sent and the request throws
+   * OwnerUnavailableError; it never falls back to another account's token.
+   *
+   * A 401 ends the active session only if the token sent is still the active one when the answer comes. Ignored when
+   * `token` is given, and on a request with `auth: false`.
+   */
+  asOwner?: string
   /** Extra request headers — the approval requests' Idempotency-Key, for one. */
   headers?: Record<string, string>
   /**
@@ -201,12 +273,27 @@ export async function apiRequest<T = unknown>(
   path: string,
   options: RequestOptions = {},
 ): Promise<ApiResponse<T>> {
-  const { method = 'GET', body, auth = true, timeoutMs, token: asToken, headers: extra, signal } = options
+  const { method = 'GET', body, auth = true, timeoutMs, token: asToken, asOwner, headers: extra, signal } = options
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extra }
+  // The token this request goes out with, and whether it is the active session's. Chosen here, synchronously, with
+  // nothing awaited between this and the fetch below — so it is the token of the moment the request leaves.
+  let sentToken: string | null = null
+  let sentAsActive = false
   if (auth) {
-    const token = asToken ?? getToken()
-    if (token) headers.Authorization = `Bearer ${token}`
+    if (asToken !== undefined) {
+      sentToken = asToken
+    } else if (asOwner !== undefined) {
+      const own = tokenForOwner(asOwner)
+      // Nobody on this device can speak for the owner: nothing is sent, and the caller keeps the record.
+      if (!own) throw new OwnerUnavailableError(asOwner)
+      sentToken = own.token
+      sentAsActive = own.active
+    } else {
+      sentToken = getToken()
+      sentAsActive = true
+    }
+    if (sentToken) headers.Authorization = `Bearer ${sentToken}`
   }
 
   const deadline = requestSignal(timeoutMs, signal)
@@ -222,9 +309,18 @@ export async function apiRequest<T = unknown>(
 
     // Only bounce to login for authenticated calls — a 401 from login itself means bad credentials —
     // and never for a call deliberately made as another saved profile (see RequestOptions.token).
+    //
+    // And only if the token refused is STILL the active session's. On a crew phone the account can change while a
+    // request is on its way: A's late 401 used to clear B's session, who had just switched in. Now the session ends
+    // only when it is the dead token's own; otherwise the handler is only told which token died (AuthContext then
+    // changes nothing).
     if (res.status === 401 && auth && asToken === undefined) {
-      clearToken()
-      onUnauthorized?.()
+      if (sentAsActive && getToken() === sentToken) {
+        clearToken()
+        onUnauthorized?.(sentToken, true)
+      } else if (sentToken) {
+        onUnauthorized?.(sentToken, false)
+      }
     }
 
     // Under the same deadline: headers that arrive and a body that never does must not hold the caller either.
@@ -234,7 +330,11 @@ export async function apiRequest<T = unknown>(
   }
   const data = text ? JSON.parse(text) : null
 
-  if (auth && asToken === undefined && impersonationLost(res.status, data)) {
+  // `sentAsActive` is what `asToken === undefined` always meant here — the request went with the active session's
+  // token — now also for a request made asOwner that resolved to it. A saved profile's request never ends a session.
+  // And, as for a 401, only while that token is still the active one: a late answer of a support session the operator
+  // has already left must not end the next one.
+  if (auth && sentAsActive && getToken() === sentToken && impersonationLost(res.status, data)) {
     const info = getImpersonation()
     // Read before exiting — exitImpersonation clears it.
     const back = impersonationReturnPath()

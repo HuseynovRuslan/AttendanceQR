@@ -3,17 +3,20 @@ import { SubPageHeader } from '../components/SubPageHeader'
 import { GpsHelp } from '../components/GpsHelp'
 import { CameraHelp, cameraFailKind, type CameraFailKind } from '../components/CameraHelp'
 import { IconCamera, IconMapPin } from '../components/icons'
-import { getMySiteVisits, recordSiteVisit, type SiteVisit, type SiteVisitBody } from '../api/siteVisits'
+import { activeEmployeeId } from '../api/client'
+import { getMySiteVisits, type SiteVisit, type SiteVisitBody } from '../api/siteVisits'
 import { useAuth } from '../auth/AuthContext'
+import { holdReloads } from '../lib/chunkLoad'
 import { COMPANY_FEATURE } from '../lib/companyFeatures'
 import { useCompanyFeatureScreen } from '../lib/companyFeatureScreen'
 import { fmtDateTime } from '../lib/format'
 import { getPosition, type GeoFailKind } from '../lib/geo'
+import { switchPending } from '../lib/switchReload'
 import { mockLocationNow } from '../lib/mockLocation'
 import { dropVisit, saveVisit, VISITS_CHANGED, visitsOf, type QueuedVisit } from '../lib/siteVisitQueue'
 import {
-  ACCURACY_LIMIT_METERS, classifyAnswer, errorOf, isRetake, newVisitId, NOTE_MAX, queued, refusalText, STATUS_LABEL,
-  syncSiteVisits,
+  ACCURACY_LIMIT_METERS, classifyAnswer, errorOf, isRetake, newVisitId, NOTE_MAX, queued, refusalText, sendVisitAs,
+  STATUS_LABEL, syncSiteVisits,
 } from '../lib/siteVisits'
 
 type Fix = { latitude: number; longitude: number; accuracy: number | null }
@@ -64,6 +67,7 @@ export function SiteVisitPage() {
   const feature = useCompanyFeatureScreen(COMPANY_FEATURE.SiteVisits)
   const enabled = feature === 'on'
   const { employeeId } = useAuth()
+  const screenOwner = useRef(employeeId).current
   const [serverOff, setServerOff] = useState(false)
   const [step, setStep] = useState<Step>({ kind: 'idle' })
   const [fix, setFix] = useState<Fix | null>(null)
@@ -78,8 +82,23 @@ export function SiteVisitPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const capturedAt = useRef<string>('')
+  /**
+   * WHOSE visit the selfie on screen is — the account signed in when it was taken. It is sent and kept only as this
+   * person, even if the phone has moved on to another account by the time «Göndər» is answered.
+   */
+  const capturedBy = useRef<string | null>(null)
   const visitId = useRef<string>(newVisitId())
   const mounted = useRef(true)
+
+  function canCapture() {
+    return !switchPending() && !!screenOwner && activeEmployeeId() === screenOwner
+  }
+
+  // Don't discard a photo waiting for the worker to confirm it. The send takes its
+  // own hold synchronously, before the review closes.
+  useEffect(() => {
+    if (step.kind === 'review') return holdReloads()
+  }, [step.kind])
 
   useEffect(() => {
     mounted.current = true
@@ -89,17 +108,18 @@ export function SiteVisitPage() {
   }, [])
 
   const load = useCallback(async () => {
+    if (activeEmployeeId() !== screenOwner) return
     setLoadFailed(false)
     try {
       const r = await getMySiteVisits()
-      if (!mounted.current) return
+      if (!mounted.current || activeEmployeeId() !== screenOwner) return
       if (r.status === 200 && Array.isArray(r.data)) setItems(r.data)
       else if (errorOf(r.data) === 'FeatureDisabled') setServerOff(true)
       else setLoadFailed(true)
     } catch {
       if (mounted.current) setLoadFailed(true)
     }
-  }, [])
+  }, [screenOwner])
 
   const loadWaiting = useCallback(async () => {
     const mine = await visitsOf(employeeId)
@@ -171,6 +191,7 @@ export function SiteVisitPage() {
   }, [step.kind, stopCamera])
 
   async function start() {
+    if (!canCapture()) return
     setRetake(null)
     setSendError(null)
     setNote('')
@@ -186,7 +207,7 @@ export function SiteVisitPage() {
     }
     // Asked only now: the Android app reads it off the position the permission above has just allowed.
     const isMock = await mockLocationNow()
-    if (!mounted.current) return
+    if (!mounted.current || !canCapture()) return
     if (isMock === true) {
       setStep({ kind: 'final', code: 'MockLocation' })
       return
@@ -201,6 +222,7 @@ export function SiteVisitPage() {
   }
 
   function capture() {
+    if (!canCapture()) return
     const v = videoRef.current
     if (!v || v.videoWidth === 0) {
       setRetake('Kamera hələ hazır deyil. Bir neçə saniyə gözləyin və yenidən basın.')
@@ -219,6 +241,8 @@ export function SiteVisitPage() {
     // JPEG: encodable on every phone, and what the face service reads.
     const photo = canvas.toDataURL('image/jpeg', 0.8)
     capturedAt.current = new Date().toISOString()
+    // The screen and the token still agreed at capture. Keep this owner through review and send.
+    capturedBy.current = screenOwner
     // A new selfie is a new visit: a refused one left nothing behind on the server.
     visitId.current = newVisitId()
     setRetake(null)
@@ -227,18 +251,35 @@ export function SiteVisitPage() {
     setStep({ kind: 'review', photo })
   }
 
-  async function keepOnPhone(body: SiteVisitBody): Promise<boolean> {
-    if (!employeeId) return false
+  async function keepOnPhone(owner: string | null, body: SiteVisitBody): Promise<boolean> {
+    if (!owner) return false
     try {
-      await saveVisit(queued(employeeId, body))
+      await saveVisit(queued(owner, body))
       return true
     } catch {
       return false
     }
   }
 
+  /**
+   * Until the visit is answered or kept on the phone it exists only in this page's memory, so no reload may come in
+   * between: not an app update, not an account switch (both wait for this hold, lib/chunkLoad and AuthContext).
+   */
   async function send(photo: string) {
+    // An account switch is waiting under its cover (lib/switchReload): this visit would go as the person leaving.
+    if (switchPending()) return
+    const release = holdReloads()
+    try {
+      await sendNow(photo)
+    } finally {
+      release()
+    }
+  }
+
+  async function sendNow(photo: string) {
     if (!fix) return
+    // The visit's owner, fixed when its selfie was taken — not whoever is signed in when the answer comes.
+    const owner = capturedBy.current
     const trimmed = note.trim()
     if (trimmed.length > NOTE_MAX) {
       setSendError(refusalText('NoteTooLong'))
@@ -259,7 +300,7 @@ export function SiteVisitPage() {
     setStep({ kind: 'sending', photo })
 
     const onPhone = async (result: 'queued' | 'held') => {
-      if (await keepOnPhone(body)) {
+      if (await keepOnPhone(owner, body)) {
         if (mounted.current) setStep({ kind: 'done', result })
         void syncSiteVisits()
       } else if (mounted.current) {
@@ -272,11 +313,32 @@ export function SiteVisitPage() {
       await onPhone('queued')
       return
     }
+    // No owner at all (nobody signed in): nothing to send it as, and nothing to keep it under — the same answer as a
+    // phone that cannot store it.
+    if (!owner) {
+      await onPhone('queued')
+      return
+    }
     try {
-      const r = await recordSiteVisit(body)
-      if (!mounted.current) return
+      // As its owner only (lib/siteVisits). With no token for them left on the phone this throws before anything is
+      // sent, and the catch below keeps the visit under their name.
+      const r = await sendVisitAs(owner, body)
       const answer = classifyAnswer(r.status, r.data)
       const code = errorOf(r.data)
+      if (!mounted.current) {
+        // The screen was closed while the visit was on its way: there is nothing left to show it on. Accepted: done.
+        // Refused: kept with its reason and never sent again, as the queue keeps a refusal (lib/siteVisits), so the
+        // list can tell the person why. Any other answer — the server in trouble, the session ended — the visit waits
+        // on the phone, exactly as it would with the screen open; it used to be dropped here, unsent and unkept.
+        const accepted = answer === 'sent' && r.data && !code
+        if (accepted || code === 'FeatureDisabled') return
+        if (answer === 'refused') {
+          await saveVisit({ ...queued(owner, body), refused: { code: code ?? 'Refused', atMs: Date.now() } }).catch(() => {})
+          return
+        }
+        await onPhone('held')
+        return
+      }
       if (answer === 'sent' && r.data && !code) {
         const visit = r.data as SiteVisit
         setStep({

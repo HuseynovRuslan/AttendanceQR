@@ -50,17 +50,30 @@ export interface AttendanceRecord {
   hasCheckOutPhoto?: boolean
 }
 
+/**
+ * Whose answer a caller is about to keep on the phone under that person's name (lib/todayCache). With `asOwner` the
+ * request speaks as that person even if the phone has switched to another account meanwhile (api/client) — so the
+ * answer kept under A's name is A's, never B's. Null or absent: the active session, as always.
+ */
+export interface OwnerOption {
+  asOwner?: string | null
+}
+
+function asOwnerOf(options: OwnerOption): { asOwner?: string } {
+  return options.asOwner ? { asOwner: options.asOwner } : {}
+}
+
 /** GET /api/attendance/me — this employee's full check-in/out history, newest first. Self-scoped
  * server-side from the JWT, no params. */
-export function getMyAttendance() {
-  return apiRequest<AttendanceRecord[]>('/api/attendance/me')
+export function getMyAttendance(options: OwnerOption = {}) {
+  return apiRequest<AttendanceRecord[]>('/api/attendance/me', asOwnerOf(options))
 }
 
 /** GET /api/attendance/me/today — just today's record (null if none yet), or last night's stretch still open
  *  (`carriedOver`). Cheap, single indexed row; the Scan page waits on this before opening the camera, so it must not
  *  pull the whole history. */
-export function getMyToday() {
-  return apiRequest<AttendanceRecord | null>('/api/attendance/me/today')
+export function getMyToday(options: OwnerOption = {}) {
+  return apiRequest<AttendanceRecord | null>('/api/attendance/me/today', asOwnerOf(options))
 }
 
 /**
@@ -101,8 +114,12 @@ export async function reportScanFailure(
   reason: string,
   accuracyMeters?: number,
   scanAtUtc?: string,
-  /** Send as a saved profile rather than the active session — see RequestOptions.token. */
-  token?: string,
+  /**
+   * WHOSE failure this is — the employee id stamped when it was raised (lib/scanFailures). Sent with that person's own
+   * token, chosen only once the tags below are in (RequestOptions.asOwner); throws OwnerUnavailableError when the phone
+   * no longer holds one. Absent: the active session, as before.
+   */
+  asOwner?: string,
 ) {
   // Platform + permission state collected HERE, not at the call sites: every failure report should
   // carry them, and there are a dozen callers. 62 of 132 GPS-blocked people had phones that WORKED
@@ -114,7 +131,7 @@ export async function reportScanFailure(
       reason, accuracyMeters: accuracyMeters ?? null, scanAtUtc: scanAtUtc ?? null,
       platform, permissionState,
     },
-    ...(token ? { token } : {}),
+    ...(asOwner ? { asOwner } : {}),
   })
 }
 
@@ -200,12 +217,16 @@ export function getMyProfile(
   /** Ask about a SAVED PROFILE rather than the active session — used when adding one, whose name is
    *  not in the JWT. Omitted everywhere else. See RequestOptions.token. */
   token?: string,
+  /** Ask as this person — a screen that keeps the answer under their name (see OwnerOption). */
+  options: OwnerOption = {},
 ) {
-  const request = apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : {})
+  const request = apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : asOwnerOf(options))
   // The active session's answer is what the app shows from; a saved profile's (token given) is somebody else's.
+  // Asked as an owner, the features are kept under that owner — the answer is theirs, whoever is active by then.
   if (!token)
     void request.then((r) => {
-      if (r.status === 200 && r.data && Array.isArray(r.data.features)) rememberCompanyFeatures(r.data.features)
+      if (r.status === 200 && r.data && Array.isArray(r.data.features))
+        rememberCompanyFeatures(r.data.features, options.asOwner ?? undefined)
     }).catch(() => {})
   return request
 }

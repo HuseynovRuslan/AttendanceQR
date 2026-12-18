@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { getMyAttendance, getMyProfile, getMySummary, getMyToday, todayAnswered, whyUnreachable, type AttendanceRecord, type MyProfile } from '../api/attendance'
 import { rememberQrless } from '../lib/qrless'
 import { getMyFieldVisits, type MyFieldVisit } from '../api/fieldVisits'
+import { activeEmployeeId } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { EmptyCard, HistoryRow, SkeletonList } from '../components/employeeBits'
 import { InstallHint, installNudgeActive } from '../components/InstallHint'
@@ -61,83 +62,122 @@ export function HomePage() {
 
   async function load() {
     setLoading(true)
+    // False once the phone has moved on to another account while the day was being read (stillShowing).
+    let shown = true
     try {
-      await loadAll()
-      setOffline(false)
-      setAsOf(null)
+      shown = await loadAll()
+      if (shown) {
+        setOffline(false)
+        setAsOf(null)
+      }
     } catch {
       // A request THREW — no connection (HTTP errors come back as statuses, not throws).
+      shown = stillShowing(employeeId)
+      if (!shown) return
       const known = knownToday(employeeId)
       setOffline(whyUnreachable())
       setLatest(known ? known.record : undefined)
       setAsOf(known ? known.atMs : null)
     } finally {
       // Always: a thrown request used to leave the whole screen on its skeleton for good.
-      setLoading(false)
+      //
+      // Except after an account switch: then the screen stays on its skeleton for the moment until the switch's
+      // reload. Ending the load with none of the previous account's answers taken in would read as «no check-in yet»
+      // — and on the first open of a session that sends whoever holds the phone to the scanner.
+      if (shown) setLoading(false)
     }
   }
 
-  async function loadAll() {
+  /** Reads the day and everything around it. False when the screen took none of it in (stillShowing). */
+  async function loadAll(): Promise<boolean> {
     // The month-to-date summary: the company's month, as `to` is the company's day — the phone's own calendar started
     // the month on the previous one's last day on a phone not set to Baku time.
     const from = companyMonthStart()
     const to = todayStr()
     // Field visits ride along in the same load so the auto-scan gate below knows about them before it
     // fires — but a field-endpoint failure must never break the whole home, hence the .catch fallback.
+    // WHOSE screen this is, fixed before anything is asked. What comes back is kept on the phone under this person's
+    // name, so it must be theirs: each request goes asOwner (api/client) — with their own token even if the phone has
+    // switched accounts meanwhile — and never with whoever is active by the time it leaves.
+    const owner = employeeId
     const [p, a, s, f, t] = await Promise.all([
-      getMyProfile(),
-      getMyAttendance(),
+      getMyProfile(undefined, { asOwner: owner }),
+      getMyAttendance({ asOwner: owner }),
       getMySummary(from, to),
       getMyFieldVisits().catch(() => ({ status: 0, data: [] as MyFieldVisit[] })),
-      getMyToday().catch(() => ({ status: 0, data: undefined })),
+      getMyToday({ asOwner: owner }).catch(() => ({ status: 0, data: undefined })),
     ])
-    setFieldVisits(f.status === 200 && Array.isArray(f.data) ? f.data : [])
+    // Kept under the owner's name either way: every answer above that is kept went as them.
     if (p.status === 200 && p.data && 'fullName' in p.data) {
-      setProfile(p.data)
       // The scan screen needs the branch fact even with no signal — kept on the phone, per person.
-      rememberQrless(employeeId, p.data.qrlessCheckIn === true)
+      rememberQrless(owner, p.data.qrlessCheckIn === true)
       // And the hours, for the night card with no signal (SF-2).
-      rememberShift(employeeId, p.data)
+      rememberShift(owner, p.data)
     }
-    heardHistory(a)
-    heardToday(t)
+    // The phone moved on to another account while these were on their way — in the instant between a switch's new
+    // token and the reload that follows it, or after a sign-out and another sign-in.
+    // The answers are the owner's and are kept as theirs (above, and in heardHistory/heardToday), but this screen is
+    // no longer the one the person holding the phone is looking at: nothing on it changes.
+    const shown = stillShowing(owner)
+    if (shown) {
+      setFieldVisits(f.status === 200 && Array.isArray(f.data) ? f.data : [])
+      if (p.status === 200 && p.data && 'fullName' in p.data) setProfile(p.data)
+    }
+    heardHistory(owner, a, shown)
+    heardToday(owner, t, shown)
     // Personal month-to-date — /summary is role-scoped, so take the caller's OWN row (the only row for
     // a plain employee), same as StatsPage does.
-    if (s.status === 200 && s.data && 'rows' in s.data) {
-      const mine = s.data.rows.find((r) => r.employeeId === employeeId)
+    if (shown && s.status === 200 && s.data && 'rows' in s.data) {
+      const mine = s.data.rows.find((r) => r.employeeId === owner)
       if (mine) setMonth({ workDays: mine.workDays, hours: Math.round(mine.totalWorkedHours) })
     }
+    return shown
+  }
+
+  /**
+   * Is this screen still the one the person holding the phone is looking at? False only when ANOTHER account is signed
+   * in now — the instant between a switch's new token and the reload that follows it (AuthContext.switchProfile,
+   * lib/switchReload): an answer for the previous account that arrives then must not change what is on screen.
+   * (Signed out, this screen is gone.)
+   */
+  function stillShowing(owner: string | null): boolean {
+    const active = activeEmployeeId()
+    return owner === null || active === null || active === owner
   }
 
   /** The history from the server: shown, and its last two days kept on the phone for a load with no signal (SF-2). */
-  function heardHistory(a: { status: number; data: unknown }) {
+  function heardHistory(owner: string | null, a: { status: number; data: unknown }, shown: boolean) {
     if (a.status !== 200 || !Array.isArray(a.data)) return
     const rows = a.data as AttendanceRecord[]
+    rememberRecords(owner, rows, 'all')
+    if (!shown) return
     setRecords([...rows].sort((x, y) => (x.attendanceDate < y.attendanceDate ? 1 : -1)))
     setRecordsHeard(true)
-    rememberRecords(employeeId, rows, 'all')
   }
 
   /** /me/today's answer — after the history, so the newer word is the one kept. */
-  function heardToday(t: { status: number; data?: AttendanceRecord | null }) {
-    setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
+  function heardToday(owner: string | null, t: { status: number; data?: AttendanceRecord | null }, shown: boolean) {
+    if (shown) setLatest(todayAnswered(t.status) ? (t.data ?? null) : undefined)
     if (!todayAnswered(t.status)) return
-    rememberToday(employeeId, t.data ?? null)
-    if (t.data) rememberRecords(employeeId, [t.data], 'merge')
+    rememberToday(owner, t.data ?? null)
+    if (t.data) rememberRecords(owner, [t.data], 'merge')
   }
 
   // Re-fetch after a check-in/out on the field card — no page-wide loading flip. The day comes too:
   // a field check-out closes the poster check-in, and the card below has to say what that means now
   // (another scan at the centre), not what it meant before the tap.
   async function reloadFieldVisits() {
+    // As in loadAll: asked as this screen's owner, kept as theirs, shown only while they are still the one signed in.
+    const owner = employeeId
     const [r, a, t] = await Promise.all([
       getMyFieldVisits().catch(() => ({ status: 0, data: [] as MyFieldVisit[] })),
-      getMyAttendance().catch(() => ({ status: 0, data: [] as AttendanceRecord[] })),
-      getMyToday().catch(() => ({ status: 0, data: undefined })),
+      getMyAttendance({ asOwner: owner }).catch(() => ({ status: 0, data: [] as AttendanceRecord[] })),
+      getMyToday({ asOwner: owner }).catch(() => ({ status: 0, data: undefined })),
     ])
-    if (r.status === 200 && Array.isArray(r.data)) setFieldVisits(r.data)
-    heardHistory(a)
-    heardToday(t)
+    const shown = stillShowing(owner)
+    if (shown && r.status === 200 && Array.isArray(r.data)) setFieldVisits(r.data)
+    heardHistory(owner, a, shown)
+    heardToday(owner, t, shown)
   }
 
   // A scan whose screen was closed before its card came up (lib/leftScan) lands while this screen is showing. Once it

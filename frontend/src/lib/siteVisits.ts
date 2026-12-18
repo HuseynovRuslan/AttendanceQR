@@ -1,11 +1,29 @@
 // «Sahə ziyarəti» on the phone: what each answer means, what the person is told, and the loop that sends what the
 // queue (siteVisitQueue) holds. The rules here are plain functions so they can be tested without a browser.
 
-import { getToken } from '../api/client'
-import { recordSiteVisit, type SiteVisitStatus } from '../api/siteVisits'
+import { apiRequest, getToken, isOwnerUnavailable } from '../api/client'
+import { RECORD_TIMEOUT_MS, type SiteVisit, type SiteVisitBody, type SiteVisitStatus } from '../api/siteVisits'
 import { decodeJwt } from './jwt'
 import { listProfiles } from './profiles'
 import { allVisits, dropVisit, saveVisit, type QueuedVisit } from './siteVisitQueue'
+import { withQueueLock } from './queueLock'
+
+/**
+ * POST /api/site-visits AS THE VISIT'S OWNER — the request api/siteVisits' recordSiteVisit makes, sent `asOwner`: the
+ * token is chosen as it leaves (api/client), the owner's own or none at all. Throws OwnerUnavailableError, having sent
+ * nothing, when the phone holds no token for them; the caller keeps the visit. Used by the live send and by the queue,
+ * so neither can send a visit with whichever account happens to be active when the request goes out.
+ */
+export function sendVisitAs(owner: string, body: SiteVisitBody) {
+  return apiRequest<SiteVisit | { error: string }>('/api/site-visits', {
+    method: 'POST',
+    body,
+    timeoutMs: RECORD_TIMEOUT_MS,
+    // A visit row with no owner (an old or damaged row) becomes '', which api/client refuses like an absent owner.
+    // `undefined` would mean "the active session" there, and the visit would go in whoever's name is signed in now.
+    asOwner: owner || '',
+  })
+}
 
 /** The note's limit — the server's SiteVisitRules.NoteMax. */
 export const NOTE_MAX = 500
@@ -113,7 +131,7 @@ let running: Promise<void> | null = null
 
 /** Send whatever is due. One pass at a time; a second call while one runs joins it. */
 export function syncSiteVisits(): Promise<void> {
-  running ??= drain().finally(() => {
+  running ??= withQueueLock('visits', drain).finally(() => {
     running = null
   })
   return running
@@ -126,24 +144,26 @@ async function drain(): Promise<void> {
   const queue = await allVisits()
   if (queue.length === 0) return
   // Each visit goes as the account that made it: the one signed in, or another one saved on this phone. A visit of an
-  // account that is not here waits — it is never sent in somebody else's name.
-  const tokens = new Map(listProfiles().map((p) => [p.employeeId, p.token]))
-  const here = new Set<string>(me ? [me, ...tokens.keys()] : tokens.keys())
+  // account that is not here waits — it is never sent in somebody else's name. Which token goes is decided per visit,
+  // as it is sent (sendVisitAs): a switch in the middle of this pass cannot send the next visit with the new account's.
+  const saved = listProfiles().map((p) => p.employeeId)
+  const here = new Set<string>(me ? [me, ...saved] : saved)
   for (const visit of queue) {
     if (isAbandoned(visit, here, Date.now())) {
       await dropVisit(visit.body.clientVisitId).catch(() => {})
       continue
     }
     if (visit.refused || visit.nextAttemptAtMs > Date.now()) continue
-    const token = visit.employeeId === me ? undefined : tokens.get(visit.employeeId)
-    if (visit.employeeId !== me && !token) continue
     let answer: SendAnswer
     let code: string | undefined
     try {
-      const r = await recordSiteVisit({ ...visit.body, offline: true }, token ? { token } : {})
+      const r = await sendVisitAs(visit.employeeId, { ...visit.body, offline: true })
       answer = classifyAnswer(r.status, r.data)
       code = errorOf(r.data)
-    } catch {
+    } catch (err) {
+      // Nothing was sent — nobody on this phone can speak for this visit's account now. It waits, untouched (no
+      // attempt counted), for that person to be here again; the others still go.
+      if (isOwnerUnavailable(err)) continue
       // No answer at all: the line is down, and the rest would only wait out the same timeout one by one.
       await later(visit)
       return

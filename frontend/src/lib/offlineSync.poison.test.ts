@@ -11,6 +11,8 @@ const apiRequest = vi.fn()
 vi.mock('../api/client', () => ({
   apiRequest: (...a: unknown[]) => apiRequest(...a),
   getToken: () => 'jwt-active',
+  // The drain tells «no token on this phone for the owner» (api/client) from a dropped line.
+  isOwnerUnavailable: (e: unknown) => (e as { ownerUnavailable?: unknown } | null)?.ownerUnavailable === true,
 }))
 vi.mock('./jwt', () => ({ decodeJwt: () => ({ sub: 'emp-a' }) }))
 vi.mock('./profiles', () => ({
@@ -105,7 +107,9 @@ describe('a queued scan the server fails on', () => {
       { id: 'poison', outcome: 'rejected', code: 'ServerError' },
       { id: 'a-later', outcome: 'sent', action: 'CheckIn' },
     ])
-    expect(reportFailure).toHaveBeenCalledWith('OfflineServerError', undefined, expect.any(String), undefined)
+    // Filed under the scan's owner by name — the signed-in one's own too, so it cannot land on whoever is signed in
+    // by the time the report goes out.
+    expect(reportFailure).toHaveBeenCalledWith('OfflineServerError', undefined, expect.any(String), 'emp-a')
     expect(addReject).toHaveBeenCalledWith(expect.objectContaining({ kind: 'OfflineRejected', code: 'ServerError', employeeId: 'emp-a' }))
   })
 

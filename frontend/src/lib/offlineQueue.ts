@@ -181,17 +181,26 @@ export async function enqueueScan(item: QueuedScan): Promise<void> {
 }
 
 /**
- * May THIS employee replay this queued scan? Their own, plus any legacy item queued before employeeId
- * existed. Legacy items are still sent rather than dropped — the overwhelmingly common case is the
- * same person on their own phone, and dropping would cost them the attendance record this queue
- * exists to protect. That window closes on its own: nothing new is written without an owner, and
- * anything left is cleared by the age rule below.
+ * May THIS employee replay this queued scan? Only their own.
+ *
+ * An item queued before employeeId existed has no owner, and it is no longer replayed by whoever is
+ * signed in (owner's rule, 16.12.2026): on a crew phone that was one person's tap recorded as
+ * another's, with their selfie face-matched against the wrong reference. Such an item is HELD — kept
+ * in the queue, never sent, never deleted, left out of everybody's day on Home and the scan screen
+ * (they read through scansFor). After thirty days it moves to the archive like any scan nobody here
+ * can send, with no report and no reject — both would be filed under whoever is signed in
+ * (offlineSync.drainAll).
  *
  * A pure rule on purpose, so it can be tested without a browser — the cost of getting it wrong is
  * one person's attendance recorded against another person's name.
  */
 export function mayReplay(item: QueuedScan, employeeId: string | null): boolean {
-  return item.employeeId === undefined || item.employeeId === employeeId
+  return item.employeeId !== undefined && item.employeeId === employeeId
+}
+
+/** A scan with no owner stamp — queued before the field existed. Held: see mayReplay. */
+export function isOwnerless(item: Pick<QueuedScan, 'employeeId'>): boolean {
+  return item.employeeId === undefined
 }
 
 /**
@@ -316,8 +325,11 @@ export async function archivedScans(employeeId: string | null): Promise<Archived
     req.onerror = () => reject(req.error)
   })
   db.close()
+  // Shown, not sent — so this is not mayReplay: an archived line with no owner stamp is still listed, as it always
+  // was. Those are almost all the person's own taps from before the stamp existed, archived by an older drain, and the
+  // list is the one place they can show a manager «I scanned that morning». A line here is read-only; it sends nothing.
   return items
-    .filter((s) => mayReplay(s, employeeId))
+    .filter((s) => s.employeeId === undefined || s.employeeId === employeeId)
     .sort((a, b) => (a.clientTimestampUtc < b.clientTimestampUtc ? 1 : -1))
 }
 

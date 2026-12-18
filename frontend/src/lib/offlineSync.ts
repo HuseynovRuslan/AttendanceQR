@@ -6,22 +6,25 @@
 //   • Every scan is replayed AS THE PERSON WHO MADE IT, never as whoever is signed in. The queue
 //     lives on the device, so on a crew phone — where thirty workers take turns at one handset — the
 //     naive drain files A's scan, and A's selfie, under B. Each item carries its owner and each is
-//     sent with that owner's own saved token.
+//     sent `asOwner` — the signed-in person's included — so its token is chosen at the moment it
+//     leaves (api/client). A switch in the middle of a pass cannot send A's next scan with B's token:
+//     with no token for A left on the phone, A's scans simply stay queued.
 //   • A queued scan never disappears in silence. If it cannot be replayed honestly, the employee is
 //     told and the admin sees it on the Problems screen — because the person tapped the button, saw
 //     a green card, and would otherwise just be marked absent.
-import { apiRequest, getToken } from '../api/client'
+import { apiRequest, getToken, isOwnerUnavailable } from '../api/client'
 import { decodeJwt } from './jwt'
 import { listProfiles } from './profiles'
 import { reportFailure } from './scanFailures'
 import { addReject } from './offlineRejects'
 import { isPermanentQueuedReject } from './scanReject'
 import {
-  allScans, settleScan, scansFor, isTooOldToReplay, isServerUnavailable, noteServerError, isPoisoned, QUEUE_CHANGED,
-  type QueuedScan,
+  allScans, settleScan, scansFor, isTooOldToReplay, isServerUnavailable, noteServerError, isPoisoned, isOwnerless,
+  QUEUE_CHANGED, type QueuedScan,
 } from './offlineQueue'
 import { flushFailures } from './scanFailures'
 import { rememberCheckOut } from './todayCache'
+import { withQueueLock } from './queueLock'
 
 /**
  * The drain under way, if one is. One at a time — and a promise rather than a flag, so a live scan can wait for the
@@ -72,26 +75,19 @@ async function settleAnswered(item: QueuedScan, result: Parameters<typeof settle
   }
 }
 
-/** One account this device can speak for, and the token to speak with. */
-interface Identity {
-  employeeId: string | null
-  /**
-   * Undefined for the ACTIVE session — it goes through the ordinary path, so a 401 there correctly
-   * ends the session of the person holding the phone. A saved profile carries its own token instead,
-   * and its 401 is contained to that profile.
-   */
-  token?: string
-}
-
 /**
  * Everyone whose queued scans this device may send: the signed-in employee first, then every other
  * saved profile. Order matters only in that the holder's own scans go first, which is the queue most
  * likely to be watched.
+ *
+ * Only WHO — no tokens. Each scan's token is chosen when it is sent (RequestOptions.asOwner): one taken
+ * here, at the start of a pass that can run for minutes, was how a switch mid-pass sent A's next scan
+ * as B. A 401 still ends the session only when it is the active session's own (api/client).
  */
-function identities(activeToken: string): Identity[] {
+function identities(activeToken: string): string[] {
   const me = decodeJwt(activeToken)?.sub ?? null
-  const out: Identity[] = [{ employeeId: me }]
-  for (const p of listProfiles()) if (p.employeeId !== me) out.push({ employeeId: p.employeeId, token: p.token })
+  const out: string[] = me ? [me] : []
+  for (const p of listProfiles()) if (!out.includes(p.employeeId)) out.push(p.employeeId)
   return out
 }
 
@@ -189,7 +185,11 @@ export function syncOfflineScans(): Promise<void> {
   const token = getToken()
   if (!token) return Promise.resolve()
 
-  const drain = drainAll(token).finally(() => {
+  const drain = withQueueLock('scans', async () => {
+    // The active account can change while another tab has the lock.
+    const active = getToken()
+    if (active) await drainAll(active)
+  }).finally(() => {
     if (running === drain) running = null
   })
   running = drain
@@ -198,19 +198,23 @@ export function syncOfflineScans(): Promise<void> {
 
 async function drainAll(token: string): Promise<void> {
   const who = identities(token)
-  const known = new Set(who.map((i) => i.employeeId))
+  const known = new Set(who)
 
   // Every stale item belonging to somebody this device can NO LONGER speak for — a profile that was
-  // removed, or a scan left behind by a previous holder of the phone — leaves the queue for the
-  // archive, where it stays. Not reported: the report would be attributed to whoever is signed in
-  // now, which is the very misattribution this file exists to prevent.
+  // removed, a scan left behind by a previous holder of the phone, or one with no owner stamp at all
+  // (offlineQueue.mayReplay) — leaves the queue for the archive, where it stays. Not reported: the
+  // report would be attributed to whoever is signed in now, which is the very misattribution this file
+  // exists to prevent.
   const now = Date.now()
   for (const item of await allScans()) {
-    if (isTooOldToReplay(item, now) && item.employeeId !== undefined && !known.has(item.employeeId))
-      await settleScan(item, { outcome: 'expired' })
+    if (isTooOldToReplay(item, now) && (isOwnerless(item) || !known.has(item.employeeId!))) {
+      // One item the archive cannot take (the phone's storage full: an expired scan keeps its selfie) stays in the
+      // queue for the next pass. It must not stop this pass: the queues below would not be sent at all.
+      await settleScan(item, { outcome: 'expired' }).catch(() => {})
+    }
   }
 
-  for (const identity of who) if (!(await drainFor(identity))) break
+  for (const employeeId of who) if (!(await drainFor(employeeId))) break
 }
 
 /**
@@ -281,14 +285,15 @@ function queueMoved(ms: number): Promise<void> {
  * has just come back from a day in a pocket.
  *
  * A 401 or 403 returns TRUE: those are states of one ACCOUNT (its PIN was reset, it is still on a
- * temporary PIN), and the other twenty-nine people on a crew phone have nothing to do with it.
+ * temporary PIN), and the other twenty-nine people on a crew phone have nothing to do with it. So
+ * does a phone that no longer holds this person's token at all — signed out, or their profile removed
+ * while the pass was under way: their scans stay queued, untouched, until they are back.
  */
-async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
-  const as = token ? { token } : {}
-  // Which account a failure report should be filed under. Undefined for the active session — the
-  // report then goes the ordinary way, as the signed-in employee — and the profile's own id when we
-  // are draining somebody else's queue, so scanFailures can send it with THEIR token.
-  const reportAs = token ? me ?? undefined : undefined
+async function drainFor(me: string): Promise<boolean> {
+  // Every scan, and every failure report it raises, goes as `me` — the active session's own included.
+  // A report used to be raised with no owner for the active session, and was then filed under whoever
+  // was signed in by the time it went out.
+  const reportAs = me
 
   for (const item of await scansFor(me)) {
     // Answered already, and the phone could not write the answer down: left alone for a while (unsettled). The server
@@ -309,8 +314,9 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
     }
 
     try {
+      // As its owner (scansFor returns only `me`'s): their token, chosen as the request leaves.
       const { status, data } = await apiRequest('/api/attendance/scan', {
-        method: 'POST', body: toBody(item), timeoutMs: DRAIN_REQUEST_MS, ...as,
+        method: 'POST', body: toBody(item), timeoutMs: DRAIN_REQUEST_MS, asOwner: me,
       })
 
       // The server is unwell — a deploy window, an overloaded gateway. Stop the whole pass; nothing
@@ -376,7 +382,10 @@ async function drainFor({ employeeId: me, token }: Identity): Promise<boolean> {
         reportFailure('OfflineRejected', undefined, item.clientTimestampUtc, reportAs)
         addReject({ kind: 'OfflineRejected', code, scanAtIso: item.clientTimestampUtc, atMs: Date.now(), employeeId: me })
       }
-    } catch {
+    } catch (err) {
+      // Nothing was sent: the phone holds no token for this person any more. Their scans stay queued as
+      // they are — never sent as anyone else — and the others on the phone still get their turn.
+      if (isOwnerUnavailable(err)) return true
       // Network dropped mid-drain — stop everything; the rest stays queued for the next attempt.
       return false
     }

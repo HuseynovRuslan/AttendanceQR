@@ -28,6 +28,7 @@ import { companyDate, dayRules, openAfterQueuedExit, todayStr, withPendingScans,
 import { useAppUpdate } from '../lib/useAppUpdate'
 import { mayReloadOnce } from '../lib/staleBundle'
 import { holdReloads, reloadOnceForChunks, reloadPageNow, reloadsHeld } from '../lib/chunkLoad'
+import { switchPending } from '../lib/switchReload'
 import { loadScannerModule } from '../lib/scannerModule'
 import { knownDayFacts, knownToday, rememberCheckOut, rememberRecords, rememberShift, rememberToday } from '../lib/todayCache'
 import { DOUBLE_TAP_MS, isEarlyCheckOut } from '../lib/earlyCheckOut'
@@ -207,6 +208,14 @@ async function cameraAllowed(): Promise<boolean> {
 }
 
 /**
+ * The account signed in at this very moment — read when asked, not when the screen first drew, so a scan can compare
+ * it with the account it was made for (an account switch can happen while a scan is on its way).
+ */
+function activeOwner(): string | null {
+  return decodeJwt(getToken() ?? '')?.sub ?? null
+}
+
+/**
  * Does the phone remember a day on which a scan is still to be made, with no question standing in
  * front of it? Then the checklist can go up the moment the screen opens — its checks really have
  * begun — instead of an empty page until the server has said what today looks like.
@@ -339,6 +348,8 @@ function reloadForStaleBundle(): boolean {
 
 export function ScanPage() {
   const navigate = useNavigate()
+  // Storage can change in another tab before this tab receives the event and refreshes.
+  const [screenOwner] = useState(activeOwner)
   // The QR camera — start, stop, retries, and what happens when the phone takes it away. All of it
   // lives in lib/scanCamera; this page says when it wants the camera and listens to what became of it.
   const cameraRef = useRef<ScanCamera | null>(null)
@@ -366,6 +377,10 @@ export function ScanPage() {
   // The check-in photo of the scan under way: wanted and not yet taken, taken, or failed while the screen was open.
   // Only 'wanted' at the end means it was the closing of the screen that cost the photo.
   const photoRef = useRef<'wanted' | 'taken' | 'failed' | null>(null)
+  // WHOSE scan is under way (the latest one) — the account signed in at the tap, fixed then. Everything the scan does
+  // after that is done as this person: it is sent with their token, kept on the phone under their name, its card and
+  // its check-out remembered as theirs. On a crew phone the account can change while it is on its way (see scan).
+  const scanOwnerRef = useRef<string | null>(null)
   // Why the last selfie attempt came back empty (null when it did not) — see captureSelfie.
   const noPhotoRef = useRef<NoPhotoReason | null>(null)
   // The selfie on screen is the exit's («çıxış selfisi»), not the arrival's — only the words around the preview change.
@@ -596,7 +611,8 @@ export function ScanPage() {
       mountedRef.current = false
       // Every wait of a scan under way ends now (orLeft); the scan itself goes on, and the home screen says so.
       leave()
-      if (flowRef.current) noteLeftScanSending(decodeJwt(getToken() ?? '')?.sub ?? null, photoRef.current === 'wanted')
+      // Under the scan's own owner (scanOwnerRef), so its notice waits on THEIR home screen.
+      if (flowRef.current) noteLeftScanSending(scanOwnerRef.current ?? activeOwner(), photoRef.current === 'wanted')
       earlyCameraWantedRef.current = false
       camera.dispose()
       if (cameraRef.current === camera) cameraRef.current = null
@@ -618,13 +634,15 @@ export function ScanPage() {
     void loadTodayStatus(true)
     // Photo settings: whether this employee is exempt, and whether their last check-in showed no
     // face. Best-effort — a failure here must not delay or block the scan, so nothing awaits it.
-    profileReadyRef.current = getMyProfile()
+    // Asked as whoever is signed in NOW, and kept under that same person: the id used to be read only when the answer
+    // came, and an answer asked with one account's token could be filed under the next one's.
+    const sub = activeOwner()
+    profileReadyRef.current = getMyProfile(undefined, { asOwner: sub })
       .then((r) => {
         const me = r.status === 200 && r.data && 'fullName' in r.data ? r.data : null
         if (me) {
           setProfile(me)
           // The branch facts, kept on the phone for the next open with no signal.
-          const sub = decodeJwt(getToken() ?? '')?.sub ?? null
           rememberQrless(sub, me.qrlessCheckIn === true)
           rememberFence(sub, me.requireGeofence !== false)
           rememberFreeHours(sub, me.isFlexible === true)
@@ -741,6 +759,9 @@ export function ScanPage() {
 
   async function runChecks() {
     const run = ++checksRunRef.current
+    // Whose checks these are: the account signed in now. Their failure reports are filed under this person even when
+    // they are raised after an await (the position, a later refinement), by which time the phone may hold another.
+    const checksOwner = activeOwner() ?? undefined
     if (timingHas('checks')) timingReset()
     timingMark('checks')
     // The first checklist after the screen opens may find the camera already being opened
@@ -843,7 +864,7 @@ export function ScanPage() {
       leaveCameraEarly()
       setChecks((c) => ({ ...c, location: 'fail' }))
       setGeo({ kind: 'failed', fail: position.kind })
-      reportFailure(FAILURE_REASON[position.kind])
+      reportFailure(FAILURE_REASON[position.kind], undefined, undefined, checksOwner)
       await delay(900)
       if (!overtaken()) setVerifying(false)
       return
@@ -862,12 +883,12 @@ export function ScanPage() {
         void better.then((got) => {
           if (!got.ok) return
           const refined = Math.round(got.coords.accuracy)
-          if (refined > POOR_ACCURACY_METERS) reportFailure('GpsInaccurate', refined)
+          if (refined > POOR_ACCURACY_METERS) reportFailure('GpsInaccurate', refined, undefined, checksOwner)
           if (mountedRef.current && refined < accuracy)
             setGeo((g) => (g.kind === 'ready' && run === checksRunRef.current ? { kind: 'ready', accuracy: refined } : g))
         })
       } else {
-        reportFailure('GpsInaccurate', accuracy)
+        reportFailure('GpsInaccurate', accuracy, undefined, checksOwner)
       }
     }
 
@@ -1124,7 +1145,9 @@ export function ScanPage() {
       // TODAY_PATIENCE_MS at most, not eight seconds (audit 03.12.2026, P2-5): it goes on with what the phone knows,
       // labelled with when it knew it, and the server's answer takes its place when it comes — unless a scan has
       // begun by then, which the server judges anyway.
-      const request = getMyToday()
+      // As `me`, read above before the queue was awaited: the answer is kept under their name (heardToday), so it has to
+      // be theirs even if the account changed in between (RequestOptions.asOwner).
+      const request = getMyToday({ asOwner: me })
       const known = opening ? knownToday(me) : null
       const res = await Promise.race([
         request,
@@ -1352,11 +1375,26 @@ export function ScanPage() {
    * person learns what became of a scan they did not wait for instead of scanning again (lib/leftScan).
    */
   function show(card: Card) {
-    if (mountedRef.current) {
+    const owner = scanOwnerRef.current
+    if (mountedRef.current && ownerStillHere(owner)) {
       setResult(card)
       return
     }
-    handOverLeftScan(decodeJwt(getToken() ?? '')?.sub ?? null, card, photoRef.current === 'wanted')
+    // Under the scan's OWN owner, fixed at the tap — read here, at the answer, it was whoever had switched in by then,
+    // and A's card waited on B's home screen. And when the phone has moved on to another account, this screen is not
+    // theirs any more either: the card waits for its owner instead.
+    handOverLeftScan(owner ?? activeOwner(), card, photoRef.current === 'wanted')
+  }
+
+  /**
+   * Is the scan's owner still the account signed in? False only once the phone has moved on to ANOTHER one while the
+   * scan was on its way — a sign-out and another sign-in, or the instant between a switch's new token and its reload
+   * (a switch waits for this scan first, lib/switchReload).
+   * Then nothing of the active account's — its screen, its sounds, what the phone keeps for it — is touched by this scan.
+   */
+  function ownerStillHere(owner: string | null): boolean {
+    const active = activeOwner()
+    return owner === null || active === null || active === owner
   }
 
   // --- selfie (photo audit) front camera ------------------------------------
@@ -1587,10 +1625,10 @@ export function ScanPage() {
    * and a selfie for a scan that records nothing would be a photo taken for nothing. The switch is the company's as this
    * phone last heard it; the server decides again, and drops a photo it did not ask for unread.
    */
-  function exitSelfieWanted(me: MyProfile | null): boolean {
+  function exitSelfieWanted(me: MyProfile | null, owner: string | null): boolean {
     const known = todayRef.current
     if (known.kind !== 'in-progress' || me?.photoRequired === false) return false
-    if (!companyFeatureOn(COMPANY_FEATURE.ExitFaceCheck)) return false
+    if (!companyFeatureOn(COMPANY_FEATURE.ExitFaceCheck, owner)) return false
     return Date.now() - Date.parse(known.checkInAtUtc) >= DOUBLE_TAP_MS
   }
 
@@ -1646,6 +1684,10 @@ export function ScanPage() {
     // One scan at a time. «Giriş et» tapped twice before the screen has redrawn, or a second frame
     // of the same poster, must not start a second selfie and a second request.
     if (busyRef.current) return
+    // An account switch is waiting for an earlier scan, under its cover (lib/switchReload): this screen is still the
+    // leaving person's — reached by Back, say — and a poster read now would be recorded as theirs, with whoever holds
+    // the phone in the selfie. Nothing starts until the switch is done.
+    if (switchPending() || !screenOwner || activeOwner() !== screenOwner) return
     busyRef.current = true
     // No reload for a file that would not load while this scan is under way (lib/chunkLoad): its selfie and position
     // live only in memory until it is answered or kept on the phone.
@@ -1658,6 +1700,12 @@ export function ScanPage() {
   }
 
   async function scan(token: string, known: MyProfile | null) {
+    // WHOSE scan this is: the account signed in at the tap, fixed now and never read again. The scan can take a
+    // minute — selfie, position, a slow line — and on a crew phone the account can change before it is answered (a
+    // switch, a sign-out and another sign-in). Its queue stamp, its token, its failure reports, its card and its
+    // remembered check-out all go by this, never by whoever is signed in by then.
+    const owner = screenOwner
+    scanOwnerRef.current = owner
     // From here a closed screen no longer cancels anything: the scan goes on, and its card goes home (show).
     flowRef.current = true
     photoRef.current = null
@@ -1681,7 +1729,7 @@ export function ScanPage() {
     // «Çıxış selfisi» — a check-out's own selfie, where the company has it on. The short way: no intro card, no face
     // pre-check, no retake. Whatever the camera does, the check-out goes — with the photo, or with the reason there is
     // none (photoMissingReason), which the server keeps for the manager.
-    const willPhotographExit = !willPhotograph && exitSelfieWanted(me)
+    const willPhotographExit = !willPhotograph && exitSelfieWanted(me, owner)
     const lastHadNoFace = me?.lastCheckInUnverified === true
     let warm: Promise<MediaStream | null> | null = null
     setExitSelfie(willPhotographExit)
@@ -1695,7 +1743,7 @@ export function ScanPage() {
       warm = openSelfieCamera()
       // The card is for the first few check-ins and after a faceless photo (lib/selfieIntro). For
       // everybody else the preview itself, with its countdown, is the whole explanation.
-      const sub = decodeJwt(getToken() ?? '')?.sub
+      const sub = owner ?? undefined
       if (needsSelfieIntro(sub, lastHadNoFace)) {
         timingNote('intro', true)
         setPhase('intro')
@@ -1745,11 +1793,12 @@ export function ScanPage() {
     }
 
     setPhase('processing')
-    await submitScan(token, photoBase64, photoMissing)
+    await submitScan(token, photoBase64, photoMissing, owner)
     flowRef.current = false
     // Closed meanwhile: the card went to the home screen (show), and there is no screen left to keep up to date. The
-    // scan is still measured — with no «card» step, since none was shown here.
-    if (!mountedRef.current) {
+    // scan is still measured — with no «card» step, since none was shown here. The same when the phone has moved on to
+    // another account: this screen and its day are not that account's to update.
+    if (!mountedRef.current || !ownerStillHere(owner)) {
       void timingSend()
       return
     }
@@ -1763,15 +1812,26 @@ export function ScanPage() {
     void loadTodayStatus()
   }
 
-  /** `photoMissing`: why the exit selfie this scan wanted is not there (null when it is, or none was wanted). */
-  async function submitScan(qrToken: string, photoBase64: string | null, photoMissing: string | null = null) {
+  /**
+   * `photoMissing`: why the exit selfie this scan wanted is not there (null when it is, or none was wanted).
+   * `owner`: whose scan this is — fixed at the tap (scan). Null only with nobody signed in: then nothing is sent (no
+   * token can be chosen for nobody) and the scan is kept on the phone as «unknown», never sent as whoever signs in.
+   */
+  async function submitScan(qrToken: string, photoBase64: string | null, photoMissing: string | null, owner: string | null) {
     // '' is the QR-less check-in — no poster was read, the server uses the employee's own branch.
     const qrless = qrToken === ''
+    // Who a failure report raised below is filed under — the scan's owner, not whoever is signed in when it goes out.
+    const reportAs = owner ?? undefined
+    // The tick, the chime and the buzz are for the person holding the phone. Once the phone has moved on to another
+    // account, the answer to this scan is not news to them.
+    const feel = (feedback: () => void) => {
+      if (ownerStillHere(owner)) feedback()
+    }
     // Asked for in the background since the poster was read, so this normally answers at once. If the
     // employee revoked the permission between the two, fall back to the same instructions.
     const position = await positionForScan(fenceFor(qrToken))
     if (!position.ok) {
-      reportFailure(FAILURE_REASON[position.kind])
+      reportFailure(FAILURE_REASON[position.kind], undefined, undefined, reportAs)
       // Closed meanwhile, there is no GPS help to show: the home screen says the scan did not go.
       if (!mountedRef.current) {
         show({ tone: 'red', title: 'Skan göndərilmədi', detail: 'Telefon yerinizi tapmadı.', note: 'Yenidən skan edin.' })
@@ -1906,12 +1966,13 @@ export function ScanPage() {
           ...(!photoBase64 && photoMissing ? { photoMissingReason: photoMissing } : {}),
           clientTimestampUtc,
           queuedAtMs: Date.now(),
-          // Stamp WHOSE scan this is. The queue is device storage, not session storage, so on a
-          // shared site phone the next person to sign in would otherwise replay this as their own.
-          // '?? unknown' rather than undefined: undefined means "queued before this field existed"
-          // and is replayable by anyone, so a momentary decode failure must not mint a fresh unowned
-          // item and reopen the misattribution this stamp closes.
-          employeeId: decodeJwt(getToken() ?? '')?.sub ?? 'unknown',
+          // Stamp WHOSE scan this is — the owner fixed at the tap, not whoever is signed in by the time
+          // this runs. The queue is device storage, not session storage, so on a shared site phone the
+          // next person to sign in would otherwise replay this as their own.
+          // '?? unknown' rather than undefined: undefined means "queued before this field existed",
+          // and a momentary decode failure must not mint a fresh unowned item. 'unknown' matches
+          // nobody, so it is never sent; after thirty days it moves to the archive (offlineSync).
+          employeeId: owner ?? 'unknown',
           ...(confirmEarlyCheckOut ? { confirmEarlyCheckOut: true } : {}),
           // «Elastik qrafik»: the answer already given travels with the scan — an offline replay cannot be asked.
           ...(longSession ? { longSession } : {}),
@@ -1921,7 +1982,7 @@ export function ScanPage() {
         // tick, the chime and the buzz of a scan the server had accepted (audit 03.12.2026, P0-3 — «server tərəfindən
         // təsdiqlənməmiş əməliyyatı uğurlu giriş kimi göstərmə»). Its own colour, sign and sound now. The words still
         // say it is safe, and say not to scan again — which is what an amber card could otherwise invite.
-        savedFeedback()
+        feel(savedFeedback)
         show({
           tone: 'pending',
           // Say WHICH it is. «Qeyd olundu ✓» on its own read as «you are checked in» to people who
@@ -1952,8 +2013,8 @@ export function ScanPage() {
       } catch {
         // Both the scan AND the offline save failed — the worst case, and the one that used to leave
         // no trace at all. Queue a failure report so it reaches the Problems screen once back online.
-        reportFailure('NetworkError')
-        errorFeedback()
+        reportFailure('NetworkError', undefined, undefined, reportAs)
+        feel(errorFeedback)
         show({ tone: 'red', title: 'Şəbəkə xətası', detail: 'Serverə qoşulmaq mümkün olmadı.' })
       }
     }
@@ -1961,13 +2022,19 @@ export function ScanPage() {
     try {
       // Whatever of this person's is still waiting on the phone goes first, so the server hears the taps in the
       // order they were made (audit 03.12.2026, P0-2). Bounded, and normally an empty queue: one local read.
-      await sendOwnQueueFirst(decodeJwt(getToken() ?? '')?.sub ?? null, QUEUE_FIRST_MS)
+      await sendOwnQueueFirst(owner, QUEUE_FIRST_MS)
       // At most twice round: once as tapped, and once more if the server asks «are you leaving?» and
       // the answer is yes. Same id, same photo, same position — it is the same scan.
       for (;;) {
         timingMark('send')
         const { status, data, serverMs } = await apiRequest<ScanResponse>('/api/attendance/scan', {
           method: 'POST',
+          // As the owner: their token, chosen as the request leaves (api/client). If the phone no longer holds one —
+          // they signed out while their scan was on its way — nothing is sent and this throws: the catch below keeps
+          // the scan on the phone under their name, for when they are back. Never sent with the next person's token.
+          // No owner at the tap (no session to read one from) becomes '', which api/client refuses the same way: the
+          // scan is kept as «unknown» like any other ownerless one, never sent as whoever signs in meanwhile.
+          asOwner: owner ?? '',
           // A wedged connection must become a queued scan, not an endless spinner: past this deadline
           // the fetch throws and the catch below saves the tap. The server records in ~40ms — anything
           // near 20s is infrastructure, and the idempotency id makes the later replay safe even if the
@@ -2026,7 +2093,7 @@ export function ScanPage() {
         }
 
         if (status === 200 && data?.action === 'CheckIn') {
-          successFeedback()
+          feel(successFeedback)
           const face = faceLine(data.faceMatch ?? (qrless ? 'Pending' : undefined))
           show({
             tone: 'green',
@@ -2049,15 +2116,16 @@ export function ScanPage() {
           return
         }
         if (status === 200 && data?.action === 'CheckOut') {
-          successFeedback()
+          feel(successFeedback)
           // The stretch this closed is closed on the phone too — a night ended here must not read as open the next
-          // time there is no signal (SF-2).
-          rememberCheckOut(decodeJwt(getToken() ?? '')?.sub ?? null, data)
+          // time there is no signal (SF-2). In what the phone keeps for the OWNER: kept under whoever was signed in
+          // when the answer came, it closed another person's day on this phone.
+          rememberCheckOut(owner, data)
           // The server says when this stretch began, so the hours worked need no second request —
           // which used to stand between the tap and the green card. An older server does not, yet.
           const minutes = data.checkInAtUtc && data.checkOutAtUtc
             ? minutesBetween(data.checkInAtUtc, data.checkOutAtUtc)
-            : data.recordId ? await workedMinutesOf(data.recordId) : undefined
+            : data.recordId ? await workedMinutesOf(data.recordId, owner) : undefined
           // «Elastik qrafik» is told apart by the server, which judged the scan: «Sabaha qədər!» is for a day
           // that ends here, and a flexible one does not — see checkOutCardText.
           const text = checkOutCardText({
@@ -2083,17 +2151,17 @@ export function ScanPage() {
         // answer was lost on the way. A recorded scan, never an error: it fell through to «QR kod qəbul edilmədi · HTTP
         // 200», and a person told that scans again.
         if (status === 200 && data?.action === 'AlreadyRecorded') {
-          successFeedback()
+          feel(successFeedback)
           show(alreadyRecordedCard(data))
           return
         }
         const card = errorResult(status, data, coords.accuracy)
         // The server threw on it (502–504 went to the queue above). A server that throws writes no row of its own, so
         // the phone is the only one that can put this on the admin's Problems screen.
-        if (status >= 500) reportFailure('ServerError')
+        if (status >= 500) reportFailure('ServerError', undefined, undefined, reportAs)
         // A hard rejection (wrong device, inactive account) buzzes so it's felt; soft/yellow states
         // (QR expired, "too soon") stay silent — they aren't failures worth a jolt.
-        if (card.tone === 'red') errorFeedback()
+        if (card.tone === 'red') feel(errorFeedback)
         show(
           qrless && data?.error === 'TokenMalformed'
             // The server no longer treats this branch as poster-less (the flag was switched off, or this
@@ -2113,7 +2181,8 @@ export function ScanPage() {
     } catch {
       // No connection, or the 20s deadline fired — instead of failing, save the scan on the device
       // and sync it when the server is reachable again. GPS + selfie were already captured, so
-      // nothing is lost; only the round-trip is deferred.
+      // nothing is lost; only the round-trip is deferred. The same when the phone holds no token for
+      // the owner any more (OwnerUnavailableError): kept under their name, never sent as anybody else.
       await saveLocally('network')
     }
   }
@@ -2905,10 +2974,11 @@ function minutesBetween(startIso: string, endIso: string): number {
 }
 
 
-// Checkout response carries no duration, so read today's record from /me and compute it.
-async function workedMinutesOf(recordId: string): Promise<number | undefined> {
+// Checkout response carries no duration, so read today's record from /me and compute it — as the scan's
+// owner, whose record it is (null: nobody's — the request is refused before it leaves and no duration is shown).
+async function workedMinutesOf(recordId: string, owner: string | null): Promise<number | undefined> {
   try {
-    const { status, data } = await apiRequest<MeRecord[]>('/api/attendance/me')
+    const { status, data } = await apiRequest<MeRecord[]>('/api/attendance/me', { asOwner: owner ?? '' })
     if (status !== 200 || !Array.isArray(data)) return undefined
     const record = data.find((r) => r.recordId === recordId)
     if (!record?.checkInAtUtc || !record.checkOutAtUtc) return undefined

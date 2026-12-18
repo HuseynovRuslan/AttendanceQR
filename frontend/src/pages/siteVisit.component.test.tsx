@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setToken } from '../api/client'
 import type { SiteVisit } from '../api/siteVisits'
 import type { QueuedVisit } from '../lib/siteVisitQueue'
 import { SiteVisitPage } from './SiteVisitPage'
@@ -18,6 +19,8 @@ vi.mock('../lib/companyFeatures', async (orig) => ({
   useCompanyFeature: () => state.enabled,
 }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: 'me' }) }))
+/** The phone's token for 'me' — a visit's owner is read from it when the selfie is taken. */
+const myToken = `${btoa(JSON.stringify({ alg: 'HS256' }))}.${btoa(JSON.stringify({ sub: 'me', role: 'Employee' })).replace(/=+$/, '')}.sig`
 // Read once when the phone does not know the company's switches (lib/companyFeatureScreen) — never the real network.
 const profile = vi.hoisted(() => ({
   getMyProfile: vi.fn(async (): Promise<{ status: number; data: { features: string[] } }> => ({ status: 200, data: { features: [] } })),
@@ -34,7 +37,13 @@ vi.mock('../lib/mockLocation', () => ({ mockLocationNow: async () => state.mock 
 const queue = vi.hoisted(() => ({ saveVisit: vi.fn(), dropVisit: vi.fn(), visitsOf: vi.fn(), VISITS_CHANGED: 'qrlog:visits-changed' }))
 vi.mock('../lib/siteVisitQueue', () => queue)
 const sync = vi.hoisted(() => ({ syncSiteVisits: vi.fn(async () => {}) }))
-vi.mock('../lib/siteVisits', async (orig) => ({ ...(await orig<typeof import('../lib/siteVisits')>()), syncSiteVisits: sync.syncSiteVisits }))
+// The live send goes as the visit's owner (lib/siteVisits.sendVisitAs); here it lands on the same fake as before, with
+// the owner as its second argument.
+vi.mock('../lib/siteVisits', async (orig) => ({
+  ...(await orig<typeof import('../lib/siteVisits')>()),
+  syncSiteVisits: sync.syncSiteVisits,
+  sendVisitAs: (owner: string, body: unknown) => api.recordSiteVisit(body, { asOwner: owner }),
+}))
 
 const camera = vi.hoisted(() => ({ getUserMedia: vi.fn(), stop: vi.fn() }))
 
@@ -76,6 +85,7 @@ async function toReview() {
 }
 
 beforeEach(() => {
+  setToken(myToken)
   state.enabled = true
   state.mock = false
   state.online = true
@@ -91,6 +101,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  localStorage.clear()
 })
 
 describe('the site visit screen', () => {
@@ -151,6 +162,8 @@ describe('the site visit screen', () => {
       note: 'Aptek «Şəfa», sifariş', photoBase64: 'data:image/jpeg;base64,/9j/selfie',
     })
     expect(sent.clientVisitId).toMatch(/[0-9a-f-]{36}/)
+    // Sent as the person who took the selfie — never as whoever happens to be signed in when it leaves.
+    expect(api.recordSiteVisit.mock.calls[0][1]).toEqual({ asOwner: 'me' })
     // The camera is let go of once the selfie is taken.
     expect(camera.stop).toHaveBeenCalled()
   })

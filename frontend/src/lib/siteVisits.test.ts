@@ -13,8 +13,21 @@ import type { QueuedVisit } from './siteVisitQueue'
 const net = vi.hoisted(() => ({ record: vi.fn(), token: 'tok-me' as string | null, profiles: [] as { employeeId: string; token: string }[] }))
 const store = vi.hoisted(() => ({ items: new Map<string, unknown>() }))
 
-vi.mock('../api/client', () => ({ getToken: () => net.token }))
-vi.mock('../api/siteVisits', () => ({ recordSiteVisit: net.record }))
+// The queue sends each visit asOwner (lib/siteVisits.sendVisitAs). The real apiRequest picks the owner's token as the
+// request leaves — the active session's when it is theirs, else their saved profile's — and throws, having sent
+// nothing, when the phone holds neither (api/client; on the wire in siteVisits.isolation.test.ts). The same rule here,
+// over this file's fake session and profiles; net.record sees the body and the token it went with.
+vi.mock('../api/client', () => ({
+  getToken: () => net.token,
+  apiRequest: async (_path: string, opts: { body: unknown; asOwner?: string }) => {
+    const active = net.token === 'tok-me' ? 'me' : null
+    const token = opts.asOwner === active ? net.token : net.profiles.find((p) => p.employeeId === opts.asOwner)?.token
+    if (!token) throw Object.assign(new Error('No token for the owner'), { ownerUnavailable: true })
+    return net.record(opts.body, { token })
+  },
+  isOwnerUnavailable: (e: unknown) => (e as { ownerUnavailable?: unknown } | null)?.ownerUnavailable === true,
+}))
+vi.mock('../api/siteVisits', () => ({ RECORD_TIMEOUT_MS: 30_000 }))
 vi.mock('./jwt', () => ({ decodeJwt: (t: string) => ({ sub: t === 'tok-me' ? 'me' : 'other' }) }))
 vi.mock('./profiles', () => ({ listProfiles: () => net.profiles }))
 vi.mock('./siteVisitQueue', () => ({
@@ -96,7 +109,7 @@ describe('sending what waits', () => {
     await syncSiteVisits()
     expect(net.record).toHaveBeenCalledTimes(1)
     expect(net.record.mock.calls[0][0]).toMatchObject({ clientVisitId: 'v1', offline: true })
-    expect(net.record.mock.calls[0][1]).toEqual({})   // the signed-in account's own session
+    expect(net.record.mock.calls[0][1]).toEqual({ token: 'tok-me' })   // the signed-in account's own session
     expect(item('v1')).toBeUndefined()
   })
 

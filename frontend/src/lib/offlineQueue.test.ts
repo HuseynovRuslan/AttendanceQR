@@ -42,11 +42,11 @@ describe('who may replay a queued scan', () => {
     expect(mayReplay(alis, ALI)).toBe(true)
   })
 
-  it('still replays a legacy item that predates the owner stamp', () => {
-    // One deploy's worth of items have no employeeId. The common case is the same person on their own
-    // phone, and refusing them would lose a real attendance record to fix a rare one.
-    expect(mayReplay(scan({ employeeId: undefined }), ALI)).toBe(true)
-    expect(mayReplay(scan({ employeeId: undefined }), null)).toBe(true)
+  it('holds a legacy item that predates the owner stamp — replayed by nobody', () => {
+    // Owner's rule (16.12.2026): an item nobody can be said to own is never sent under whoever is signed in. It stays
+    // on the phone (held), and after thirty days goes to the archive — never to the bin (offlineSync.drainAll).
+    expect(mayReplay(scan({ employeeId: undefined }), ALI)).toBe(false)
+    expect(mayReplay(scan({ employeeId: undefined }), null)).toBe(false)
   })
 
   it('does not treat a signed-out session as matching an owned scan', () => {
