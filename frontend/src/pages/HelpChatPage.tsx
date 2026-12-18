@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { SubPageHeader } from '../components/SubPageHeader'
 import { sendAssistantChat, transcribeVoice, type AssistantMessage } from '../api/assistant'
+import { isIosApp } from '../lib/host'
 
 /**
  * «AI Köməkçi» — the support chat. The audience is a cleaner or a driver on a phone, so the design
  * rules are: big tap targets, no jargon, and the first screen already contains the four questions
  * people actually come with — most sessions should be one tap + one answer.
  *
- * Voice input costs nothing here: the Android keyboard's mic button dictates Azerbaijani into any
- * text field, so a plain <input> IS the voice interface.
+ * Native iOS has no microphone purpose string. WKWebView may still expose recording APIs.
  */
 
 /** Quick-start chips — the top real support reasons, pre-phrased. */
@@ -41,6 +41,7 @@ const voiceSupported =
 const MAX_VOICE_MS = 30_000
 
 export function HelpChatPage() {
+  const textOnly = isIosApp()
   const navigate = useNavigate()
   const [messages, setMessages] = useState<Bubble[]>([])
   const [input, setInput] = useState('')
@@ -68,7 +69,7 @@ export function HelpChatPage() {
   }
 
   async function toggleVoice() {
-    if (busy || transcribing) return
+    if (isIosApp() || busy || transcribing) return
     if (recording) {
       stopRecorder(true)
       return
@@ -164,7 +165,7 @@ export function HelpChatPage() {
               <h1 className="mt-2 text-lg font-bold text-slate-900">Nə kömək edə bilərəm?</h1>
               <p className="mt-1 text-sm text-slate-600">
                 Skan, giriş-çıxış və iş saatlarınızla bağlı sualları cavablandırıram. Sualınızı yazın
-                — və ya klaviaturadakı 🎤 düyməsi ilə deyin.
+                {textOnly ? '.' : ' — və ya klaviaturadakı 🎤 düyməsi ilə deyin.'}
               </p>
             </div>
             <div className="flex flex-col gap-2">
@@ -245,7 +246,7 @@ export function HelpChatPage() {
             placeholder={recording ? 'Danışın…' : 'Sualınızı yazın…'}
             className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none focus:border-blue-400"
           />
-          {voiceSupported && (
+          {!textOnly && voiceSupported && (
             <button
               type="button"
               onClick={() => void toggleVoice()}
