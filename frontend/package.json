@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/version.mjs && tsc --noEmit && vite build",
+    "build:ios:test": "node scripts/build-ios.mjs test",
+    "build:ios:release": "node scripts/build-ios.mjs release",
     "preview": "vite preview",
     "test": "vitest run",
     "e2e": "playwright test",
@@ -14,6 +16,7 @@
   "dependencies": {
     "@capacitor/android": "^8.4.2",
     "@capacitor/core": "^8.4.2",
+    "@capacitor/ios": "8.4.2",
     "@capacitor/push-notifications": "^8.1.2",
     "@microsoft/signalr": "^10.0.11",
     "html5-qrcode": "^2.3.8",

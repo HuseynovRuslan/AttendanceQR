@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { enablePush, isSubscribed, pushPermission, pushServerEnabled, pushSupported } from '../lib/push'
 import { isStandalone } from '../lib/device'
+import { isIosApp } from '../lib/host'
 
 /**
  * One-tap "turn the checkout reminder on", placed where the employee actually is — on the check-in
@@ -53,6 +54,10 @@ export function PushEnablePrompt({
     else if (r === 'disabled') setShow(false)
     else setFailed('Alınmadı, yenidən yoxlayın')
   }
+
+  // The iPhone app has no push yet (T-106) and is already installed, so neither the ask nor the
+  // «ana ekrana əlavə edin» advice below applies there. After every hook, so the hook order never changes.
+  if (isIosApp()) return null
 
   // iPhone in a Safari tab has no push at all until the app is installed. Say so — silently rendering
   // nothing just looks like the feature is missing, and the employee never learns the one step that

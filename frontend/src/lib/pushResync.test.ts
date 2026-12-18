@@ -18,7 +18,9 @@ vi.mock('../api/client', () => ({
     return { status: net.status, data: null }
   }),
 }))
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => native.on } }))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => native.on, getPlatform: () => (native.on ? 'android' : 'web') },
+}))
 vi.mock('@capacitor/push-notifications', () => ({
   PushNotifications: {
     addListener: vi.fn(async () => ({ remove: () => {} })),

@@ -1,4 +1,5 @@
 import { SubPageHeader } from '../components/SubPageHeader'
+import { isIosApp } from '../lib/host'
 
 /**
  * The in-app data notice — what this app takes off your phone, in the language of the person it is
@@ -38,7 +39,8 @@ export function PrivacyPage() {
               ['👤 Profil şəkli', 'Yalnız siz özünüz əlavə etsəniz — məcburi deyil. Heç nə ilə müqayisə olunmur, istənilən vaxt silə bilərsiniz.'],
               ['🕒 İş vaxtı', 'Giriş-çıxış saatları, davamiyyət, icazə və məzuniyyət qeydləri, tətbiqi son açma vaxtınız.'],
               ['💼 İş məlumatları', 'Ad, vəzifə, filial, telefon, əməkhaqqı.'],
-              ['📱 Cihaz', 'Telefonunuzun brauzer identifikatoru — başqasının sizin yerinizə giriş etməsinin qarşısını almaq üçün.'],
+              // The iPhone app has no browser: the id is one the app keeps on the phone itself.
+              ['📱 Cihaz', `${isIosApp() ? 'Tətbiqin bu telefonda saxladığı identifikator' : 'Telefonunuzun brauzer identifikatoru'} — başqasının sizin yerinizə giriş etməsinin qarşısını almaq üçün.`],
               ['🔑 PIN', 'Yalnız şifrələnmiş formada saxlanılır — açıq mətndə heç yerdə yoxdur.'],
               // Since 04.12.2026 (audit P1-5, owner's answer «Bəli, adsız»): the scan's timings and the app's errors.
               ['📊 Texniki ölçmə (adsız)', 'Skanın hər addımının müddəti, telefon modeli, internet növü və tətbiq xətaları — adınız, yeriniz və şəkliniz olmadan. Tətbiqi zəif telefonlarda sürətləndirmək üçün; 90 gün saxlanılır.'],

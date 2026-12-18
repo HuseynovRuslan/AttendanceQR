@@ -4,6 +4,7 @@ dist
 .env.*
 *.log
 
-# Capacitor native project — not part of the web build
+# Capacitor native projects — not part of the web build
 android
+ios
 capacitor.config.*

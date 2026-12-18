@@ -17,7 +17,7 @@
 import { API_BASE_URL, apiRequest } from '../api/client'
 import { readCameraLog } from './cameraLog'
 import { platform } from './geo'
-import { isNativeApp } from './host'
+import { isIosApp, isNativeApp } from './host'
 import { androidFacts, phoneFacts, type AndroidFacts } from './lite'
 
 const FLAG = 'attendanceqr.timing'
@@ -230,7 +230,8 @@ export function timingSummary(): ScanTelemetryBody {
   const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory
   return {
     build: typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev',
-    platform: isNativeApp() ? 'android-app' : platform(),
+    // 'ios-app' for the iPhone app, so its scan times are never counted as the Android app's.
+    platform: isIosApp() ? 'ios-app' : isNativeApp() ? 'android-app' : platform(),
     ...(typeof memory === 'number' ? { memoryGb: memory } : {}),
     ...(line() ? { network: line()! } : {}),
     ...(notes.result !== undefined ? { outcome: String(notes.result) } : {}),

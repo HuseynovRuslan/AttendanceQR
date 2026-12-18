@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { forgotPin, forgotPinCheck, forgotPinVerify } from '../api/auth'
 import { getDeviceFingerprint } from '../lib/device'
 import { platform } from '../lib/geo'
+import { isIosApp } from '../lib/host'
 import { cleanPhone, formatPhone, phoneError } from '../lib/phone'
 import { isValidEmail } from '../lib/validation'
 import { IdentifierInput, type IdentifierMode } from '../components/IdentifierInput'
@@ -34,6 +35,8 @@ type Phase = 'ask' | 'camera' | 'checking' | 'success' | 'failed' | 'unreachable
  * never «tənzimləmələr» — that is the admin panel's own nav label, not a menu on anybody's phone.
  */
 function cameraPermissionPath(): string {
+  // The iPhone app: no address bar and no Safari — the permission is the app's own.
+  if (isIosApp()) return 'Ayarlar → QRLog → «Kamera»nı açın, sonra tətbiqə qayıdın.'
   switch (platform()) {
     case 'ios':
       return 'Ünvan sətrindəki «ᴀA» işarəsinə basın → «Vebsayt Ayarları» → «Kamera» → «İcazə ver». Alınmasa: Ayarlar → Safari → Kamera → «İcazə ver».'
@@ -437,8 +440,9 @@ export function ForgotPinPage() {
             <div role="alert" className="fb fp-warn fp-gap">
               <div>
                 <p>
-                  Kameraya icazə verilməyib. Brauzerin ünvan sətrindəki kamera ikonuna basıb icazə verin, sonra
-                  səhifəni yeniləyin.
+                  {isIosApp()
+                    ? 'Kameraya icazə verilməyib. Aşağıdakı ayarı açın, sonra tətbiqə qayıdıb yenidən cəhd edin.'
+                    : 'Kameraya icazə verilməyib. Brauzerin ünvan sətrindəki kamera ikonuna basıb icazə verin, sonra səhifəni yeniləyin.'}
                 </p>
                 {platform() !== 'other' && <p className="fp-warn__path">{cameraPermissionPath()}</p>}
               </div>

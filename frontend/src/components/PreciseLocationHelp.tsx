@@ -1,4 +1,5 @@
 import { platform } from '../lib/geo'
+import { isIosApp } from '../lib/host'
 
 /**
  * The phone is allowed to know where it is — roughly. Android 12+ and iOS 14+ both let somebody grant
@@ -14,7 +15,10 @@ import { platform } from '../lib/geo'
  */
 export function PreciseLocationHelp({ onRetry }: { onRetry?: () => void }) {
   const os = platform()
-  const steps = os === 'ios'
+  // The iPhone app keeps its own switch under its own name, not under Safari.
+  const steps = isIosApp()
+    ? ['Ayarlar', 'QRLog', 'Məkan', '«Dəqiq Məkan» — aktiv edin']
+    : os === 'ios'
     ? ['Parametrlər', 'Məxfilik və Təhlükəsizlik', 'Məkan Xidmətləri', 'Safari', '«Dəqiq Məkan» — aktiv edin']
     : ['Parametrlər', 'Tətbiqlər', 'Chrome', 'İcazələr → Məkan', '«Dəqiq məkandan istifadə» — aktiv edin']
 

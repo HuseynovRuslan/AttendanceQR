@@ -16,6 +16,7 @@ import { FieldCheckoutSheet } from '../components/FieldCheckoutSheet'
 import { applyPendingTicks, writePendingTick } from '../lib/pendingTicks'
 import { getMyProfile } from '../api/attendance'
 import { getPosition, isJunkTargetLabel, reverseGeocode } from '../lib/geo'
+import { isIosApp } from '../lib/host'
 import { fmtDayMonth, fmtDuration, fmtTime } from '../lib/format'
 import { todayStr } from '../lib/att'
 
@@ -25,6 +26,11 @@ const GEO_MSG: Record<string, string> = {
   timeout: 'GPS gec cavab verdi — yenidən cəhd edin',
   unsupported: 'Bu cihaz GPS-i dəstəkləmir',
 }
+
+// The iPhone app has no browser to send people to: the permission is the app's own, under its name in Settings
+// (the same place GpsHelp shows).
+const IOS_DENIED = 'GPS icazəsi bağlıdır — Ayarlar → QRLog → Məkan → «Tətbiqdən istifadə edərkən»'
+const geoText = (kind: string) => (kind === 'denied' && isIosApp() ? IOS_DENIED : GEO_MSG[kind]) ?? 'GPS alınmadı'
 
 type Msg = { kind: 'err' | 'ok'; text: string }
 
@@ -95,7 +101,7 @@ export function FieldVisitsPage() {
     try {
       const geo = await getPosition()
       if (!geo.ok) {
-        setMsg((m) => ({ ...m, [v.id]: { kind: 'err', text: GEO_MSG[geo.kind] ?? 'GPS alınmadı' } }))
+        setMsg((m) => ({ ...m, [v.id]: { kind: 'err', text: geoText(geo.kind) } }))
         return
       }
       const body = { latitude: geo.coords.latitude, longitude: geo.coords.longitude, photoBase64: null }
@@ -524,7 +530,7 @@ function SelfReportSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
       let coords = pos
       if (!coords) {
         const geo = await getPosition()
-        if (!geo.ok) { setErr(GEO_MSG[geo.kind] ?? 'GPS alınmadı'); return }
+        if (!geo.ok) { setErr(geoText(geo.kind)); return }
         coords = { lat: geo.coords.latitude, lng: geo.coords.longitude }
       }
       const chosen = picked ? sites?.find((x) => x.id === picked)?.name ?? null : null

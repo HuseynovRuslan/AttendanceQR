@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isIosApp } from './host'
 
 // An installed iOS web app is suspended, not closed: tapping its icon resumes the page instead of
 // reloading it, so a deploy never reaches the employee — and employees do not refresh apps. With no
@@ -27,6 +28,9 @@ export function useAppUpdate(): string | null {
   useEffect(() => {
     // 'dev' means the file was never generated (vite dev server) — nothing to compare against.
     if (!__BUILD_ID__ || __BUILD_ID__ === 'dev') return
+    // The iPhone app reads /version.json from its own bundle, so the answer can never differ from the
+    // id compiled in: it updates through the App Store, not by reloading. Skip the polling altogether.
+    if (isIosApp()) return
 
     let cancelled = false
 

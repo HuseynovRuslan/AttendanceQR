@@ -1,3 +1,5 @@
+import { isIosApp } from './host'
+
 export type Role = 'Admin' | 'Manager' | 'Employee'
 
 export interface JwtClaims {
@@ -14,8 +16,15 @@ export interface JwtClaims {
   imp?: string
 }
 
-/** The screen a role lands on after login: staff → admin panel, everyone else → the mobile home. */
+/**
+ * The screen a role lands on after login: staff → admin panel, everyone else → the mobile home.
+ *
+ * The iPhone app is the employee app only (owner's decision P-071): the admin panel stays on the web. An
+ * Admin or Manager who signs in there uses the employee screens like anyone else, so every role lands on
+ * /home. App.tsx also sends any /admin, /hq or kiosk address back to /home inside the iPhone app.
+ */
 export function roleHome(role: Role | null | undefined): string {
+  if (isIosApp()) return '/home'
   return role === 'Admin' || role === 'Manager' ? '/admin' : '/home'
 }
 

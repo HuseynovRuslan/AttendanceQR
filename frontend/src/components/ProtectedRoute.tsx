@@ -2,6 +2,7 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { getImpersonation } from '../api/client'
 import type { ReactNode } from 'react'
 import { useAuth } from '../auth/AuthContext'
+import { isIosApp } from '../lib/host'
 
 /** Guards a route: unauthenticated users are sent to /login, remembering where they were headed. */
 /** The employee shell — where somebody records their own attendance. Mirrors ImpersonationBoundary. */
@@ -26,6 +27,17 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
   // is worse than one that never opens. Every protected screen passes through here, so the list lives
   // in one place.
   if (getImpersonation() && EMPLOYEE_ONLY.some((p) => location.pathname.startsWith(p))) {
+    // The iPhone app has no admin panel (App.tsx sends /admin back to /home there), so the usual
+    // redirect would bounce between the two for ever. Stop on this notice instead; the guard itself —
+    // no employee screen for an impersonation session — stays exactly as strict. The banner at the top
+    // of the app still offers «Çıx».
+    if (isIosApp()) {
+      return (
+        <p role="alert" className="mx-auto max-w-sm px-6 py-16 text-center text-sm text-slate-700">
+          Bu dəstək sessiyası iPhone tətbiqində açılmır. Yuxarıdakı «Çıx» düyməsi ilə sessiyadan çıxın.
+        </p>
+      )
+    }
     return <Navigate to="/admin" replace />
   }
   return <>{children}</>

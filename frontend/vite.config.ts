@@ -3,6 +3,8 @@ import { defineConfig, type Plugin } from 'vite'
 import { configDefaults } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+// The iPhone app's build check (scripts/ios-vite-plugin.ts). It does nothing unless QRLOG_IOS_PROFILE is set.
+import { iosProfileGuard } from './scripts/ios-vite-plugin'
 
 // Bake the id of THIS build into the bundle. The app compares it against /version.json to know it is
 // stale. Reading the id from the server on first load instead would be circular: a stale bundle would
@@ -77,7 +79,7 @@ function offlineChunks(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   define: { __BUILD_ID__: JSON.stringify(buildId) },
-  plugins: [react(), tailwindcss(), apiPreconnect(), offlineChunks()],
+  plugins: [react(), tailwindcss(), apiPreconnect(), offlineChunks(), iosProfileGuard()],
   server: {
     port: 5173,
     host: true,

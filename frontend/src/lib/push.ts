@@ -8,6 +8,7 @@ import { apiRequest, getToken } from '../api/client'
 import { Capacitor } from '@capacitor/core'
 import { PushNotifications } from '@capacitor/push-notifications'
 import { decodeJwt } from './jwt'
+import { isIosApp } from './host'
 import { receiveForegroundPush } from './foregroundPush'
 
 export interface PushKeyInfo {
@@ -21,6 +22,12 @@ export interface PushKeyInfo {
 // hand the resulting device token to the server (/api/push/register-native). Everything below only runs
 // inside the app; in a browser `isNative()` is false and the ordinary Web Push path takes over.
 const isNative = (): boolean => Capacitor.isNativePlatform()
+// ── The iPhone app: no push yet ──────────────────────────────────────────────
+// The first iPhone builds ship WITHOUT push (owner's decision T-106): no APNs key, no entitlement, no
+// Firebase iOS app. So every exported function below answers "not available" on iOS first, before any
+// native or Web Push branch runs. Neither branch would be honest there: the native one would show the
+// iOS permission prompt and then report «aktivdir» with no token behind it, and the Web Push one depends
+// on whatever WKWebView exposes. Push must never block a scan and never claim to be on when it is not.
 const FCM_TOKEN_KEY = 'attendanceqr.fcmToken'
 // checkPermissions is async but pushPermission() is a sync getter the UI reads during render, so we
 // cache the last-known native permission and refresh it on every init/enable.
@@ -30,6 +37,7 @@ let nativeInited = false
 /** Wire the native push listeners ONCE: forward the token to the server, and open a notification's
  *  deep-link when tapped. Also refreshes the token when permission is already granted (rotation). */
 export function initNativePush(): void {
+  if (isIosApp()) return
   if (!isNative() || nativeInited) return
   nativeInited = true
   void PushNotifications.addListener('registration', (t) => {
@@ -75,6 +83,7 @@ async function enablePushNative(): Promise<'ok' | 'denied' | 'failed'> {
 /** Does this browser expose the APIs at all? False in an iOS Safari tab, true in the installed PWA.
  *  Always true in the native app, where we use FCM instead of the Web Push APIs. */
 export function pushSupported(): boolean {
+  if (isIosApp()) return false
   if (isNative()) return true
   return (
     typeof window !== 'undefined' &&
@@ -86,6 +95,7 @@ export function pushSupported(): boolean {
 
 /** Current permission, or 'unsupported' when the browser has no push at all. */
 export function pushPermission(): NotificationPermission | 'unsupported' {
+  if (isIosApp()) return 'unsupported'
   if (isNative()) return nativePerm
   return pushSupported() ? Notification.permission : 'unsupported'
 }
@@ -123,6 +133,7 @@ async function activeRegistration(timeoutMs = 3000): Promise<ServiceWorkerRegist
 /** True when this browser already has a live subscription registered. Never hangs: when the worker
  *  isn't up we answer "not subscribed", so the prompt is shown rather than silently swallowed. */
 export async function isSubscribed(): Promise<boolean> {
+  if (isIosApp()) return false
   if (isNative()) {
     try {
       const granted = (await PushNotifications.checkPermissions()).receive === 'granted'
@@ -166,6 +177,7 @@ function rememberSubscribed(on: boolean): void {
  * waited every morning for a gate that was never going to appear.
  */
 export function knownSubscribed(): boolean {
+  if (isIosApp()) return false
   try {
     return localStorage.getItem(SUBSCRIBED_KEY) === '1'
   } catch {
@@ -186,6 +198,7 @@ let serverPush: Promise<boolean> | null = null
  * «no» counts as yes — a network blip must never hide the prompt on a server that does send push.
  */
 export function pushServerEnabled(): Promise<boolean> {
+  if (isIosApp()) return Promise.resolve(false)
   if (isNative()) return Promise.resolve(true)
   serverPush ??= apiRequest<PushKeyInfo>('/api/push/public-key')
     .then((r) => !(r.status === 200 && r.data && r.data.enabled === false))
@@ -194,6 +207,7 @@ export function pushServerEnabled(): Promise<boolean> {
 }
 
 export async function enablePush(): Promise<'ok' | 'unsupported' | 'denied' | 'disabled' | 'failed'> {
+  if (isIosApp()) return 'unsupported'
   if (isNative()) return enablePushNative()
   if (!pushSupported()) return 'unsupported'
 
@@ -268,6 +282,7 @@ export type PushResync = 'synced' | 'skipped' | 'failed'
  * A refresh never takes over a subscription another account on this browser holds (`refresh: true`).
  */
 export async function resyncPushForToken(token: string | null): Promise<PushResync> {
+  if (isIosApp()) return 'skipped'
   try {
     if (!token) return 'skipped'
     const claims = decodeJwt(token)
@@ -322,6 +337,8 @@ const GATE_MAX_DAYS = 3
 
 /** Whether the mandatory gate may appear right now (day- and age-limited). */
 export function shouldShowPushGate(): boolean {
+  // The iPhone app has no push to ask for (T-106), so the gate never stands before a scan there.
+  if (isIosApp()) return false
   // Already subscribed: the gate would only close itself again (PushGate), so it is not coming (P2-2).
   if (knownSubscribed()) return false
   try {
@@ -337,6 +354,7 @@ export function shouldShowPushGate(): boolean {
 
 /** Records that the gate was actually put in front of the employee today. */
 export function markPushGateShown(): void {
+  if (isIosApp()) return
   try {
     localStorage.setItem(GATE_DAY_KEY, new Date().toISOString().slice(0, 10))
     if (!localStorage.getItem(GATE_FIRST_KEY)) localStorage.setItem(GATE_FIRST_KEY, String(Date.now()))
@@ -383,6 +401,7 @@ export const TEST_PUSH_TRANSIENT = 'Müvəqqəti xəta — bir azdan yenidən yo
 export async function disablePush(): Promise<boolean> {
   // Switched off on purpose: the gate may ask again (P2-2's remembered answer is no longer true).
   rememberSubscribed(false)
+  if (isIosApp()) return true
   if (isNative()) {
     // Can't revoke the OS permission from here; forgetting the token server-side stops the sends.
     try {

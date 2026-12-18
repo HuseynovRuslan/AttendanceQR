@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { enablePush, isSubscribed, markPushGateShown, pushPermission, pushServerEnabled, pushSupported } from '../lib/push'
 import { isStandalone } from '../lib/device'
+import { isIosApp } from '../lib/host'
 
 /**
  * The "turn notifications on" step shown before a check-in. Scanning is the only time employees open
@@ -21,6 +22,12 @@ export function PushGate({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     let cancelled = false
     void (async () => {
+      // The iPhone app has no push yet (T-106): nothing to ask, and the «install» card below is browser
+      // advice that makes no sense inside an installed app. Step aside at once — never in front of a scan.
+      if (isIosApp()) {
+        if (!cancelled) onDone()
+        return
+      }
       // Already on — nothing to ask, and it must not cost them a tap.
       if (pushSupported() && pushPermission() !== 'denied' && (await isSubscribed())) {
         if (!cancelled) onDone()

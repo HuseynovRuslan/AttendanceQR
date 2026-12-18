@@ -10,7 +10,7 @@ import {
 import { NotificationKindIcon } from '../components/NotificationKindIcon'
 import { SwitchRow } from '../components/Switch'
 import { IconBell, IconCheck, IconChevronLeft, IconChevronRight, IconRefresh, IconSearch, IconX } from '../components/icons'
-import { isNativeApp } from '../lib/host'
+import { isIosApp, isNativeApp } from '../lib/host'
 import { disablePush, enablePush, isSubscribed, pushPermission, pushSupported, sendTestPush, TEST_PUSH_TRANSIENT } from '../lib/push'
 import { isStandalone } from '../lib/device'
 import { useLeaveGuard } from '../lib/useLeaveGuard'
@@ -248,7 +248,8 @@ export function NotificationSettingsPage() {
             />
           </Section>
 
-          <Link
+          {/* The notification centre is a panel screen; the iPhone app has no panel (P-071). */}
+          {!isIosApp() && <Link
             to="/admin/notifications"
             className="flex min-h-14 items-center gap-3 rounded-3xl border border-slate-100 bg-white px-4 py-3 shadow-sm active:bg-slate-50"
           >
@@ -257,7 +258,7 @@ export function NotificationSettingsPage() {
             </span>
             <span className="min-w-0 flex-1 font-semibold text-slate-900">Bildiriş mərkəzi</span>
             <IconChevronRight className="h-5 w-5 text-slate-500" aria-hidden="true" />
-          </Link>
+          </Link>}
         </>
       )}
 
@@ -669,7 +670,15 @@ function DeviceSection() {
   }
 
   let state: { tone: 'ok' | 'warn' | 'off'; title: string; text: string }
-  if (!supported) {
+  if (isIosApp()) {
+    // The first iPhone builds ship without push (owner's decision T-106): pushSupported() is false there,
+    // and the browser advice below («Ana ekrana əlavə et») would be wrong inside an installed app.
+    state = {
+      tone: 'off',
+      title: 'Push bildirişləri hələ yoxdur',
+      text: 'iPhone tətbiqində push bildirişləri hələ qoşulmayıb. Elanlar və bildirişlər tətbiqin içində görünür.',
+    }
+  } else if (!supported) {
     state = {
       tone: 'warn',
       title: 'Bu brauzerdə bildiriş yoxdur',

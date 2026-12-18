@@ -11,8 +11,42 @@ export const LANDING_PRIVACY_URL = 'https://qrlog.az/mexfilik/'
  * is unaffected.
  */
 export function isAppMode(): boolean {
+  // The iPhone app carries its own copy of the site and opens it from capacitor://localhost, so its
+  // hostname is "localhost", not "app". It has no tenant subdomain either, so it needs the same
+  // cross-tenant login and product branding as app.qrlog.az. See isIosApp() below.
+  if (isIosApp()) return true
   if (typeof location === 'undefined') return false
   return location.hostname.split('.')[0].toLowerCase() === 'app'
+}
+
+/**
+ * Is the page running inside the iPhone app?
+ *
+ * The iPhone app differs from the Android one: Android opens the live site (capacitor.config.ts →
+ * server.url), while the iPhone app ships the built files inside the app and opens them from
+ * capacitor://localhost. So the hostname cannot tell us anything there, and the platform reported by
+ * the Capacitor bridge is the only reliable signal. In a browser (Safari included) getPlatform() is
+ * 'web', so a website opened on an iPhone is NOT the iPhone app.
+ */
+export function isIosApp(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios'
+}
+
+/**
+ * Addresses the iPhone app does not open: the admin panel, the group console, the kiosk and the design
+ * prototype. The iPhone app is the employee app only (owner's decision P-071); those surfaces stay on
+ * the web. App.tsx sends them to /home there. Case-insensitive, because the router matches paths that
+ * way too; "/administrator" is not "/admin". Read as the router reads it: percent escapes decoded
+ * ("/%61dmin" is /admin to the router) and extra leading slashes ignored.
+ */
+export function isWebOnlyPath(pathname: string): boolean {
+  let path = pathname
+  try {
+    path = decodeURIComponent(pathname)
+  } catch {
+    // A broken escape: the router cannot decode it either, so it is tested as written.
+  }
+  return /^\/+(admin|hq|kiosk|prototip)(\/|$)/i.test(path)
 }
 
 /**

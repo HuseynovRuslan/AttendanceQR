@@ -16,6 +16,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useFeatureEnabled } from '../branding/BrandingContext'
 import { COMPANY_FEATURE, useCompanyFeature } from '../lib/companyFeatures'
 import { getDeviceFingerprint } from '../lib/device'
+import { isIosApp } from '../lib/host'
 import { avatarIsStale, dropAvatar, putAvatar } from '../lib/avatar'
 import { fmtDayMonth } from '../lib/format'
 import { Avatar } from '../components/Avatar'
@@ -80,7 +81,8 @@ export function MenuPage() {
   // screen, which must not wait on anything it does not need.
   const [panelToo, setPanelToo] = useState(false)
   useEffect(() => {
-    if (role !== 'Employee') return
+    // The iPhone app has no panel (P-071), so there is nothing for the answer to open.
+    if (role !== 'Employee' || isIosApp()) return
     let live = true
     void getMyAccess()
       .then((r) => { if (live && r.status === 200 && r.data && 'panel' in r.data) setPanelToo(r.data.panel) })
@@ -258,11 +260,12 @@ export function MenuPage() {
 
       <div className="divide-y divide-slate-100 overflow-hidden rounded-3xl border border-slate-100 bg-white shadow-sm">
         {/* Staff who also run the panel (admin/manager) get a way back — mirror of the sidebar's
-            "İşçi rejimi" link. Plain employees never see this row. */}
-        {(role === 'Admin' || role === 'Manager') && (
+            "İşçi rejimi" link. Plain employees never see this row. The iPhone app is the employee app
+            only (P-071): the panel stays on the web, so neither row appears there. */}
+        {!isIosApp() && (role === 'Admin' || role === 'Manager') && (
           <MenuRow to="/admin" Icon={IconChart} label="Admin panel" />
         )}
-        {role === 'Employee' && panelToo && (
+        {!isIosApp() && role === 'Employee' && panelToo && (
           <MenuRow to="/admin" Icon={IconChart} label="İdarəetmə paneli" />
         )}
         {/* Only for workers an admin has marked as field workers — a plain office employee never sees it. */}

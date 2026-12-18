@@ -12,7 +12,7 @@
  * «unknown» when that is nothing. Unknown is also the answer from a browser and from an app built before this existed.
  */
 import { registerPlugin } from '@capacitor/core'
-import { isNativeApp } from './host'
+import { isIosApp, isNativeApp } from './host'
 
 interface MockLocationPlugin {
   check(): Promise<{ mock: boolean | null }>
@@ -25,7 +25,9 @@ const ANSWER_MS = 400
 
 /** true: a mock-location app supplied the newest position. false: it did not. null: nobody can say. */
 export async function mockLocationNow(): Promise<boolean | null> {
-  if (!isNativeApp()) return null
+  // The MockLocation plugin exists only in the Android app. On iOS there is nothing to ask, so the
+  // answer is «unknown» at once rather than a «not implemented» rejection on every scan.
+  if (!isNativeApp() || isIosApp()) return null
   try {
     const answer = await Promise.race([
       MockLocation.check(),

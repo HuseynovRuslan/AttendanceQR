@@ -15,7 +15,7 @@ import { AdminIndexRedirect } from './components/AdminIndexRedirect'
 import { HomeRedirect } from './components/HomeRedirect'
 import { useAuth } from './auth/AuthContext'
 import { getImpersonation } from './api/client'
-import { isNativeApp, isOperatorHost } from './lib/host'
+import { isIosApp, isNativeApp, isOperatorHost, isWebOnlyPath } from './lib/host'
 import { LoginPage } from './pages/LoginPage'
 import { ActivatePage } from './pages/ActivatePage'
 import { ForgotPinPage } from './pages/ForgotPinPage'
@@ -201,6 +201,8 @@ export default function App() {
 
 function AppRoutes() {
   const { isAuthenticated } = useAuth()
+  // Read before any early return below: hooks must run in the same order on every render.
+  const { pathname } = useLocation()
 
   // The operator console is a wholly separate surface on admin.qrlog.az — not a screen inside any
   // company. While the operator is impersonating a tenant admin they hold a TENANT token, so fall
@@ -208,6 +210,13 @@ function AppRoutes() {
   if (isOperatorHost()) {
     if (!isAuthenticated) return <OperatorLoginPage />
     if (!getImpersonation()) return <OperatorRoutes />
+  }
+
+  // iPhone app: a web-only address goes to the employee home. /home never leads back to one of these
+  // (roleHome is /home there, and ProtectedRoute stops an impersonation session instead of sending it
+  // to /admin), so this cannot loop. An Admin or Manager still uses every employee screen.
+  if (isIosApp() && isWebOnlyPath(pathname)) {
+    return <Navigate to="/home" replace />
   }
 
   return (

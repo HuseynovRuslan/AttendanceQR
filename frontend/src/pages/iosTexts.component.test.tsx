@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// What an iPhone app user reads on the help and notice screens: the app's own settings («Ayarlar → QRLog»), never
+// Chrome, Safari, an address bar or a private tab. The same screens on the web stay word for word as they were.
+import { cleanup, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const device = vi.hoisted(() => ({ platform: 'web' as 'web' | 'android' | 'ios' }))
+vi.mock('@capacitor/core', async (original) => ({
+  ...(await original<typeof import('@capacitor/core')>()),
+  Capacitor: { isNativePlatform: () => device.platform !== 'web', getPlatform: () => device.platform },
+}))
+
+import { CameraHelp } from '../components/CameraHelp'
+import { GpsHelp } from '../components/GpsHelp'
+import { PreciseLocationHelp } from '../components/PreciseLocationHelp'
+import { PrivacyPage } from './PrivacyPage'
+import { deviceRefusalCopy } from '../lib/deviceRefusal'
+
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
+const realUa = navigator.userAgent
+const BROWSER_WORDS = /Chrome|Safari|Samsung Internet|[Bb]rauzer|[Üü]nvan sətr|Vebsayt|sayta|gizli rejim|Tətbiqlər →/
+
+function asIphoneApp() {
+  device.platform = 'ios'
+  Object.defineProperty(navigator, 'userAgent', { value: IPHONE_UA, configurable: true })
+}
+
+beforeEach(() => {
+  device.platform = 'web'
+  Object.defineProperty(navigator, 'userAgent', { value: realUa, configurable: true })
+})
+afterEach(() => cleanup())
+
+const text = () => document.body.textContent ?? ''
+
+describe('camera help in the iPhone app', () => {
+  it('a refused camera points at Ayarlar → QRLog, and at nothing of a browser', () => {
+    asIphoneApp()
+    render(<CameraHelp kind="denied" onRetry={() => {}} />)
+    expect(text()).toContain('Ayarlar → QRLog → «Kamera»')
+    expect(text()).not.toMatch(BROWSER_WORDS)
+  })
+
+  it('an unexplained failure offers the app permission and freeing the camera, not another address', () => {
+    asIphoneApp()
+    for (const kind of ['unknown', 'insecure'] as const) {
+      render(<CameraHelp kind={kind} onRetry={() => {}} />)
+      expect(text()).toContain('Ayarlar → QRLog')
+      expect(text()).not.toMatch(BROWSER_WORDS)
+      expect(text()).not.toMatch(/https:\/\//)
+      cleanup()
+    }
+  })
+
+  it('Safari on an iPhone (the website) still gets the Safari steps', () => {
+    Object.defineProperty(navigator, 'userAgent', { value: IPHONE_UA, configurable: true })
+    render(<CameraHelp kind="denied" onRetry={() => {}} />)
+    expect(text()).toContain('Safari')
+  })
+})
+
+describe('location help in the iPhone app', () => {
+  it('a refused location points at Ayarlar → QRLog → Məkan', () => {
+    asIphoneApp()
+    render(<GpsHelp kind="denied" onRetry={() => {}} />)
+    expect(text()).toContain('Ayarlar → QRLog → Məkan')
+    expect(text()).not.toMatch(BROWSER_WORDS)
+  })
+
+  it('a blurred location points at the app’s own «Dəqiq Məkan» switch', () => {
+    asIphoneApp()
+    render(<PreciseLocationHelp />)
+    // «Ayarlar», as in every other iPhone text (camera, location), not «Parametrlər».
+    expect(text()).toMatch(/^.*Ayarlar.*QRLog.*Məkan.*«Dəqiq Məkan»/s)
+    expect(text()).not.toContain('Parametrlər')
+    expect(text()).not.toMatch(BROWSER_WORDS)
+  })
+})
+
+describe('the data notice and the device card', () => {
+  it('the iPhone app names the id it keeps itself; the website keeps «brauzer identifikatoru»', () => {
+    asIphoneApp()
+    render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+    expect(screen.getByText(/Tətbiqin bu telefonda saxladığı identifikator/)).toBeTruthy()
+    expect(text()).not.toContain('brauzer identifikatoru')
+    cleanup()
+
+    device.platform = 'web'
+    render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+    expect(screen.getByText(/Telefonunuzun brauzer identifikatoru/)).toBeTruthy()
+  })
+
+  it('a phone that kept coming back as new: no private-tab advice in the app, the old words on the web', () => {
+    asIphoneApp()
+    const app = deviceRefusalCopy('DeviceMismatch', 'DeviceBindLimit')
+    expect(app.note).toContain('Bu mənim yeni telefonumdur')
+    expect(app.note).toContain('silib yenidən quraşdırmayın')
+    expect(app.note).not.toMatch(BROWSER_WORDS)
+
+    device.platform = 'web'
+    expect(deviceRefusalCopy('DeviceMismatch', 'DeviceBindLimit').note).toContain('gizli rejimdə açmayın')
+    device.platform = 'android'
+    expect(deviceRefusalCopy('DeviceMismatch', 'DeviceBindLimit').note).toContain('gizli rejimdə açmayın')
+  })
+})

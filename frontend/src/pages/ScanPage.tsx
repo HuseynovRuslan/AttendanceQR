@@ -42,7 +42,7 @@ import {
   permissionState, POOR_ACCURACY_METERS, POSITION_BUDGET_MS, POSITION_MAX_AGE_MS,
   type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
 } from '../lib/geo'
-import { isNativeApp } from '../lib/host'
+import { isIosApp, isNativeApp } from '../lib/host'
 import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
 import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave, timingSend } from '../lib/scanTiming'
 import { ScanTimingPanel } from '../components/ScanTimingPanel'
@@ -2383,7 +2383,9 @@ export function ScanPage() {
         {showCamera && geo.kind === 'ready' && geo.accuracy > POOR_ACCURACY_METERS && (
           <div className="w-full max-w-sm rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-xs font-medium text-amber-200 backdrop-blur-md">
             {looksApproximate(geo.accuracy)
-              ? <>Telefonda «dəqiq məkan» söndürülüb (±{geo.accuracy} m) — skan rədd edilə bilər. Parametrlər → Tətbiqlər → Chrome → İcazələr → Məkan.</>
+              ? <>Telefonda «dəqiq məkan» söndürülüb (±{geo.accuracy} m) — skan rədd edilə bilər. {isIosApp()
+                ? 'Ayarlar → QRLog → Məkan → «Dəqiq Məkan».'
+                : 'Parametrlər → Tətbiqlər → Chrome → İcazələr → Məkan.'}</>
               : <>GPS dəqiqliyi zəifdir (±{geo.accuracy} m). Skan işləyəcək, amma açıq yerdə daha dəqiq olar.</>}
           </div>
         )}
@@ -3041,7 +3043,10 @@ function locationCard(distance: number | null | undefined, accuracy?: number): C
     title: 'Yeriniz təsdiqlənmədi',
     detail: parts.join(' · '),
     note: looksApproximate(accuracy)
-      ? 'Telefonda «dəqiq məkan» söndürülüb: Parametrlər → Tətbiqlər → Chrome → İcazələr → Məkan → «Dəqiq məkandan istifadə». Açıq havada gözləmək kömək etmir.'
+      // On the iPhone app the switch is in the app's own settings; there is no Chrome there.
+      ? isIosApp()
+        ? 'Telefonda «dəqiq məkan» söndürülüb: Ayarlar → QRLog → Məkan → «Dəqiq Məkan». Açıq havada gözləmək kömək etmir.'
+        : 'Telefonda «dəqiq məkan» söndürülüb: Parametrlər → Tətbiqlər → Chrome → İcazələr → Məkan → «Dəqiq məkandan istifadə». Açıq havada gözləmək kömək etmir.'
       : vague
       ? 'Telefon yerinizi dəqiq tapa bilmir. Açıq havaya çıxın, 10–15 saniyə gözləyin, sonra yenidən cəhd edin.'
       : 'İş yerindəsinizsə, açıq yerə çıxıb yenidən cəhd edin. Yenə alınmasa, rəhbərinizə bildirin — filialın xəritədəki yeri düzəldilməlidir.',

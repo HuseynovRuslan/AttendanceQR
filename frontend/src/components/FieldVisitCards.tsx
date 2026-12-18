@@ -4,6 +4,7 @@ import { checkInFieldVisit, type MyFieldVisit } from '../api/fieldVisits'
 import { FieldCheckoutSheet } from './FieldCheckoutSheet'
 import { applyPendingTicks } from '../lib/pendingTicks'
 import { getPosition } from '../lib/geo'
+import { isIosApp } from '../lib/host'
 import { fmtTime } from '../lib/format'
 import { IconCheck, IconLogout, IconMapPin } from './icons'
 
@@ -14,6 +15,11 @@ const GEO_MSG: Record<string, string> = {
   timeout: 'GPS gec cavab verdi — yenidən cəhd edin',
   unsupported: 'Bu cihaz GPS-i dəstəkləmir',
 }
+
+// The iPhone app has no browser to send people to: the permission is the app's own, under its name in Settings
+// (the same place GpsHelp shows).
+const IOS_DENIED = 'GPS icazəsi bağlıdır — Ayarlar → QRLog → Məkan → «Tətbiqdən istifadə edərkən»'
+const geoText = (kind: string) => (kind === 'denied' && isIosApp() ? IOS_DENIED : GEO_MSG[kind]) ?? 'GPS alınmadı'
 
 /** Most time-sensitive first: an open checkout on top, done work at the bottom. */
 const ORDER: Record<string, number> = { CheckedIn: 0, Assigned: 1, Completed: 2 }
@@ -73,7 +79,7 @@ export function FieldVisitCards({
     try {
       const geo = await getPosition()
       if (!geo.ok) {
-        setMsg((m) => ({ ...m, [v.id]: { kind: 'err', text: GEO_MSG[geo.kind] ?? 'GPS alınmadı' } }))
+        setMsg((m) => ({ ...m, [v.id]: { kind: 'err', text: geoText(geo.kind) } }))
         return
       }
       const body = { latitude: geo.coords.latitude, longitude: geo.coords.longitude, photoBase64: null }

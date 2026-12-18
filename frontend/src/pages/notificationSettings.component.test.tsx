@@ -40,7 +40,7 @@ vi.mock('../lib/push', () => ({
   sendTestPush: async () => ({ reached: 1, transient: false }),
   TEST_PUSH_TRANSIENT: 'Müvəqqəti xəta — bir azdan yenidən yoxlayın',
 }))
-vi.mock('../lib/host', () => ({ isNativeApp: () => false }))
+vi.mock('../lib/host', () => ({ isNativeApp: () => false, isIosApp: () => false }))
 
 const TYPES = [
   { key: 'attendance.check_in', label: 'İşə giriş', description: 'İşçi giriş etdikdə bildiriş alın.', enabled: false },

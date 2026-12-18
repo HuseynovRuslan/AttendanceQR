@@ -12,6 +12,8 @@
  * copy matches on it; a cause this copy has never heard of falls back to the plain card for the code.
  */
 
+import { isIosApp } from './host'
+
 /** The words on the card. ScanPage adds the colour and marks it as nothing left to retry. */
 export interface DeviceRefusalCopy {
   title: string
@@ -33,7 +35,11 @@ export function deviceRefusalCopy(
       detail: 'Bu telefon son vaxtlar bir neçə dəfə yeni cihaz kimi göründü.',
       note:
         '«Bu mənim yeni telefonumdur» düyməsini basın — admin təsdiqləyəndən sonra skan edə biləcəksiniz. '
-        + 'Bundan sonra tətbiqi həmişə ana ekrandakı ikondan açın, gizli rejimdə açmayın.',
+        + (isIosApp()
+          // The iPhone app has no browser tab or private mode to warn about. What does make it a new phone
+          // for certain is deleting the app: its stored device id goes with it.
+          ? 'Tətbiqi silib yenidən quraşdırmayın: yeni quraşdırma telefonu yeni cihaz kimi göstərir.'
+          : 'Bundan sonra tətbiqi həmişə ana ekrandakı ikondan açın, gizli rejimdə açmayın.'),
       showDeviceChangeLink: true,
     }
   }

@@ -1,0 +1,10 @@
+{
+  "test": {
+    "apiOrigin": "https://api-test.qrlog.az",
+    "bundleId": "az.qrlog.app.dev"
+  },
+  "release": {
+    "apiOrigin": "https://api.qrlog.az",
+    "bundleId": "az.qrlog.app"
+  }
+}

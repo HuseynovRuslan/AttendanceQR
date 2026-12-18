@@ -9,7 +9,9 @@ vi.mock('../api/client', () => ({
   getToken: () => null,
   apiRequest: vi.fn(async () => ({ status: 200, data: null })),
 }))
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => native.on } }))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => native.on, getPlatform: () => (native.on ? 'android' : 'web') },
+}))
 vi.mock('@capacitor/push-notifications', () => ({
   PushNotifications: {
     addListener: vi.fn(async (name: string, fn: (arg: unknown) => void) => {

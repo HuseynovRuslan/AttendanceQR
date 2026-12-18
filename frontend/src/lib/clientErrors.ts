@@ -9,7 +9,7 @@
  */
 import { apiRequest, getToken } from '../api/client'
 import { platform } from './geo'
-import { isNativeApp } from './host'
+import { isIosApp, isNativeApp } from './host'
 import { phoneFacts } from './lite'
 
 const MAX_PER_LOAD = 5
@@ -42,7 +42,9 @@ export function reportClientError(error: unknown, where?: string): void {
         timeoutMs: 10_000,
         body: {
           build: typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev',
-          platform: isNativeApp() ? 'android-app' : platform(),
+          // The iPhone app and the Android app are told apart: both are "native", and an error that only
+          // one of them has must not be filed under the other.
+          platform: isIosApp() ? 'ios-app' : isNativeApp() ? 'android-app' : platform(),
           ...facts,
           message,
           ...(stack ? { stack } : {}),

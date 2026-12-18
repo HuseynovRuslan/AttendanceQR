@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isStandalone } from '../lib/device'
+import { isIosApp } from '../lib/host'
 import { canInstall, onInstallAvailability, promptInstall } from '../lib/installPrompt'
 
 const DISMISS_KEY = 'attendanceqr.installHintDismissed'
@@ -18,6 +19,9 @@ function snoozed(): boolean {
 /** Whether the install nudge is currently active (not installed, not snoozed). Lets the home decide
  *  synchronously — with no first-render flash — to show at most one nudge at a time. */
 export function installNudgeActive(): boolean {
+  // The iPhone app IS the installed app — there is no home-screen step left to ask for, and its storage is
+  // the app's own. isStandalone() cannot see that (WKWebView is not display-mode standalone), so ask directly.
+  if (isIosApp()) return false
   return !isStandalone() && !snoozed()
 }
 
@@ -28,7 +32,7 @@ export function installNudgeActive(): boolean {
  * triggers the "Cihaz uyğun deyil" churn. Shown only when NOT already installed, and dismissible.
  */
 export function InstallHint({ onShown }: { onShown?: (shown: boolean) => void } = {}) {
-  const [hidden, setHidden] = useState(() => isStandalone() || snoozed())
+  const [hidden, setHidden] = useState(() => isIosApp() || isStandalone() || snoozed())
   // Chromium can install in one tap; availability arrives asynchronously, so track it.
   const [installable, setInstallable] = useState(canInstall)
   const [busy, setBusy] = useState(false)

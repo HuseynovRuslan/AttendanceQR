@@ -1,5 +1,5 @@
 import { platform, type GeoFailKind } from '../lib/geo'
-import { isNativeApp } from '../lib/host'
+import { isIosApp, isNativeApp } from '../lib/host'
 
 // "Turn on GPS" is three separate switches, and employees hunt for the wrong one: the phone's global
 // location toggle, the browser app's own OS permission (the one everybody misses), and the per-site
@@ -29,6 +29,13 @@ const STEPS: Record<ReturnType<typeof platform>, Step[]> = {
 const APP_STEPS: Step[] = [
   STEPS.android[0],
   { title: 'Tətbiqin icazəsi', body: 'Ayarlar → Tətbiqlər → QRLog → İcazələr → Məkan → «Tətbiq istifadə edilərkən», «Dəqiq məkandan istifadə» açıq.' },
+]
+
+// The iPhone app: the same idea as above — the permission belongs to the app, there is no Safari and no
+// address bar to look at — in the place iOS keeps it.
+const IOS_APP_STEPS: Step[] = [
+  STEPS.ios[0],
+  { title: 'Tətbiqin icazəsi', body: 'Ayarlar → QRLog → Məkan → «Tətbiqdən istifadə edərkən» seçin, «Dəqiq Məkan» açıq olsun.' },
 ]
 
 // The trap behind most repeat refusals. Android and Chrome both ask with a «this time» choice, and that
@@ -70,11 +77,14 @@ const HEADLINE: Record<GeoFailKind, { title: string; detail: string }> = {
 
 export function GpsHelp({ kind, onRetry, busy }: { kind: GeoFailKind; onRetry: () => void; busy?: boolean }) {
   const os = platform()
-  const all = isNativeApp() ? APP_STEPS : STEPS[os]
+  const ios = isIosApp()
+  const all = ios ? IOS_APP_STEPS : isNativeApp() ? APP_STEPS : STEPS[os]
   // Without a signal there is one switch worth checking; the permissions have already been given.
   const steps = kind === 'timeout' ? all.slice(0, 1) : all
   const highlight = highlightFor(kind, os)
-  const { title, detail } = HEADLINE[kind]
+  const { title, detail: baseDetail } = HEADLINE[kind]
+  // «Brauzer bu sayta…» is wrong inside the iPhone app: there it is the app that was refused.
+  const detail = ios && kind === 'denied' ? 'Telefon QRLog tətbiqinə məkanı vermir. Aşağıdakı vurğulanmış addımı yoxlayın.' : baseDetail
 
   return (
     <div className="w-full max-w-sm rounded-2xl bg-slate-800 p-5 shadow-lg">

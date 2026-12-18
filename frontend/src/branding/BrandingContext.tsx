@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { getTenantBranding, type TenantBranding } from '../api/tenant'
 import { applyAccent } from './accent'
+import { isIosApp } from '../lib/host'
 
 const BrandingContext = createContext<TenantBranding>({ displayName: '', color: null, logoUrl: null, disabledFeatures: [] })
 
@@ -21,6 +22,9 @@ const QRLOG_LOGO = '/brand/qrlog.svg'
  * display name (and would correct the rare tenant that isn't QRLog).
  */
 function guessBranding(): TenantBranding {
+  // The iPhone app opens from capacitor://localhost, which looks like a non-tenant host — but it is the
+  // QRLog product app, exactly like app.qrlog.az, so it carries the QRLog brand rather than the default.
+  if (isIosApp()) return { displayName: '', color: '#1E70C8', logoUrl: QRLOG_LOGO, disabledFeatures: [] }
   const label = (typeof location !== 'undefined' ? location.hostname.split('.')[0] : '').toLowerCase()
   // The guess can't know a tenant's plan yet, so it assumes every feature on — the API call below
   // fills in the real disabled list. Worst case a hidden menu item flickers in for a moment.

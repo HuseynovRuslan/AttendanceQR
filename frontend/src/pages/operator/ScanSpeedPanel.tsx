@@ -99,7 +99,7 @@ export function ScanSpeedPanel() {
             title="Telefon modelinə görə (ən çox skan edənlər)"
             head={['Telefon', 'Skan', 'P50', 'P95', 'Şəkilsiz']}
             rows={data.byPhone.map((p) => [
-              `${p.model}${p.os ? ` · ${p.os}` : ''}${p.platform === 'android-app' ? ' · tətbiq' : ''}`,
+              `${p.model}${p.os ? ` · ${p.os}` : ''}${p.platform === 'android-app' ? ' · tətbiq' : p.platform === 'ios-app' ? ' · iPhone tətbiqi' : ''}`,
               String(p.count), ms(p.p50), ms(p.p95), p.noPhoto > 0 ? String(p.noPhoto) : '—',
             ])}
           />

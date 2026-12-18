@@ -1,4 +1,5 @@
 import { platform, type Platform } from '../lib/geo'
+import { isIosApp } from '../lib/host'
 
 /**
  * What to do when the camera will not open.
@@ -476,8 +477,34 @@ type Headline = {
   title: string
   detail: string
   /** Which remedies to show, in order. Empty means the picture and the text are the whole answer. */
-  steps: StepId[]
+  steps: ShownStep[]
   note?: string
+}
+
+/** A step shown only in the iPhone app — see iosAppHeadline. It has no picture: the pictures draw a browser. */
+type ShownStep = StepId | 'iosapp'
+
+// The iPhone app has no address bar, no Safari and no «open in browser»: the camera permission belongs to
+// the app itself, under its own name in Settings. So the browser remedies are replaced, not reworded.
+const IOS_APP_STEP: Step = {
+  title: 'Tətbiqin icazəsi',
+  body: 'Ayarlar → QRLog → «Kamera»nı açın, sonra tətbiqə qayıdıb yenidən skan edin.',
+}
+
+function iosAppHeadline(kind: CameraFailKind, base: Headline): Headline {
+  if (kind === 'denied') {
+    return { ...base, detail: 'Telefon QRLog tətbiqinə kameranı vermir. Aşağıdakı addımı yoxlayın.', steps: ['iosapp'] }
+  }
+  // 'insecure' cannot be fixed by opening another address inside the app; treat it as an unknown cause.
+  if (kind === 'insecure' || kind === 'unknown') {
+    return {
+      title: 'Kamera açılmadı',
+      detail: 'Səbəbi dəqiq müəyyən etmək mümkün olmadı. Aşağıdakı iki ehtimalı sıra ilə yoxlayın.',
+      steps: ['iosapp', 'restart'],
+      note: CREW_NOTE,
+    }
+  }
+  return base
 }
 
 function headline(kind: CameraFailKind): Headline {
@@ -529,7 +556,8 @@ function headline(kind: CameraFailKind): Headline {
 
 export function CameraHelp({ kind, onRetry }: { kind: CameraFailKind; onRetry: () => void }) {
   const os = platform()
-  const { title, detail, steps, note } = headline(kind)
+  const base = headline(kind)
+  const { title, detail, steps, note } = isIosApp() ? iosAppHeadline(kind, base) : base
   // With a named cause the first remedy is the one to try; with an unknown cause there is no first,
   // and highlighting one would be the same guess this screen exists to stop making.
   const highlight = kind === 'unknown' ? -1 : 0
@@ -545,7 +573,7 @@ export function CameraHelp({ kind, onRetry }: { kind: CameraFailKind; onRetry: (
       {steps.length > 0 && (
         <ol className="mt-5 space-y-2.5">
           {steps.map((id, i) => {
-            const step = STEPS[os][id]
+            const step = id === 'iosapp' ? IOS_APP_STEP : STEPS[os][id]
             const on = i === highlight
             return (
               <li
@@ -567,7 +595,7 @@ export function CameraHelp({ kind, onRetry }: { kind: CameraFailKind; onRetry: (
                   </span>
                 </div>
                 <p className="mt-1.5 pl-8 text-sm leading-relaxed text-slate-400">{step.body}</p>
-                {art(id, os)}
+                {id === 'iosapp' ? null : art(id, os)}
               </li>
             )
           })}
