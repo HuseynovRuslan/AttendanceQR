@@ -1,0 +1,150 @@
+name: QRLog Test internal archive draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Reviewed full commit SHA on release/ios-capacitor
+        required: true
+        type: string
+      build_number:
+        description: New QRLog Test build number
+        required: true
+        type: string
+      latest_build:
+        description: Latest confirmed App Store Connect build number (0 if none)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qrlog-internal-ios
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: frontend
+    shell: bash
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  REQUESTED_SHA: ${{ inputs.sha }}
+  BUILD_NUMBER: ${{ inputs.build_number }}
+  LATEST_BUILD: ${{ inputs.latest_build }}
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'HuseynovRuslan/AttendanceQR' &&
+      github.ref == 'refs/heads/release/ios-capacitor' &&
+      github.sha == inputs.sha
+    runs-on: macos-26
+    timeout-minutes: 45
+    outputs:
+      manifest: ${{ steps.pack.outputs.manifest }}
+      artifact: ${{ steps.resources.outputs.artifact-id }}
+    steps:
+      - name: Reject unexpected input before checkout
+        working-directory: .
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/release/ios-capacitor ]]
+          [[ "$GITHUB_REPOSITORY" == HuseynovRuslan/AttendanceQR ]]
+          [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ && "$REQUESTED_SHA" == "$GITHUB_SHA" ]]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check Xcode export options, reviewed lock, branch and build
+        run: |
+          python3 -B scripts/ios_preflight.py
+          python3 -B scripts/test_ios_unsigned.py
+          python3 -B scripts/test_ios_signing.py
+          plutil -lint ios/App/App/Info.plist ios/App/App/PrivacyInfo.xcprivacy ios/App/App.xcodeproj/project.pbxproj
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test iOS guards without loading local env files
+        run: |
+          node -e "
+            import('vitest/node').then(async ({startVitest}) => {
+              const tests = ['scripts/', 'src/lib/iosApp.test.ts', 'src/appRoutesIos.component.test.tsx',
+                             'src/pages/iosLogin.component.test.tsx', 'src/pages/helpChatIos.component.test.tsx']
+              const ctx = await startVitest('test', tests, {run: true, watch: false, maxWorkers: 1}, {envDir: false})
+              await ctx.close()
+            })
+          "
+
+      - name: Build the bundled test profile
+        run: npm run build:ios:test
+
+      - name: Verify Capacitor, compile without signing and check the app
+        run: python3 scripts/ios-unsigned.py
+
+      - name: Seal verified unsigned generated resources
+        id: pack
+        run: python3 -B scripts/ios_resources.py pack
+
+      - name: Transfer only the unsigned web resources to this run
+        id: resources
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-web-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resources.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  internal:
+    needs: verify
+    # Phase 4A hard stop. Separate review and explicit authorization required for activation.
+    if: ${{ false && needs.verify.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    environment: ios-test
+    env:
+      MANIFEST_SHA256: ${{ needs.verify.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require both outputs before downloading
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Fetch by immutable artifact ID from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff
+          merge-multiple: true
+
+      - name: Verify resources and resolve reviewed SwiftPM dependencies before key access
+        run: python3 -B scripts/ios_macos.py prepare
+
+      - name: Verify identity, archive, inspect and export locally
+        env:
+          IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+          IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          IOS_TEST_PROFILE_BASE64: ${{ secrets.IOS_TEST_PROFILE_BASE64 }}
+        run: python3 -B scripts/ios_macos.py export
+
+      - name: Remove temporary signing material and products
+        if: always()
+        run: python3 -B scripts/ios_macos.py cleanup
