@@ -2,3 +2,5 @@
 # copied to the server, every one of them dies with "bad interpreter: no such file or directory" —
 # and the workaround (sed -i on the server) leaves the working tree dirty so the next git pull fails.
 *.sh text eol=lf
+
+frontend/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved text eol=lf
