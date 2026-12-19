@@ -65,6 +65,7 @@ jobs:
           python3 -B scripts/ios_preflight.py
           python3 -B scripts/test_ios_unsigned.py
           python3 -B scripts/test_ios_signing.py
+          python3 -B scripts/test_ios_delivery.py
           plutil -lint ios/App/App/Info.plist ios/App/App/PrivacyInfo.xcprivacy ios/App/App.xcodeproj/project.pbxproj
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -90,7 +91,7 @@ jobs:
         run: npm run build:ios:test
 
       - name: Verify Capacitor, compile without signing and check the app
-        run: python3 scripts/ios-unsigned.py
+        run: python3 -B scripts/ios-unsigned.py
 
       - name: Seal verified unsigned generated resources
         id: pack
