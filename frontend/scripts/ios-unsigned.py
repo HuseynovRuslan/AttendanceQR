@@ -194,7 +194,7 @@ def check_sdk_manifests(app):
             require(isinstance(plistlib.loads(regular(path)), dict), f"Invalid {sdk} SDK manifest")
 
 
-def check_product(app, expected):
+def check_common_product(app, expected):
     info = plistlib.loads(regular(app / "Info.plist"))
     require(info["CFBundleIdentifier"] == APP_ID,
             "Product identity mismatch")
@@ -208,9 +208,14 @@ def check_product(app, expected):
             "Product privacy manifest mismatch")
     check_sdk_manifests(app)
     require(info["CFBundleExecutable"] == "App" and (app / "App").is_file(), "Missing app executable")
-    require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(),
-            "Unexpected signing output")
     check_copy(app, expected)
+    return info
+
+
+def check_product(app, expected):
+    check_common_product(app, expected)
+    for path in (app / "_CodeSignature", app / "embedded.mobileprovision"):
+        require(not path.exists() and not path.is_symlink(), "Unexpected signing output")
 
 
 def build_settings(project, temp, configuration):
