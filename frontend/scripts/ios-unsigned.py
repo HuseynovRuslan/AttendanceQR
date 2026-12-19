@@ -1,16 +1,17 @@
 """Unsigned, test-only Capacitor build. Run from frontend on a clean macOS runner."""
-import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
-import subprocess
+from tempfile import TemporaryDirectory
 import sys
 from xml.etree import ElementTree
 
+import ios_preflight as gate
+from ios_preflight import PROJECT, digest, regular, require, run
+
 IOS = Path("ios")
-PROJECT = IOS / "App/App.xcodeproj"
 TARGET = IOS / "App/App"
 PACKAGE = "App/CapApp-SPM/Package.swift"
 PBX = "App/App.xcodeproj/project.pbxproj"
@@ -43,30 +44,6 @@ SOURCES = (
     "App/App/Assets.xcassets/AppIcon.appiconset/Contents.json",
     ICON, INTRO, "winter-start.js",
 )
-
-
-def require(ok, message):
-    if not ok:
-        raise SystemExit(message)
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def regular(path):
-    require(path.is_file(), f"Missing file: {path.name}")
-    require(not any(p.is_symlink() for p in (path, *path.parents)), "Unexpected symbolic link")
-    require(path.stat().st_nlink == 1, "Unexpected hard link")
-    return path.read_bytes()
-
-
-def run(label, *args, **options):
-    # Neither xcodebuild settings nor compiler output belongs in public logs.
-    print(label, flush=True)
-    result = subprocess.run(args, capture_output=True, **options)
-    require(result.returncode == 0, f"{label} failed (exit {result.returncode})")
-    return result.stdout
 
 
 def web_hashes(root):
@@ -182,6 +159,17 @@ def tracked_sources():
     return {path: digest(regular(path)) for path in paths}
 
 
+def reviewed_source():
+    check_sources(IOS)
+    require(digest(regular(IOS / PBX).replace(b"\r\n", b"\n")) == gate.PBX_SHA256,
+            "App build phases or settings need review")
+    gate.validate_lock(regular(gate.LOCK))
+    tracked = tracked_sources()
+    require(set(tracked) == {IOS / name for name in (*SOURCES, ".gitignore")} | {gate.LOCK},
+            "Unreviewed native sources or missing tracked lock")
+    return tracked
+
+
 def check_sdk_manifests(app):
     # The app manifest cannot stand in for either of these SwiftPM dependencies.
     for sdk in ("Capacitor", "Cordova"):
@@ -230,16 +218,25 @@ def build_settings(project, temp, configuration):
     return args, settings
 
 
-def compile_app(temp, expected):
-    project = ["xcodebuild", "-project", str(PROJECT)]
-    listing = json.loads(run("Discover Xcode scheme", *project, "-list", "-json"))["project"]
-    require("App" in listing["schemes"] and "App" in listing["targets"], "Missing App scheme or target")
+def compile_app(temp, expected, before):
+    require(reviewed_source() == before, "Native inputs changed during sync")
+    packages = temp / "packages"
+    project = ["xcodebuild", "-project", str(PROJECT), "-clonedSourcePackagesDirPath", str(packages),
+               *gate.PACKAGE_FLAGS]
+    run("Resolve only the reviewed SwiftPM lock", *project, "-resolvePackageDependencies",
+        "-scheme", "App", "-derivedDataPath", str(temp / "DerivedData"), "CODE_SIGNING_ALLOWED=NO")
+    gate.verify_checkout(packages)
+    # Both queries require the App scheme and exactly one App target.
     build_settings(project, temp, "Debug")
     args, settings = build_settings(project, temp, "Release")
     app = Path(settings["TARGET_BUILD_DIR"]) / "App.app"
     require(app.resolve().is_relative_to((temp / "DerivedData").resolve()) and not app.exists(),
             "Unexpected or stale product path")
+    require(reviewed_source() == before, "Native inputs changed before compilation")
+    gate.verify_checkout(packages)
     run("xcodebuild App (generic iOS, signing disabled)", *args, "build")
+    gate.verify_checkout(packages)
+    require(reviewed_source() == before, "Build changed native sources")
     check_product(app, expected)
     print("Verified unsigned QRLog Test for iPhone, portrait, iOS 15.4")
 
@@ -251,17 +248,16 @@ def main():
     for name in ("cli", "core", "ios"):
         package = Path("node_modules/@capacitor") / name / "package.json"
         require(json.loads(regular(package))["version"] == "8.4.2", "Unexpected Capacitor version")
-    check_sources(IOS)
-    before = tracked_sources()
+    before = reviewed_source()
     expected = web_hashes(Path("dist"))
     require(expected.get(INTRO) == INTRO_SHA and b"qrlog-winter" in regular(Path("dist/index.html")),
             "Test build missing the verified winter intro")
     expected.update({"cordova.js": digest(b""), "cordova_plugins.js": digest(b"")})
     run("cap sync ios", "node", str(CLI / "bin/capacitor"), "sync", "ios",
         env={**os.environ, "QRLOG_IOS_PROFILE": "test"})
-    require(tracked_sources() == before, "cap sync ios changed tracked native sources")
     check_copy(TARGET, expected)
-    compile_app(temp, expected)
+    with TemporaryDirectory(dir=temp) as scratch:
+        compile_app(Path(scratch), expected, before)
 
 
 if __name__ == "__main__":

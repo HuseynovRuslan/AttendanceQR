@@ -19,7 +19,7 @@ import ios_resources as transfer
 import ios_signing as signing
 import test_ios_unsigned as unsigned
 
-ci = gate.ci
+ci = transfer.ci
 TEAM = "SYNTH12345"
 OTHER = "OTHER12345"
 UUID = "11111111-2222-3333-4444-555555555555"
@@ -43,15 +43,25 @@ class Gates(unittest.TestCase):
                 gate.request({**ENV, key: value})
 
     def test_lock_is_exact(self):
-        state = {"version": "8.4.2", "revision": "a" * 40}
-        pin = {"identity": gate.PACKAGE, "kind": "remoteSourceControl", "location": gate.URL, "state": state}
-        lock = {"version": 3, "originHash": "c" * 64, "pins": [pin]}
-        self.assertEqual(gate.validate_lock(json.dumps(lock)), state["revision"])
-        for changes in ({"pins": [pin, pin]}, {"secret": "fake"}, {"pins": [{**pin, "location": "wrong"}]},
-                        {"pins": [{**pin, "state": {**state, "version": "8.4.3"}}]},
-                        {"pins": [{**pin, "state": {**state, "revision": "HEAD"}}]}):
+        data = ci.regular(gate.LOCK)
+        self.assertEqual(gate.validate_lock(data), "9b9fb0af76b2b653f6e9b999f658adc132b9ab4c")
+        pin = json.loads(data)["pins"][0]
+        for bad in (data + b" ", data.replace(b"\n", b"\r\n"), data[:-5], b'{"version":3,"version":3}',
+                    data.replace(gate.ORIGIN_HASH.encode(), b"f" * 64),
+                    data.replace(gate.REVISION.encode(), b"a" * 40), data.replace(b"8.4.2", b"8.4.3"),
+                    data.replace(gate.URL.encode(), b"https://example.invalid"),
+                    json.dumps({**json.loads(data), "pins": [pin, pin]}).encode(),
+                    json.dumps({**json.loads(data), "extra": True}).encode()):
             with self.assertRaises(SystemExit):
-                gate.validate_lock(json.dumps({**lock, **changes}))
+                gate.validate_lock(bad)
+
+    def test_invalid_lock_never_reaches_xcode(self):
+        with TemporaryDirectory() as tmp, patch.object(ci, "run") as compiler:
+            lock = Path(tmp).resolve() / "Package.resolved"
+            lock.write_bytes(b"{}")
+            with patch.object(gate, "LOCK", lock), self.assertRaises(SystemExit):
+                ci.compile_app(Path(tmp), {}, {})
+            compiler.assert_not_called()
 
     def test_project_and_export_are_scoped(self):
         source = (ci.IOS / ci.PBX).read_text()
@@ -74,33 +84,60 @@ class Gates(unittest.TestCase):
 
     def test_help_requires_internal_only(self):
         text = " ".join(map(str, ios_macos.xcode(Path("scratch"))))
-        text += " -archivePath -exportArchive -exportOptionsPlist -exportPath\n"
+        text += " -resolvePackageDependencies -archivePath -exportArchive -exportOptionsPlist -exportPath\n"
         text += "\n".join(f"{key} : {value}" for key, value in signing.export_options(TEAM, UUID).items())
         gate.check_help(text)
         for option in ("testFlightInternalTestingOnly", "app-store-connect", "-skipPackageUpdates"):
             with self.assertRaises(SystemExit):
                 gate.check_help(text.replace(option, "missing"))
 
-    def test_lock_capture_only_after_checkout_verification(self):
-        pin = {"identity": gate.PACKAGE, "kind": "remoteSourceControl", "location": gate.URL,
-               "state": {"version": gate.VERSION, "revision": "a" * 40}}
+    def test_checkout_must_stay_reviewed(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            lock = root / "Package.resolved"
-            lock.write_text(json.dumps({"version": 2, "pins": [pin]}))
-            checkout = root / "DerivedData/SourcePackages/checkouts" / gate.PACKAGE
+            checkout = root / "checkouts" / gate.PACKAGE
             checkout.mkdir(parents=True)
-            (checkout / "Package.swift").write_text("// synthetic")
-            out = root / "review-lock"
-            with patch.object(gate, "LOCK", lock), patch.object(ci, "run") as git, patch("builtins.print"):
-                git.return_value = b"b" * 40
+            manifest = checkout / "Package.swift"
+            manifest.write_bytes(b"// synthetic")
+            good = [gate.REVISION.encode(), b"8.4.2", b""]
+            with patch.object(gate, "REVIEWED_MANIFEST_SHA256", ci.digest(manifest.read_bytes())), \
+                    patch.object(gate, "run") as git, patch("builtins.print"):
+                git.side_effect = good
+                gate.verify_checkout(root)
+                for index, invalid in enumerate([b"a" * 40, b"8.4.3", b" M Package.swift"]):
+                    git.side_effect = good[:index] + [invalid]
+                    with self.assertRaises(SystemExit):
+                        gate.verify_checkout(root)
+                alternate = checkout / "Package@swift-6.swift"
+                alternate.touch()
                 with self.assertRaises(SystemExit):
-                    gate.capture(root)
-                self.assertFalse(out.exists())
-                git.side_effect = [b"a" * 40, b"8.4.2", b""]
-                gate.capture(root)
-            self.assertEqual(list(out.iterdir()), [out / lock.name])
-            self.assertEqual((out / lock.name).read_bytes(), lock.read_bytes())
+                    gate.verify_checkout(root)
+                alternate.unlink()
+                manifest.write_bytes(b"changed")
+                with self.assertRaises(SystemExit):
+                    gate.verify_checkout(root)
+
+    def test_missing_cms_trust_cannot_start_signing(self):
+        self.assertIsNone(ios_macos.APPLE_PROFILE_SIGNER_SHA256)
+        with patch.object(ios_macos, "quiet") as command, patch.object(ios_macos, "install_identity") as install:
+            with self.assertRaisesRegex(SystemExit, "CMS signer"):
+                ios_macos.export(Path("unused"))
+            command.assert_not_called()
+            install.assert_not_called()
+
+    def test_cleanup_after_security_tool_failure(self):
+        previous = Path.cwd()
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "temporary"
+            root.mkdir()
+            (root / "ios.keychain-db").touch()
+            (root / "synthetic.ipa").touch()
+            try:
+                with patch.object(ios_macos, "quiet", side_effect=SystemExit("synthetic failure")):
+                    with self.assertRaisesRegex(SystemExit, "synthetic failure"):
+                        ios_macos.cleanup(root)
+                self.assertFalse(root.exists())
+            finally:
+                os.chdir(previous)
 
     def test_cleanup_is_idempotent_and_scoped(self):
         previous = Path.cwd()
@@ -158,6 +195,22 @@ class Distribution(unittest.TestCase):
             with self.subTest(field=list(change)), self.assertRaises(SystemExit):
                 self.verify(**change)
 
+    def test_profile_allowlist_is_not_an_app_claim(self):
+        key = "keychain-access-groups"
+        wildcard = {**CLAIMS, key: [TEAM + ".*"]}
+        exact = {**CLAIMS, key: [TEAM + "." + ci.APP_ID]}
+        self.verify(Entitlements=wildcard)
+        signing.signed_entitlements(exact, wildcard, TEAM)
+        signing.signed_entitlements(CLAIMS, wildcard, TEAM)
+        signing.signed_entitlements(exact, exact, TEAM)
+        for claims, allowed in ((wildcard, wildcard), (exact, CLAIMS),
+                                ({**exact, key: [TEAM + ".other"]}, wildcard),
+                                ({**exact, key: [OTHER + "." + ci.APP_ID]}, wildcard),
+                                ({**CLAIMS, "aps-environment": "production"}, wildcard),
+                                ({**CLAIMS, "get-task-allow": True}, wildcard)):
+            with self.assertRaises(SystemExit):
+                signing.signed_entitlements(claims, allowed, TEAM)
+
     def test_entitlements(self):
         for change in ({"get-task-allow": True}, {"aps-environment": "development"},
                        {"beta-reports-active": False}, {"com.apple.developer.team-identifier": OTHER},
@@ -189,7 +242,7 @@ class Product(unittest.TestCase):
         target_patch = patch.object(ci, "TARGET", self.target)
         target_patch.start()
         self.addCleanup(target_patch.stop)
-        self.args = (self.expected, "2", TEAM, CERT, PROFILE)
+        self.args = (self.expected, "2", TEAM, CERT, PROFILE, CLAIMS)
         self.scope = transfer.context(ENV)
 
     def signed(self):
@@ -247,6 +300,18 @@ class Product(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 signing.signed_product(self.app, *self.args, self.inspect)
             path.write_bytes(original)
+
+    def test_rehearsal_does_not_impersonate_dispatch(self):
+        env = {**ENV, "GITHUB_EVENT_NAME": "push"}
+        with self.assertRaises(SystemExit):
+            transfer.context(env)
+        with self.assertRaises(SystemExit):
+            transfer.rehearsal_context(ENV)
+        scope = transfer.rehearsal_context(env)
+        before = set(self.temp.iterdir())
+        with patch("builtins.print"):
+            transfer.rehearse(self.app, self.web, self.temp, scope)
+        self.assertEqual(set(self.temp.iterdir()), before)
 
     def test_resource_transfer(self):
         path = self.temp / "resources.zip"

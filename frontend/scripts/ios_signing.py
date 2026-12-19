@@ -5,8 +5,8 @@ import plistlib
 import re
 from zipfile import ZipFile
 
-from ios_preflight import ci, require
-from ios_resources import checked_entries, resources
+from ios_preflight import require
+from ios_resources import checked_entries, ci, resources
 
 
 @dataclass(frozen=True)
@@ -20,15 +20,29 @@ class Identity:
     private_key_matches: bool
 
 
-def entitlements(values, team):
+def profile_entitlements(values, team):
     identifier = team + "." + ci.APP_ID
     require(values.get("application-identifier") == identifier
             and values.get("com.apple.developer.team-identifier") == team
             and values.get("get-task-allow") is False and values.get("beta-reports-active") is True
-            and values.get("keychain-access-groups", [identifier]) == [identifier]
+            and ("keychain-access-groups" not in values
+                 or values["keychain-access-groups"] in ([identifier], [team + ".*"]))
             and set(values) <= {"application-identifier", "com.apple.developer.team-identifier",
                                 "get-task-allow", "beta-reports-active", "keychain-access-groups"},
             "Unexpected distribution entitlements")
+
+
+def signed_entitlements(claims, allowed, team):
+    # TN3125: a profile is an allowlist. Wildcards are never claims.
+    profile_entitlements(allowed, team)
+    require(set(claims) <= set(allowed)
+            and claims.get("application-identifier") == allowed["application-identifier"]
+            and claims.get("com.apple.developer.team-identifier") == team
+            and claims.get("beta-reports-active") is True and claims.get("get-task-allow", False) is False,
+            "Unexpected signed entitlements")
+    if "keychain-access-groups" in claims:
+        require(claims["keychain-access-groups"] == [team + "." + ci.APP_ID],
+                "Unexpected keychain entitlements")
 
 
 def validate_profile(profile, cms_verified, identity, team, now):
@@ -43,7 +57,7 @@ def validate_profile(profile, cms_verified, identity, team, now):
             and "ProvisionsAllDevices" not in profile and profile["DeveloperCertificates"] == [identity.certificate]
             and re.fullmatch(r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", profile["UUID"]),
             "Invalid App Store Connect profile")
-    entitlements(profile["Entitlements"], team)
+    profile_entitlements(profile["Entitlements"], team)
 
 
 def release_project(project, team, uuid, build):
@@ -69,7 +83,7 @@ def export_options(team, uuid):
             "testFlightInternalTestingOnly": True, "uploadSymbols": False}
 
 
-def signed_product(app, web, build, team, certificate, profile_bytes, inspect_signature):
+def signed_product(app, web, build, team, certificate, profile_bytes, allowed, inspect_signature):
     require(app.name == "App.app" and not app.is_symlink(), "Unexpected signed product")
     info = ci.check_common_product(app, web)
     require(info["CFBundleVersion"] == build and info["CFBundleShortVersionString"] == "1.0"
@@ -96,7 +110,7 @@ def signed_product(app, web, build, team, certificate, profile_bytes, inspect_si
         signer, claims = inspect_signature(path)
         require(certificate and certificate == signer, "Unexpected code signer")
         if path == app:
-            entitlements(claims, team)
+            signed_entitlements(claims, allowed, team)
         else:
             require(not claims, "Unexpected nested entitlements")
 

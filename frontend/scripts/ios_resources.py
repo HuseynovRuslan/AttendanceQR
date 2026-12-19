@@ -1,4 +1,5 @@
 """Transfer only the unsigned test web bundle and Capacitor's two generated files."""
+import importlib.util
 import io
 import json
 import os
@@ -6,9 +7,14 @@ from pathlib import Path
 import re
 import stat
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from ios_preflight import ci, require, request, unique
+from ios_preflight import REF, REPO, require, request, unique
+
+spec = importlib.util.spec_from_file_location("ios_unsigned", Path(__file__).with_name("ios-unsigned.py"))
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
 
 CONFIG = ("config.xml", "capacitor.config.json")
 EMPTY = {"cordova.js": ci.digest(b""), "cordova_plugins.js": ci.digest(b"")}
@@ -114,7 +120,34 @@ def restore(data, target, scope, checksum):
     return web
 
 
+def rehearsal_context(env):
+    require(env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_REPOSITORY"] == REPO
+            and env["GITHUB_REF"] == REF and re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"])
+            and all(re.fullmatch("[1-9][0-9]*", env[key]) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")),
+            "Invalid unsigned rehearsal context")
+    return {"purpose": "unsigned-rehearsal", "sha": env["GITHUB_SHA"],
+            "run": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"]}
+
+
+def rehearse(target, dist, temp, scope):
+    with TemporaryDirectory(dir=temp) as folder:
+        root = Path(folder).resolve()
+        bundle = root / "resources.zip"
+        checksum = pack(target, dist, bundle, scope)
+        dest = root / "restored"
+        dest.mkdir()
+        web = restore(ci.regular(bundle), dest, scope, checksum)
+        files = resources(target, web)
+        require(ci.digest(manifest_bytes(scope, files)) == checksum, "Manifest changed")
+        for name in files:
+            require(ci.regular(target / name) == ci.regular(dest / name), "Restored bytes differ")
+        print(f"Rehearsal verified {len(files)} files, manifest SHA256 {checksum}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["rehearse"]:
+        rehearse(ci.TARGET, Path("dist"), Path(os.environ["RUNNER_TEMP"]), rehearsal_context(os.environ))
+        sys.exit(0)
     require(sys.argv[1:] == ["pack"], "Expected pack")
     path = Path(os.environ["RUNNER_TEMP"]).resolve() / "resources.zip"
     checksum = pack(ci.TARGET, Path("dist"), path, context(os.environ))

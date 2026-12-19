@@ -1,5 +1,5 @@
 """Secret-free gates for the reviewed QRLog Test source and SwiftPM resolution."""
-import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,21 +7,45 @@ import re
 import subprocess
 import sys
 
-spec = importlib.util.spec_from_file_location("ios_unsigned", Path(__file__).with_name("ios-unsigned.py"))
-ci = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ci)
-require = ci.require
+PROJECT = Path("ios/App/App.xcodeproj")
 
 REPO = "HuseynovRuslan/AttendanceQR"
 REF = "refs/heads/release/ios-capacitor"
-LOCK = ci.PROJECT / "project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+LOCK = PROJECT / "project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 PACKAGE = "capacitor-swift-pm"
 URL = "https://github.com/ionic-team/capacitor-swift-pm.git"
 VERSION = "8.4.2"
-# Populate only after independent review of the unsigned run and upstream package.
-REVIEWED_LOCK_SHA256 = None
-REVIEWED_MANIFEST_SHA256 = None
+REVISION = "9b9fb0af76b2b653f6e9b999f658adc132b9ab4c"
+ORIGIN_HASH = "c176d1569c1a3baaf8036a53a4d41649b5321dca1bae6bed4360a73b511e9e1f"
+REVIEWED_LOCK_SHA256 = "8458672ad940c037428ff5f9fc829614d8ee0460a776893056cb25c1d6e66f95"
+REVIEWED_MANIFEST_SHA256 = "bfa5c86ea425693282c3ab2e5c472f2bea3093dc4e2efae3936cff33948a21a3"
+PACKAGE_FLAGS = ("-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile",
+                 "-skipPackageUpdates", "-disablePackageRepositoryCache")
 PBX_SHA256 = "41832dc7a273412db75ad34df41f14140d0fa116c93822c2aab1b128bedcbaae"
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def regular(path):
+    require(path.is_file(), f"Missing file: {path.name}")
+    require(not any(p.is_symlink() or getattr(p, 'is_junction', lambda: False)() for p in (path, *path.parents)), "Unexpected symbolic link")
+    require(path.stat().st_nlink == 1, "Unexpected hard link")
+    return path.read_bytes()
+
+
+def run(label, *args, **options):
+    # Neither xcodebuild settings nor compiler output belongs in public logs.
+    print(label, flush=True)
+    result = subprocess.run(args, capture_output=True, **options)
+    require(result.returncode == 0, f"{label} failed (exit {result.returncode})")
+    return result.stdout
 
 
 def request(env):
@@ -42,86 +66,84 @@ def unique(pairs):
 
 
 def validate_lock(data):
-    lock = json.loads(data, object_pairs_hook=unique)
-    require(type(lock["version"]) is int and lock["version"] in (2, 3)
-            and set(lock) == ({"version", "pins", "originHash"} if lock["version"] == 3 else {"version", "pins"})
-            and re.fullmatch("[0-9a-f]{64}", lock.get("originHash", "0" * 64)), "Unknown SwiftPM lock format")
-    revision = lock["pins"][0]["state"]["revision"]
-    require(re.fullmatch("[0-9a-f]{40}", revision) and int(revision, 16)
-            and lock["pins"] == [{"identity": PACKAGE, "kind": "remoteSourceControl", "location": URL,
-                                  "state": {"version": VERSION, "revision": revision}}],
-            "Unexpected SwiftPM resolution")
-    return revision
+    try:
+        lock = json.loads(data, object_pairs_hook=unique)
+    except (ValueError, UnicodeError):
+        raise SystemExit("Malformed SwiftPM lock") from None
+    pin = {"identity": PACKAGE, "kind": "remoteSourceControl", "location": URL,
+           "state": {"version": VERSION, "revision": REVISION}}
+    require(lock == {"version": 3, "originHash": ORIGIN_HASH, "pins": [pin]}, "Unexpected SwiftPM resolution")
+    require(digest(data) == REVIEWED_LOCK_SHA256, "Lock bytes differ from reviewed artifact")
+    return REVISION
 
 
-def verify_checkout(root, revision, reviewed=False):
+def verify_checkout(root):
+    validate_lock(regular(LOCK))
     checkout = root / "checkouts" / PACKAGE
-    require(not checkout.is_symlink() and checkout.is_dir(), "Missing SwiftPM checkout")
+    manifest = regular(checkout / "Package.swift")
+    require(digest(manifest) == REVIEWED_MANIFEST_SHA256 and not list(checkout.glob("Package@*.swift")),
+            "Unreviewed SwiftPM manifest")
 
     def git(*args):
-        return ci.run("Inspect local SwiftPM checkout", "git", "-C", str(checkout), *args).decode().strip()
+        return run("Inspect local SwiftPM checkout", "git", "-C", str(checkout), *args).decode().strip()
 
-    require(git("rev-parse", "HEAD") == revision and VERSION in git("tag", "--points-at", "HEAD").splitlines()
+    require(git("rev-parse", "HEAD") == REVISION and VERSION in git("tag", "--points-at", "HEAD").splitlines()
             and not git("status", "--porcelain", "--untracked-files=all", "--ignored"),
             "SwiftPM checkout does not match the locked release")
-    manifest = ci.digest(ci.regular(checkout / "Package.swift"))
-    if reviewed:
-        require(manifest == REVIEWED_MANIFEST_SHA256 and not list(checkout.glob("Package@*.swift")),
-                "Unreviewed SwiftPM manifest")
-    print(f"Verified {URL} {VERSION} {revision}, Package.swift SHA256 {manifest}")
+    print(f"Verified {URL} {VERSION} {REVISION}, Package.swift SHA256 {digest(manifest)}")
+    print("Package.resolved SHA256", REVIEWED_LOCK_SHA256)
 
 
-def capture(temp):
-    data = ci.regular(LOCK)
-    revision = validate_lock(data)
-    verify_checkout(temp / "DerivedData/SourcePackages", revision)
-    out = temp / "review-lock"
-    out.mkdir()
-    (out / "Package.resolved").write_bytes(data)
-    print("Package.resolved SHA256", ci.digest(data))
-
-
-def check_help(help_text):
-    for flag in ("-archivePath", "-exportArchive", "-exportOptionsPlist", "-exportPath",
-                 "-onlyUsePackageVersionsFromResolvedFile", "-disableAutomaticPackageResolution",
-                 "-disablePackageRepositoryCache", "-skipPackageUpdates"):
-        require(flag in help_text, "Missing Xcode option " + flag)
+def capabilities(help_text):
+    checks = {flag: flag in help_text for flag in (
+        *PACKAGE_FLAGS, "-resolvePackageDependencies", "-clonedSourcePackagesDirPath",
+        "-archivePath", "-exportArchive", "-exportOptionsPlist", "-exportPath")}
     for key, value in {"method": "app-store-connect", "destination": "export", "signingStyle": "manual",
                        "signingCertificate": "", "provisioningProfiles": "", "teamID": "",
                        "manageAppVersionAndBuildNumber": "", "uploadSymbols": "",
                        "testFlightInternalTestingOnly": ""}.items():
-        match = re.search(rf"(?ms)^\s*{key}\s*:\s*(.*?)(?=^\s*\w+\s*:|\Z)", help_text)
-        require(match and value in match[1], "Unsupported export option " + key)
+        match = re.search(rf"(?ms)^[ \t]*{key}\s*:\s*(.*?)(?=^[ \t]*\w+[ \t]*:|\Z)", help_text)
+        checks[key + ("=" + value if value else "")] = bool(match and value in match[1])
+    return checks
 
 
-def reviewed_source():
-    ci.check_sources(ci.IOS)
-    require(ci.digest(ci.regular(ci.IOS / ci.PBX).replace(b"\r\n", b"\n")) == PBX_SHA256,
-            "App build phases or settings need review")
-    files = {ci.IOS / name for name in (*ci.SOURCES, ".gitignore")} | {LOCK}
-    require(set(ci.tracked_sources()) == files, "Unreviewed native sources or missing tracked lock")
-    data = ci.regular(LOCK)
-    revision = validate_lock(data)
-    require(ci.digest(data) == REVIEWED_LOCK_SHA256 and REVIEWED_MANIFEST_SHA256,
-            "SwiftPM resolution and manifest need review")
-    return revision
+def check_help(help_text):
+    for option, supported in capabilities(help_text).items():
+        require(supported, "Missing Xcode capability " + option)
+
+
+def xcode_help():
+    result = subprocess.run(["xcodebuild", "-help"], capture_output=True)
+    require(result.returncode == 0, "Cannot check export support")
+    return (result.stdout + result.stderr).decode()
+
+
+def diagnose():
+    # A missing distribution option must not obscure the result of the unsigned build.
+    for name, ok in capabilities(xcode_help()).items():
+        print(("Supported " if ok else "::warning::Distribution blocked, missing ") + name)
+    for option in ("--help", "--version"):
+        result = subprocess.run(["xcrun", "altool", option], capture_output=True)
+        output = (result.stdout + result.stderr).decode(errors="replace")
+        if result.returncode or not output.strip() or (option == "--help" and "--upload" not in output):
+            print("::warning::Upload tool check inconclusive for altool " + option)
+        else:
+            print("Available xcrun altool " + option)
 
 
 def preflight():
     request(os.environ)
-    require(ci.run("Check exact checkout", "git", "rev-parse", "HEAD").decode().strip()
+    require(run("Check exact checkout", "git", "rev-parse", "HEAD").decode().strip()
             == os.environ["GITHUB_SHA"], "Checkout mismatch")
-    require(ci.run("Check Xcode", "xcodebuild", "-version").splitlines()[0] == b"Xcode 26.6",
+    require(run("Check Xcode", "xcodebuild", "-version").splitlines()[0] == b"Xcode 26.6",
             "Unexpected Xcode")
-    help_result = subprocess.run(["xcodebuild", "-help"], capture_output=True)
-    require(help_result.returncode == 0, "Cannot check export support")
-    check_help((help_result.stdout + help_result.stderr).decode())
-    reviewed_source()
+    check_help(xcode_help())
+    validate_lock(regular(LOCK))
 
 
 if __name__ == "__main__":
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true", "macOS runner only")
-    if sys.argv[1:] == ["capture"]:
-        capture(Path(os.environ["RUNNER_TEMP"]).resolve())
+    if sys.argv[1:] == ["diagnose"]:
+        diagnose()
     else:
         preflight()

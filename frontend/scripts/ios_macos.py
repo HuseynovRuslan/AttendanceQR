@@ -81,15 +81,14 @@ def code_inspector(temp):
 def xcode(temp):
     return ["xcodebuild", "-project", ci.PROJECT, "-scheme", "App", "-configuration", "Release",
             "-destination", "generic/platform=iOS", "-derivedDataPath", temp / "DerivedData",
-            "-clonedSourcePackagesDirPath", temp / "packages", "-disablePackageRepositoryCache",
-            "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile", "-skipPackageUpdates"]
+            "-clonedSourcePackagesDirPath", temp / "packages", *gate.PACKAGE_FLAGS]
 
 
 def prepare(temp):
     gate.preflight()
     temp.mkdir(mode=0o700)
     # A fresh project with exactly the reviewed tracked inputs. No workspace schemes, hooks or caches.
-    for source in ci.tracked_sources():
+    for source in ci.reviewed_source():
         dest = temp / source
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(ci.regular(source))
@@ -104,9 +103,7 @@ def prepare(temp):
 def verify_inputs(temp):
     ci.check_sources(ci.IOS)
     require(ci.digest(ci.regular(ci.IOS / ci.PBX)) == gate.PBX_SHA256, "Project changed")
-    lock = ci.regular(gate.LOCK)
-    require(ci.digest(lock) == gate.REVIEWED_LOCK_SHA256, "Resolved dependency changed")
-    gate.verify_checkout(temp / "packages", gate.validate_lock(lock), reviewed=True)
+    gate.verify_checkout(temp / "packages")
     # Recreate the exact manifest after resolution and before importing any key.
     web = ci.web_hashes(ci.TARGET / "public")
     files = policy.resources(ci.TARGET, web)
@@ -143,6 +140,7 @@ def install_identity(temp, password):
 
 
 def export(temp):
+    require(APPLE_PROFILE_SIGNER_SHA256 is not None, "CMS signer review required")
     p12, password, encoded = (os.environ.pop(name) for name in
                               ("IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64"))
     team = os.environ["IOS_TEAM_ID"]
@@ -166,10 +164,10 @@ def export(temp):
     verify_release(temp, team, uuid, build)
     options = temp / "ExportOptions.plist"
     options.write_bytes(plistlib.dumps(policy.export_options(team, uuid)))
-    args = (web, build, team, identity.certificate, profile_bytes, code_inspector(temp))
+    args = (web, build, team, identity.certificate, profile_bytes, profile["Entitlements"], code_inspector(temp))
     archive = temp / "App.xcarchive"
     quiet(*xcode(temp), "-archivePath", archive, "archive")
-    require(ci.digest(ci.regular(gate.LOCK)) == gate.REVIEWED_LOCK_SHA256, "Archive changed lock")
+    gate.verify_checkout(temp / "packages")
     policy.check_archive(archive, *args)
     output = temp / "export"
     quiet("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportPath", output,
@@ -184,6 +182,13 @@ def cleanup(temp):
     require(not temp.is_symlink(), "Invalid cleanup directory")
     if not temp.exists():
         return
+    try:
+        remove_credentials(temp)
+    finally:
+        shutil.rmtree(temp)
+
+
+def remove_credentials(temp):
     chain = temp / "ios.keychain-db"
     try:
         marker = temp / "installed"
@@ -201,7 +206,6 @@ def cleanup(temp):
         finally:
             if chain.exists():
                 quiet("security", "delete-keychain", chain)
-    shutil.rmtree(temp)
 
 
 def interrupt(*_):
