@@ -194,7 +194,7 @@ def remove_credentials(temp):
         marker = temp / "installed"
         if marker.exists():
             uuid = ci.regular(marker).decode()
-            require(re.fullmatch("[A-F0-9-]{36}", uuid), "Invalid cleanup marker")
+            require(policy.valid_profile_uuid(uuid), "Invalid cleanup marker")
             installed = PROFILE_DIR / (uuid + ".mobileprovision")
             if installed.exists() and installed.samefile(temp / "profile.mobileprovision"):
                 installed.unlink()

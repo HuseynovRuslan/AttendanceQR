@@ -23,6 +23,7 @@ ci = transfer.ci
 TEAM = "SYNTH12345"
 OTHER = "OTHER12345"
 UUID = "11111111-2222-3333-4444-555555555555"
+LOWER_UUID = "abcdef01-12ab-4abc-8bcd-123456789abc"
 CLAIMS = {"application-identifier": TEAM + "." + ci.APP_ID, "com.apple.developer.team-identifier": TEAM,
           "get-task-allow": False, "beta-reports-active": True}
 ENV = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": gate.REF, "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -139,6 +140,27 @@ class Gates(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_cleanup_lowercase_uuid_removes_only_the_installed_link(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = parent / "temporary"
+            root.mkdir()
+            marker = root / "installed"
+            marker.write_text(LOWER_UUID)
+            source = root / "profile.mobileprovision"
+            source.write_bytes(PROFILE)
+            installed = parent / (LOWER_UUID + ".mobileprovision")
+            os.link(source, installed)
+            with patch.object(ios_macos, "PROFILE_DIR", parent):
+                ios_macos.remove_credentials(root)
+                self.assertFalse(installed.exists())
+                installed.write_bytes(b"unrelated")
+                ios_macos.remove_credentials(root)
+                self.assertEqual(installed.read_bytes(), b"unrelated")
+                marker.write_text("-" * 36)
+                with self.assertRaises(SystemExit):
+                    ios_macos.remove_credentials(root)
+
     def test_cleanup_is_idempotent_and_scoped(self):
         previous = Path.cwd()
         with TemporaryDirectory() as directory:
@@ -172,6 +194,56 @@ class Distribution(unittest.TestCase):
 
     def verify(self, **changes):
         signing.validate_profile({**self.profile, **changes}, True, self.identity, TEAM, self.now)
+
+    def test_observed_store_profile_shape(self):
+        allowed = {**CLAIMS, "keychain-access-groups": [TEAM + ".*", "com.apple.token"]}
+        changes = dict(Platform=["iOS", "xrOS", "visionOS"], UUID=LOWER_UUID, Entitlements=allowed)
+        self.verify(**changes)
+        with self.assertRaises(SystemExit):
+            signing.validate_profile({**self.profile, **changes}, False, self.identity, TEAM, self.now)
+
+    def test_platforms_are_exact(self):
+        for valid in (["iOS"], ["iOS", "xrOS", "visionOS"], ["visionOS", "iOS", "xrOS"]):
+            self.verify(Platform=valid)
+        for bad in (None, [], "iOS", ["xrOS", "visionOS"], ["iOS", "macOS"], ["iOS", "xrOS"],
+                    ["iOS", "iOS"], ["iOS", "xrOS", "visionOS", "iOS"],
+                    ["iOS", "xrOS", "visionOS", "watchOS"], ["iOS", [], "visionOS"]):
+            with self.subTest(platform=bad), self.assertRaises(SystemExit):
+                self.verify(Platform=bad)
+
+    def test_uuid_shape_and_case_preserved(self):
+        source = (ci.IOS / ci.PBX).read_text()
+        for value in (LOWER_UUID, LOWER_UUID.upper(), LOWER_UUID.capitalize()):
+            self.verify(UUID=value)
+            project = signing.release_project(source, TEAM, value, "2")
+            self.assertIn(f'PROVISIONING_PROFILE_SPECIFIER = "{value}";', project)
+            self.assertEqual(signing.export_options(TEAM, value)["provisioningProfiles"], {ci.APP_ID: value})
+        for bad in (None, "", "-" * 36, "A" * 36, "0" * 8 + "-0000-0000-0000-" + "0" * 12,
+                    LOWER_UUID + "\n", "{" + LOWER_UUID + "}", LOWER_UUID.replace("-", ""),
+                    "z" + LOWER_UUID[1:], "../" + LOWER_UUID[3:]):
+            with self.subTest(uuid=bad):
+                with self.assertRaises(SystemExit):
+                    self.verify(UUID=bad)
+                with self.assertRaises(SystemExit):
+                    signing.release_project(source, TEAM, bad, "2")
+                with self.assertRaises(SystemExit):
+                    signing.export_options(TEAM, bad)
+
+    def test_token_is_only_a_profile_permission(self):
+        key, wildcard, token = "keychain-access-groups", TEAM + ".*", "com.apple.token"
+        exact = CLAIMS["application-identifier"]
+        for groups in ([wildcard, token], [token, wildcard]):
+            allowed = {**CLAIMS, key: groups}
+            self.verify(Entitlements=allowed)
+            signing.signed_entitlements(CLAIMS, allowed, TEAM)
+            signing.signed_entitlements({**CLAIMS, key: [exact]}, allowed, TEAM)
+            for bad in ([wildcard], [token], [exact, token], [OTHER + "." + ci.APP_ID], groups):
+                with self.subTest(claim=bad), self.assertRaises(SystemExit):
+                    signing.signed_entitlements({**CLAIMS, key: bad}, allowed, TEAM)
+        for bad in ([], token, [token], [token, token], [wildcard, wildcard], [OTHER + ".*", token],
+                    [wildcard, token, token], [wildcard, "unknown"], [wildcard, {}], ["*", token]):
+            with self.subTest(profile=bad), self.assertRaises(SystemExit):
+                self.verify(Entitlements={**CLAIMS, key: bad})
 
     def test_valid_and_untrusted_cms(self):
         self.verify()

@@ -20,13 +20,27 @@ class Identity:
     private_key_matches: bool
 
 
+def valid_profile_uuid(value):
+    # Keep the spelling supplied by the profile for Xcode and the installed filename.
+    return (isinstance(value, str)
+            and re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", value) is not None
+            and value != "00000000-0000-0000-0000-000000000000")
+
+
+def _exact_entries(values, *expected):
+    # The expected entries are distinct. Do not silently deduplicate the input.
+    return isinstance(values, list) and len(values) == len(expected) and all(x in values for x in expected)
+
+
 def profile_entitlements(values, team):
     identifier = team + "." + ci.APP_ID
+    groups = values.get("keychain-access-groups")
     require(values.get("application-identifier") == identifier
             and values.get("com.apple.developer.team-identifier") == team
             and values.get("get-task-allow") is False and values.get("beta-reports-active") is True
             and ("keychain-access-groups" not in values
-                 or values["keychain-access-groups"] in ([identifier], [team + ".*"]))
+                 or groups in ([identifier], [team + ".*"])
+                 or _exact_entries(groups, team + ".*", "com.apple.token"))
             and set(values) <= {"application-identifier", "com.apple.developer.team-identifier",
                                 "get-task-allow", "beta-reports-active", "keychain-access-groups"},
             "Unexpected distribution entitlements")
@@ -51,18 +65,20 @@ def validate_profile(profile, cms_verified, identity, team, now):
             and identity.trusted is True and identity.private_key_matches is True
             and identity.valid_from <= now < identity.expires and identity.certificate,
             "Invalid Apple Distribution identity")
+    platforms = profile.get("Platform")
     require(cms_verified is True and profile["CreationDate"] <= now < profile["ExpirationDate"]
             and profile["TeamIdentifier"] == [team] and profile["ApplicationIdentifierPrefix"] == [team]
-            and profile["Platform"] == ["iOS"] and "ProvisionedDevices" not in profile
+            and (platforms == ["iOS"] or _exact_entries(platforms, "iOS", "xrOS", "visionOS"))
+            and "ProvisionedDevices" not in profile
             and "ProvisionsAllDevices" not in profile and profile["DeveloperCertificates"] == [identity.certificate]
-            and re.fullmatch(r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}", profile["UUID"]),
+            and valid_profile_uuid(profile.get("UUID")),
             "Invalid App Store Connect profile")
     profile_entitlements(profile["Entitlements"], team)
 
 
 def release_project(project, team, uuid, build):
     # Only ID 504EC318 is the App target's Release configuration in the reviewed project.
-    require(re.fullmatch("[A-Z0-9]{10}", team) and re.fullmatch("[A-F0-9-]{36}", uuid)
+    require(re.fullmatch("[A-Z0-9]{10}", team) and valid_profile_uuid(uuid)
             and re.fullmatch("[1-9][0-9]{0,8}", build), "Invalid build inputs")
     prefix, marker, rest = project.partition("504EC3181FED79650016851F /* Release */ = {")
     block, end, suffix = rest.partition("name = Release;")
@@ -77,6 +93,7 @@ def release_project(project, team, uuid, build):
 
 
 def export_options(team, uuid):
+    require(valid_profile_uuid(uuid), "Invalid export profile UUID")
     return {"method": "app-store-connect", "destination": "export", "teamID": team,
             "signingStyle": "manual", "signingCertificate": "Apple Distribution",
             "provisioningProfiles": {ci.APP_ID: uuid}, "manageAppVersionAndBuildNumber": False,
