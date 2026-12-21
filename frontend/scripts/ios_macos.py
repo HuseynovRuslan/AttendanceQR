@@ -1,5 +1,6 @@
 """Dormant macOS adapter. Never enable until the reviewed pins and phase B approval exist."""
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -22,10 +23,50 @@ from ios_resources import ci, context, manifest_bytes, require, restore
 APPLE_PROFILE_SIGNER_SHA256 = None
 PROFILE_DIR = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
 
+# The log may name only these stages and the error kinds below.
+STAGES = ("PREPARE", "SETUP", "INPUTS", "PROFILE_CMS", "IDENTITY", "PROFILE_POLICY", "PROJECT",
+          "ARCHIVE", "ARCHIVE_CHECK", "EXPORT", "IPA_CHECK", "CLEANUP")
+
+
+class ToolError(SystemExit):
+    """A macOS command failed. Its arguments and output are not kept."""
+
+
+class Interrupted(SystemExit):
+    """SIGINT or SIGTERM stopped the export."""
+
+
+class StageError(SystemExit):
+    """The text is only a stage and an error kind, for example "ARCHIVE (ToolError)"."""
+
+
+# SystemExit and KeyboardInterrupt are not subclasses of Exception.
+STOPPED = (Exception, SystemExit, KeyboardInterrupt)
+ERROR_KINDS = (ToolError, Interrupted, SystemExit, KeyboardInterrupt, UnicodeDecodeError, KeyError, ValueError,
+               FileNotFoundError, FileExistsError, PermissionError, OSError)
+
+
+def stage_text(name, error):
+    require(name in STAGES, "Unknown stage")
+    # An unlisted class is reported by its nearest listed parent, never by its own name.
+    for kind in type(error).__mro__:
+        if kind in ERROR_KINDS:
+            return f"{name} ({kind.__name__})"
+    return f"{name} (OtherError)"
+
+
+@contextmanager
+def stage(name):
+    try:
+        yield
+    except STOPPED as error:
+        raise StageError(stage_text(name, error)) from error
+
 
 def quiet(*args, data=None):
     result = subprocess.run(args, input=data, capture_output=True)
-    require(result.returncode == 0, "macOS verification or export failed")
+    if result.returncode != 0:
+        raise ToolError("macOS verification or export failed")
     return result.stdout
 
 
@@ -49,16 +90,21 @@ def decode_profile(temp):
 def selected_identity(keychain):
     # -v returns valid identities (certificate with a usable private key) only.
     names = quiet("security", "find-identity", "-v", "-p", "codesigning", keychain).decode()
-    fingerprint, = re.findall(r'^\s*\d+\)\s+([A-F0-9]{40})\s+"Apple Distribution: ', names, re.M)
+    # The keychain is new and holds one import, so a second identity of any type is a mistake.
+    (fingerprint, label), = re.findall(r'^\s*\d+\)\s+([A-F0-9]{40})\s+"(.*)', names, re.M)
+    require(label.startswith("Apple Distribution: "), "Unexpected identity type")
     cert = quiet("security", "find-certificate", "-c", "Apple Distribution:", "-p", keychain)
     der = quiet("openssl", "x509", "-outform", "DER", data=cert)
     # Match the Keychain Services identifier. Profile and code comparisons use full DER.
     require(hashlib.sha1(der).hexdigest().upper() == fingerprint, "Identity mismatch")
-    fields = quiet("openssl", "x509", "-noout", "-subject", "-nameopt", "sep_multiline",
+    # utf8 keeps letters such as "Ç" readable. esc_ctrl stops a line break inside a name
+    # from looking like another field.
+    fields = quiet("openssl", "x509", "-noout", "-subject", "-nameopt", "sep_multiline,utf8,esc_ctrl",
                    "-dates", data=cert).decode()
 
     def field(name):
-        value, = re.findall(rf"^\s*{name}\s*=\s*(.+)$", fields, re.M)
+        # Exactly one non-empty value, on the same line as its name.
+        value, = re.findall(rf"^[ \t]*{name}[ \t]*=[ \t]*(\S.*)$", fields, re.M)
         return value.strip()
 
     def date(name):
@@ -67,14 +113,24 @@ def selected_identity(keychain):
     return policy.Identity(der, field("OU"), field("CN"), date("notBefore"), date("notAfter"), True, True)
 
 
+def read_entitlements(output):
+    # No output at all: codesign found no entitlements, as for a framework. Anything else must be an XML plist.
+    if output == b"":
+        return {}
+    claims = plistlib.loads(output, fmt=plistlib.FMT_XML)
+    require(isinstance(claims, dict), "Unreadable entitlements")
+    return claims
+
+
 def code_inspector(temp):
     def inspect(path):
         quiet("codesign", "--verify", "--strict", "--deep", path)
         prefix = temp / secrets.token_hex(12)
         quiet("codesign", "-d", f"--extract-certificates={prefix}", path)
         leaf = ci.regular(Path(str(prefix) + "0"))
-        claims = quiet("codesign", "-d", "--entitlements", ":-", path)
-        return leaf, plistlib.loads(claims) if claims else {}
+        # The form shown in Apple TN3125. Without --xml the output is not a plist.
+        claims = read_entitlements(quiet("codesign", "--display", "--entitlements", "-", "--xml", path))
+        return leaf, claims
     return inspect
 
 
@@ -141,39 +197,49 @@ def install_identity(temp, password):
 
 def export(temp):
     require(APPLE_PROFILE_SIGNER_SHA256 is not None, "CMS signer review required")
-    p12, password, encoded = (os.environ.pop(name) for name in
-                              ("IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64"))
-    team = os.environ["IOS_TEAM_ID"]
-    build = gate.request(os.environ)
-    require(APPLE_PROFILE_SIGNER_SHA256 and re.fullmatch("[A-Z0-9]{10}", team)
-            and p12 and password and encoded, "Signing is not configured")
-    os.chdir(temp)
-    web = verify_inputs(temp)
-    profile_bytes = base64.b64decode(encoded, validate=True)
-    (temp / "profile.mobileprovision").write_bytes(profile_bytes)
-    profile = decode_profile(temp)
-    (temp / "identity.p12").write_bytes(base64.b64decode(p12, validate=True))
-    identity = install_identity(temp, password)
-    policy.validate_profile(profile, True, identity, team, datetime.now(timezone.utc).replace(tzinfo=None))
-    uuid = profile["UUID"]
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    (temp / "installed").write_text(uuid)
-    os.link(temp / "profile.mobileprovision", PROFILE_DIR / (uuid + ".mobileprovision"))
-    project = ci.IOS / ci.PBX
-    project.write_text(policy.release_project(project.read_text(), team, uuid, build))
-    verify_release(temp, team, uuid, build)
-    options = temp / "ExportOptions.plist"
-    options.write_bytes(plistlib.dumps(policy.export_options(team, uuid)))
-    args = (web, build, team, identity.certificate, profile_bytes, profile["Entitlements"], code_inspector(temp))
-    archive = temp / "App.xcarchive"
-    quiet(*xcode(temp), "-archivePath", archive, "archive")
-    gate.verify_checkout(temp / "packages")
-    policy.check_archive(archive, *args)
-    output = temp / "export"
-    quiet("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportPath", output,
-          "-exportOptionsPlist", options)
-    ipa, = output.glob("*.ipa")
-    policy.check_ipa(ipa, temp, *args)
+    with stage("SETUP"):
+        p12, password, encoded = (os.environ.pop(name) for name in
+                                  ("IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64"))
+        team = os.environ["IOS_TEAM_ID"]
+        build = gate.request(os.environ)
+        require(APPLE_PROFILE_SIGNER_SHA256 and re.fullmatch("[A-Z0-9]{10}", team)
+                and p12 and password and encoded, "Signing is not configured")
+        os.chdir(temp)
+    with stage("INPUTS"):
+        web = verify_inputs(temp)
+    with stage("PROFILE_CMS"):
+        profile_bytes = base64.b64decode(encoded, validate=True)
+        (temp / "profile.mobileprovision").write_bytes(profile_bytes)
+        profile = decode_profile(temp)
+    with stage("IDENTITY"):
+        (temp / "identity.p12").write_bytes(base64.b64decode(p12, validate=True))
+        identity = install_identity(temp, password)
+    with stage("PROFILE_POLICY"):
+        policy.validate_profile(profile, True, identity, team, datetime.now(timezone.utc).replace(tzinfo=None))
+        uuid = profile["UUID"]
+    with stage("PROJECT"):
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        (temp / "installed").write_text(uuid)
+        os.link(temp / "profile.mobileprovision", PROFILE_DIR / (uuid + ".mobileprovision"))
+        project = ci.IOS / ci.PBX
+        project.write_text(policy.release_project(project.read_text(), team, uuid, build))
+        verify_release(temp, team, uuid, build)
+        options = temp / "ExportOptions.plist"
+        options.write_bytes(plistlib.dumps(policy.export_options(team, uuid)))
+        args = (web, build, team, identity.certificate, profile_bytes, profile["Entitlements"], code_inspector(temp))
+    with stage("ARCHIVE"):
+        archive = temp / "App.xcarchive"
+        quiet(*xcode(temp), "-archivePath", archive, "archive")
+    with stage("ARCHIVE_CHECK"):
+        gate.verify_checkout(temp / "packages")
+        policy.check_archive(archive, *args)
+    with stage("EXPORT"):
+        output = temp / "export"
+        quiet("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportPath", output,
+              "-exportOptionsPlist", options)
+    with stage("IPA_CHECK"):
+        ipa, = output.glob("*.ipa")
+        policy.check_ipa(ipa, temp, *args)
     print("Verified signed archive and local internal-only export")
 
 
@@ -208,28 +274,48 @@ def remove_credentials(temp):
                 quiet("security", "delete-keychain", chain)
 
 
+def on_stop_signals(handler):
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, handler)
+
+
 def interrupt(*_):
-    raise SystemExit(1)
+    # A cancelled job can send both signals. The second one must not cut the cleanup short.
+    on_stop_signals(signal.SIG_IGN)
+    raise Interrupted(1)
+
+
+def run(arguments, root):
+    """Runs one workflow step and reports only stage codes. An export always cleans up after itself."""
+    require(arguments in (["prepare"], ["export"], ["cleanup"]), "Expected prepare, export or cleanup")
+    command = arguments[0]
+    failures = []
+    try:
+        if command == "prepare":
+            with stage("PREPARE"):
+                prepare(root)
+        elif command == "export":
+            on_stop_signals(interrupt)
+            export(root)
+    except StageError as error:
+        failures.append(str(error))
+    except STOPPED as error:
+        # Stopped before the first stage, for example by the missing CMS signer review.
+        failures.append(stage_text("SETUP", error))
+    finally:
+        if command != "prepare":
+            on_stop_signals(signal.SIG_IGN)
+            try:
+                cleanup(root)
+            except STOPPED as error:
+                failures.append(stage_text("CLEANUP", error))
+    if failures:
+        # Never propagate tool output, arguments, subject fields or tracebacks.
+        raise SystemExit("Internal export stopped: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Hosted macOS runner only")
     os.umask(0o077)
-    root = Path(os.environ["RUNNER_TEMP"]).resolve() / "qrlog-internal"
-    try:
-        if sys.argv[1:] == ["prepare"]:
-            prepare(root)
-        elif sys.argv[1:] == ["cleanup"]:
-            cleanup(root)
-        elif sys.argv[1:] == ["export"]:
-            signal.signal(signal.SIGTERM, interrupt)
-            try:
-                export(root)
-            finally:
-                cleanup(root)
-        else:
-            raise SystemExit(1)
-    except (Exception, SystemExit) as error:
-        # Never propagate tool output, arguments, subject fields or tracebacks.
-        raise SystemExit("Internal export stopped (" + type(error).__name__ + ")") from None
+    run(sys.argv[1:], Path(os.environ["RUNNER_TEMP"]).resolve() / "qrlog-internal")
