@@ -163,6 +163,10 @@ const ERRORS: Record<string, string> = {
   WorkCycleDaysInvalid: 'Növbə dövrü 2–28 gün aralığında olmalıdır',
   WorkCycleOnDaysInvalid: 'İş günlərinin sayı dövrədən az olmalıdır',
   WorkCycleAnchorRequired: 'Növbə üçün işlədiyi bir gün seçilməlidir',
+  // Until 2026-12-22 these three read as a bare «Yadda saxlanmadı».
+  ScheduleBelongsToOtherBranch: 'Seçilmiş növbə başqa filiala aiddir. Bu filial üçün növbə seçin.',
+  ScheduleNotFound: 'Seçilmiş növbə tapılmadı. Növbəni yenidən seçin.',
+  ManagedLocationNotFound: 'Menecerin filiallarından biri tapılmadı. Siyahını yeniləyib yenidən seçin.',
   CannotManageOperator: 'Bu hesab platforma operatoruna aiddir — buradan idarə olunmur',
   // Dəstək sessiyası (operator müştərinin adminı kimi daxil olub) admin hesabının PIN-inə və ya
   // telefon/email-inə toxuna bilməz — bu, borc alınmış hesabın açarını dəyişmək olardı.
@@ -285,9 +289,17 @@ const PAGE_SIZE = 25
 // On the manager shape a branch also says whether this caller may add (canCreate) or move (canMove) people
 // there; the admin shape may do both everywhere, so the flags are simply absent.
 type BranchOption = Pick<AdminLocation, 'id' | 'name'> & { canCreate?: boolean; canMove?: boolean }
-/** A shift in the pickers. A manager's shift list carries no branch, so it is offered for every branch;
- *  the server refuses another site's shift either way (ScheduleBelongsToOtherBranch). */
+/** A shift in the pickers, from either list — both say which branch a shift is pinned to (null: company-wide). */
 type ShiftOption = Pick<Schedule, 'id' | 'name' | 'shiftStart' | 'shiftEnd' | 'isOvernight' | 'isFlexible'> & { locationId: string | null }
+
+/** Whether a branch may carry this shift — the server's own rule (ScheduleAssignmentRule): a shift pinned to a
+ *  branch goes to that branch's people only. «Növbə yoxdur» fits every branch; a shift the list does not know is
+ *  left to the server, which is what decides. */
+function shiftFitsBranch(shifts: ShiftOption[], scheduleId: string, locationId: string): boolean {
+  if (!scheduleId) return true
+  const shift = shifts.find((s) => s.id === scheduleId)
+  return !shift || shift.locationId === null || shift.locationId === locationId
+}
 
 /** Until the first /stats answers. Shown as zeros rather than as an empty card. */
 const ZERO_STATS: EmployeeStats = {
@@ -411,6 +423,8 @@ export function EmployeesPage() {
   const [addMode, setAddMode] = useState<'single' | 'bulk'>('single')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY)
+  /** The shift a branch change took off the form (changeBranch), named under the picker until a shift is chosen. */
+  const [droppedShift, setDroppedShift] = useState<{ id: string; name: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Editing your own row: the two fields that can lock you out are read-only there.
   const { employeeId: myId } = useAuth()
@@ -492,9 +506,7 @@ export function EmployeesPage() {
           setLocations(locs.data)
           setLocsLoaded(true)
         }
-        if (scheds.status === 200 && Array.isArray(scheds.data)) {
-          setSchedules(scheds.data.map((sc) => ({ ...sc, locationId: null })))
-        }
+        if (scheds.status === 200 && Array.isArray(scheds.data)) setSchedules(scheds.data)
         if (group.status === 200 && Array.isArray(group.data)) setGroupCompanies(group.data)
         return
       }
@@ -617,6 +629,32 @@ export function EmployeesPage() {
     setForm((f) => ({ ...f, [key]: value }))
   }
 
+  /**
+   * Another branch on the form takes off a shift pinned to the old one. Left on, it was refused on save
+   * (ScheduleBelongsToOtherBranch, read as a bare «Yadda saxlanmadı»), and the picker, which offers only the
+   * new branch's shifts, could not show it: it read «növbə yoxdur» while the old shift was what a save sent,
+   * and choosing «növbə yoxdur» changed nothing (2026-12-22, a move from Heydər Əliyev Mərkəzi to Zoorpark).
+   * Going back to a branch the taken-off shift fits puts it back.
+   */
+  function changeBranch(locationId: string) {
+    let { scheduleId } = form
+    let dropped = droppedShift
+    if (!shiftFitsBranch(schedules, scheduleId, locationId)) {
+      dropped = { id: scheduleId, name: schedules.find((s) => s.id === scheduleId)?.name ?? '' }
+      scheduleId = ''
+    } else if (!scheduleId && dropped && shiftFitsBranch(schedules, dropped.id, locationId)) {
+      scheduleId = dropped.id
+      dropped = null
+    }
+    setDroppedShift(dropped)
+    setForm({ ...form, locationId, scheduleId })
+  }
+
+  // The shifts the form's branch offers: the company-wide ones and the ones pinned to that branch. The whole
+  // company's list on every card put another site's crew shift one mis-click away, showing up nowhere afterwards
+  // but in hours that did not add up. The server refuses it too (ScheduleBelongsToOtherBranch).
+  const offeredShifts = schedules.filter((s) => s.locationId === null || s.locationId === form.locationId)
+
   function startAdd() {
     setEditingId(null)
     setAddMode('single')
@@ -624,6 +662,7 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setLink(null)
+    setDroppedShift(null)
     setShowForm(true)
   }
 
@@ -681,6 +720,7 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setLink(null)
+    setDroppedShift(null)
     setShowForm(true)
   }
 
@@ -730,6 +770,7 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setLink(null)
+    setDroppedShift(null)
     setShowForm(true)
   }
 
@@ -1760,7 +1801,7 @@ ${back}`,
             </div>}
             <div>
               <label className="form-label">Filial</label>
-              <select className="inp" value={form.locationId} onChange={(e) => set('locationId', e.target.value)}>
+              <select className="inp" value={form.locationId} onChange={(e) => changeBranch(e.target.value)}>
                 {/* A colleague a manager may edit usually works at a branch that is not theirs, and stays
                     there — the server refuses to move them. Their branch is shown, not swapped for the
                     first option the manager happens to run. */}
@@ -1996,23 +2037,35 @@ ${back}`,
               onChange={(e) => {
                 if (e.target.value === '__new__') { navigate('/admin/schedules'); return }
                 set('scheduleId', e.target.value)
+                setDroppedShift(null)
               }}
             >
               <option value="">— növbə yoxdur (filialın saatları) —</option>
-              {/* Only the shifts this person's branch actually offers: the company-wide ones, plus the
-                  ones pinned to their own branch. With several branches the unfiltered list was every
-                  shift in the company on every card, and putting another site's crew shift on somebody
-                  was one mis-click that showed up nowhere afterwards except in hours that did not add
-                  up. The server refuses it too (ScheduleBelongsToOtherBranch) — this is the door. */}
-              {schedules
-                .filter((s) => s.locationId === null || s.locationId === form.locationId)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {shiftOptionLabel(s, { moon: true })}
-                  </option>
-                ))}
+              {/* What a save will send is always on show. Without an option of its own, a value the list does
+                  not offer reads as the first option, «növbə yoxdur», and choosing that changes nothing. */}
+              {form.scheduleId && !offeredShifts.some((s) => s.id === form.scheduleId) && (
+                <option value={form.scheduleId}>
+                  {(() => {
+                    const held = schedules.find((s) => s.id === form.scheduleId)
+                    return held ? `${held.name} — başqa filialın növbəsi` : 'Hazırkı növbə (siyahıda yoxdur)'
+                  })()}
+                </option>
+              )}
+              {offeredShifts.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {shiftOptionLabel(s, { moon: true })}
+                </option>
+              ))}
               <option value="__new__">＋ Yeni növbə yarat…</option>
             </select>
+            {droppedShift && !form.scheduleId && (
+              <div className="fb" style={{ marginTop: 10, background: 'var(--amber-bg, #FFF7ED)', color: '#9a3412' }}>
+                <span>
+                  {droppedShift.name ? `«${droppedShift.name}»` : 'Əvvəlki növbə'} əvvəlki filialın növbəsidir və
+                  yeni filiala keçmir. Yeni filial üçün növbə seçin.
+                </span>
+              </div>
+            )}
             <p style={{ fontSize: 12, color: 'var(--c500)', marginTop: 6, marginBottom: 0, lineHeight: 1.6 }}>
               İşçinin saatları və iş günləri seçdiyiniz növbədən gəlir. İstədiyiniz növbə siyahıda
               yoxdursa «＋ Yeni növbə yarat» ilə Növbələr panelində yaradın.

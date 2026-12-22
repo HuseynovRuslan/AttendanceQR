@@ -312,6 +312,10 @@ export function deleteManagerLeave(id: string) {
 export interface ManagerSchedule {
   id: string
   name: string
+  /** The branch this shift belongs to, or null for one the whole company shares — as on the admin's list. */
+  locationId: string | null
+  /** Resolved for display; null for a company-wide shift. */
+  locationName: string | null
   shiftStart: string
   shiftEnd: string
   lateThresholdMinutes: number
