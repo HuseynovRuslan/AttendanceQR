@@ -317,7 +317,10 @@ class Probes(unittest.TestCase):
     # The .p12 samples. The real file has MAC salt 8 (M8). OpenSSL 3.6 and later write 16 (M16) by default.
 
     def test_salt_8_and_16_are_told_apart(self):
-        self.mac.refuses = lambda salt, legacy: salt == 16
+        # OpenSSL 4 also gives the SHA-1 control a 16-byte salt. Only reject the AES M16 sample.
+        self.mac.refuses = lambda salt, legacy: not legacy and salt == 16
+        self.assertFalse(self.mac.refuses(16, True))
+        self.assertTrue(self.mac.refuses(16, False))
         self.expect("passed", rehearsal.p12_control)
         line = self.expect("passed", rehearsal.p12_salt_8)
         self.assertIn("IMPORT_READY=YES for security import only", line)

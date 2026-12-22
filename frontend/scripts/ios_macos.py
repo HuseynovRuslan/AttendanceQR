@@ -1,4 +1,4 @@
-"""Dormant macOS adapter. Never enable until the reviewed pins and phase B approval exist."""
+"""macOS adapter for unsigned checks and protected internal TestFlight delivery."""
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 import ios_preflight as gate
+import ios_testflight as tf
 import ios_signing as policy
 from ios_resources import ci, context, manifest_bytes, require, restore
 
@@ -25,7 +26,7 @@ PROFILE_DIR = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profi
 
 # The log may name only these stages and the error kinds below.
 STAGES = ("PREPARE", "SETUP", "INPUTS", "PROFILE_CMS", "IDENTITY", "PROFILE_POLICY", "PROJECT",
-          "ARCHIVE", "ARCHIVE_CHECK", "EXPORT", "IPA_CHECK", "CLEANUP")
+          "ARCHIVE", "ARCHIVE_CHECK", "EXPORT", "IPA_CHECK", "UPLOAD", "CLEANUP")
 
 
 class ToolError(SystemExit):
@@ -70,17 +71,24 @@ def quiet(*args, data=None):
     return result.stdout
 
 
-def decode_profile(temp):
+def decode_profile(temp, delivery=None):
     # Require BOTH successful chain/signature verification and the approved Apple signer.
     profile = temp / "profile.mobileprovision"
     roots = temp / "roots.pem"
     roots.write_bytes(quiet("security", "find-certificate", "-a", "-p",
                             "/System/Library/Keychains/SystemRootCertificates.keychain"))
+    openssl = "openssl" if delivery is None else str(tf.OPENSSL)
+    extra = ()
+    signer_pin = APPLE_PROFILE_SIGNER_SHA256
+    if delivery is not None:
+        roots.write_bytes(tf.apple_anchor(ci.regular(roots)))
+        signer_pin = delivery.pin
+        extra = ("-no-CApath", "-no-CAstore")
     signer = temp / "cms.pem"
-    content = quiet("openssl", "smime", "-verify", "-inform", "DER", "-in", profile,
-                    "-purpose", "any", "-CAfile", roots, "-signer", signer)
+    content = quiet(openssl, "smime", "-verify", "-inform", "DER", "-in", profile,
+                    "-purpose", "any", "-CAfile", roots, "-signer", signer, *extra)
     require(ci.regular(signer).count(b"BEGIN CERTIFICATE") == 1
-            and ci.digest(quiet("openssl", "x509", "-in", signer, "-outform", "DER")) == APPLE_PROFILE_SIGNER_SHA256,
+            and ci.digest(quiet(openssl, "x509", "-in", signer, "-outform", "DER")) == signer_pin,
             "Untrusted CMS signer")
     decoded = plistlib.loads(content)
     require(decoded == plistlib.loads(quiet("security", "cms", "-D", "-i", profile)), "CMS decode mismatch")
@@ -154,6 +162,9 @@ def prepare(temp):
     restore(ci.regular(bundle), ci.TARGET, context(os.environ), os.environ["MANIFEST_SHA256"])
     quiet(*xcode(temp), "-resolvePackageDependencies")
     verify_inputs(temp)
+    if os.environ.get("TF_MODE") == "internal":
+        tf.dispatch(os.environ)
+        tf.build_helper(temp)
 
 
 def verify_inputs(temp):
@@ -180,7 +191,7 @@ def verify_release(temp, team, uuid, build):
     require(expected.items() <= settings.items(), "Unexpected effective App Release settings")
 
 
-def install_identity(temp, password):
+def install_identity(temp, password, delivery=None):
     chain = temp / "ios.keychain-db"
     unlock = secrets.token_urlsafe(36)
     (temp / "search-list").write_bytes(quiet("security", "list-keychains", "-d", "user"))
@@ -188,21 +199,28 @@ def install_identity(temp, password):
     quiet("security", "set-keychain-settings", "-lut", "1800", chain)
     quiet("security", "unlock-keychain", "-p", unlock, chain)
     quiet("security", "list-keychains", "-d", "user", "-s", chain)
-    quiet("security", "import", temp / "identity.p12", "-k", chain, "-P", password,
-          "-T", "/usr/bin/codesign", "-T", "/usr/bin/security")
+    if delivery is None:
+        # Existing synthetic rehearsal. The CLI disallows the old standalone export.
+        quiet("security", "import", temp / "identity.p12", "-k", chain, "-P", password,
+              "-T", "/usr/bin/codesign", "-T", "/usr/bin/security")
+    else:
+        certificate = tf.import_identity(temp / "qrlog-import", temp / "identity.p12", chain, password)
     (temp / "identity.p12").unlink()
     quiet("security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", unlock, chain)
-    return selected_identity(chain)
+    identity = selected_identity(chain)
+    if delivery is not None:
+        require(identity.certificate == certificate, "Wrong imported identity")
+    return identity
 
 
-def export(temp):
-    require(APPLE_PROFILE_SIGNER_SHA256 is not None, "CMS signer review required")
+def export(temp, delivery=None):
+    require(delivery is not None or APPLE_PROFILE_SIGNER_SHA256 is not None, "CMS signer review required")
     with stage("SETUP"):
         p12, password, encoded = (os.environ.pop(name) for name in
                                   ("IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64"))
         team = os.environ["IOS_TEAM_ID"]
         build = gate.request(os.environ)
-        require(APPLE_PROFILE_SIGNER_SHA256 and re.fullmatch("[A-Z0-9]{10}", team)
+        require((delivery is not None or APPLE_PROFILE_SIGNER_SHA256) and re.fullmatch("[A-Z0-9]{10}", team)
                 and p12 and password and encoded, "Signing is not configured")
         os.chdir(temp)
     with stage("INPUTS"):
@@ -210,10 +228,10 @@ def export(temp):
     with stage("PROFILE_CMS"):
         profile_bytes = base64.b64decode(encoded, validate=True)
         (temp / "profile.mobileprovision").write_bytes(profile_bytes)
-        profile = decode_profile(temp)
+        profile = decode_profile(temp, delivery)
     with stage("IDENTITY"):
         (temp / "identity.p12").write_bytes(base64.b64decode(p12, validate=True))
-        identity = install_identity(temp, password)
+        identity = install_identity(temp, password, delivery)
     with stage("PROFILE_POLICY"):
         policy.validate_profile(profile, True, identity, team, datetime.now(timezone.utc).replace(tzinfo=None))
         uuid = profile["UUID"]
@@ -239,8 +257,14 @@ def export(temp):
               "-exportOptionsPlist", options)
     with stage("IPA_CHECK"):
         ipa, = output.glob("*.ipa")
+        approved = ci.digest(ci.regular(ipa))
         policy.check_ipa(ipa, temp, *args)
+        actual_options = plistlib.loads(ci.regular(options))
+        require(actual_options == policy.export_options(team, uuid), "Export settings changed")
     print("Verified signed archive and local internal-only export")
+    if delivery is not None:
+        with stage("UPLOAD"):
+            delivery.upload(ipa, approved, actual_options)
 
 
 def cleanup(temp):
@@ -287,7 +311,7 @@ def interrupt(*_):
 
 def run(arguments, root):
     """Runs one workflow step and reports only stage codes. An export always cleans up after itself."""
-    require(arguments in (["prepare"], ["export"], ["cleanup"]), "Expected prepare, export or cleanup")
+    require(arguments in (["prepare"], ["export"], ["cleanup"], ["internal"]), "Expected prepare, internal, export test or cleanup")
     command = arguments[0]
     failures = []
     try:
@@ -297,6 +321,11 @@ def run(arguments, root):
         elif command == "export":
             on_stop_signals(interrupt)
             export(root)
+        elif command == "internal":
+            on_stop_signals(interrupt)
+            with stage("SETUP"):
+                delivery = tf.Delivery(os.environ)
+            export(root, delivery)
     except StageError as error:
         failures.append(str(error))
     except STOPPED as error:
@@ -318,4 +347,5 @@ if __name__ == "__main__":
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Hosted macOS runner only")
     os.umask(0o077)
+    require(sys.argv[1:] != ["export"], "Standalone signing disabled")
     run(sys.argv[1:], Path(os.environ["RUNNER_TEMP"]).resolve() / "qrlog-internal")

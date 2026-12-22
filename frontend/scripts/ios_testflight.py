@@ -1,0 +1,192 @@
+"""QRLog Test only. No network during probe. One explicit ASC submission per dispatch."""
+import base64
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+import ios_preflight as gate
+from ios_preflight import require, digest, regular
+
+APPLE_ROOT = "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024"
+FLOW = gate.REPO + "/.github/workflows/ios-testflight.yml@" + gate.REF
+BUNDLE = "az.qrlog.app.dev"
+VERSION = "1.0"
+APP_ID = "6848161381"
+OPENSSL = Path("/opt/homebrew/bin/openssl")
+KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8_BASE64")
+CREDENTIALS = (*KEYS, "IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64")
+REFUSAL = "TestFlight-only dispatch required"
+
+
+def dispatch(env):
+    build = gate.request(env)
+    require(env.get("GITHUB_WORKFLOW_REF") == FLOW and env.get("GITHUB_WORKFLOW_SHA") == env["GITHUB_SHA"]
+            and env.get("GITHUB_RUN_ATTEMPT") == "1" and env.get("TF_MODE") in ("verify", "internal"),
+            REFUSAL)
+    return build
+
+
+def apple_anchor(pem):
+    # Apple Support HT126047. Never trust a root supplied by the profile.
+    roots = re.findall(rb"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----", pem, re.S)
+    matching = [block for block in roots
+                if digest(base64.b64decode(b"".join(block.split()), validate=True)) == APPLE_ROOT]
+    require(len(matching) == 1, "Apple Root CA unavailable")
+    return b"-----BEGIN CERTIFICATE-----\n" + matching[0] + b"\n-----END CERTIFICATE-----\n"
+
+
+def altool_flags(help_text):
+    def tokens(s):
+        return set(re.findall(r"(?<![\w-])--?[A-Za-z][A-Za-z0-9-]*", s))
+    words = tokens(help_text)
+    # Xcode 26.6 run 51043018163: the package example includes both API flags,
+    # but --bundle-id is absent. altool reads app metadata from the verified IPA.
+    modern = {"--upload-package", "--api-key", "--api-issuer"}
+    if "--bundle-id" not in words and any(modern <= tokens(s) for s in help_text.splitlines()):
+        return None, "--api-key", "--api-issuer"
+    require({"--upload-package", "--apple-id", "--bundle-id", "--bundle-version",
+             "--bundle-short-version-string"} <= words, "No supported upload-package")
+    def pick(*choices):
+        for name in choices:
+            if name in words:
+                return name
+        raise SystemExit("No supported altool authentication or platform flag")
+    return pick("-t", "--type", "--platform"), pick("--apiKey", "--api-key"), pick("--apiIssuer", "--api-issuer")
+
+
+def checked(*command, data=None, timeout=60):
+    result = subprocess.run(command, input=data, capture_output=True, timeout=timeout)
+    require(result.returncode == 0, "Local tool check failed")
+    return result.stdout
+
+
+def capabilities():
+    r = subprocess.run(["/usr/bin/xcrun", "altool", "--help"], capture_output=True, timeout=60)
+    require(r.returncode == 0, "No altool")
+    return altool_flags((r.stdout + r.stderr).decode(errors="replace"))
+
+
+def build_helper(root):
+    prefix = OPENSSL.resolve(strict=True).parent.parent
+    require(prefix.is_relative_to(Path("/opt/homebrew")) and (prefix / "include/openssl/pkcs12.h").is_file(),
+            "Missing Homebrew OpenSSL development headers")
+    exe = root / "qrlog-import"
+    source = Path(__file__).resolve().with_name("ios_import.c")
+    regular(source)
+    checked("/usr/bin/xcrun", "clang", "-std=c11", "-O2", "-Wno-deprecated-declarations",
+            "-I" + str(prefix / "include"), "-L" + str(prefix / "lib"), source, "-lcrypto",
+            "-framework", "Security", "-framework", "CoreFoundation", "-o", exe)
+    return exe
+
+
+def import_identity(exe, p12, chain, password):
+    require(password and "\x00" not in password and len(password.encode()) < 4096, "Invalid password format")
+    cert = checked(exe, p12, chain, data=password.encode())
+    require(0 < len(cert) < 65536, "Missing imported certificate")
+    return cert
+
+
+def synthetic(exe, folder):
+    # Run the exact key importer with a throwaway identity before access to real credentials.
+    chain = folder / "probe.keychain-db"
+    password = secrets.token_urlsafe(32)
+    unlock = secrets.token_urlsafe(32)
+    p12 = folder / "fixture.p12"
+    key, cert = folder / "fixture.key", folder / "fixture.pem"
+    before = checked("/usr/bin/security", "list-keychains", "-d", "user")
+    try:
+        checked(OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-days", "1", "-sha256",
+                "-subj", "/CN=QRLog temporary signing probe", "-addext", "keyUsage=digitalSignature",
+                "-addext", "extendedKeyUsage=codeSigning", "-addext", "basicConstraints=critical,CA:FALSE",
+                "-passout", "stdin", "-keyout", key, "-out", cert, data=(password + "\n").encode())
+        checked(OPENSSL, "pkcs12", "-export", "-inkey", key, "-in", cert, "-out", p12,
+                "-passin", "stdin", "-passout", "stdin", "-macalg", "sha256", "-macsaltlen", "8",
+                "-iter", "2048", "-keypbe", "AES-256-CBC", "-certpbe", "AES-256-CBC",
+                data=((password + "\n") * 2).encode())
+        expected = checked(OPENSSL, "x509", "-in", cert, "-outform", "DER")
+        checked("/usr/bin/security", "create-keychain", "-p", unlock, chain)
+        checked("/usr/bin/security", "unlock-keychain", "-p", unlock, chain)
+        require(import_identity(exe, p12, chain, password) == expected, "Test identity mismatch")
+        checked("/usr/bin/security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
+                "-s", "-k", unlock, chain)
+        fingerprint = hashlib.sha1(expected).hexdigest().upper().encode()
+        identities = checked("/usr/bin/security", "find-identity", "-p", "codesigning", chain)
+        require(fingerprint in identities, "Synthetic key and certificate not paired")
+        # Self-signed sample cannot establish Apple trust. No change to system trust settings.
+        print("Verified isolated M8 import and certificate/key pairing (synthetic)")
+    finally:
+        if chain.exists():
+            checked("/usr/bin/security", "delete-keychain", chain)
+        require(before == checked("/usr/bin/security", "list-keychains", "-d", "user"), "Search list changed")
+
+
+class Delivery:
+    def __init__(self, env):
+        self.key, self.issuer, self.encoded = (env.pop(name) for name in KEYS)
+        self.build = dispatch(env)
+        self.pin = env["IOS_CMS_SIGNER_SHA256"].lower()
+        self.used = False
+        require(env["TF_MODE"] == "internal" and env["IOS_ASC_APP_ID"] == APP_ID, REFUSAL)
+        require(re.fullmatch("[0-9a-f]{64}", self.pin) and self.pin not in (APPLE_ROOT, "0"*64),
+                "Missing independently reviewed CMS fingerprint")
+        require(re.fullmatch("[A-Z0-9]{10}", self.key) and re.fullmatch(
+            r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}", self.issuer), "Invalid ASC identifiers")
+        self.p8 = base64.b64decode(self.encoded, validate=True).strip() + b"\n"
+        require(re.fullmatch(rb"-----BEGIN PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\n-----END PRIVATE KEY-----\n",
+                             self.p8), "Bad API key format")
+
+    def upload(self, ipa, sha, options):
+        require(not self.used and options.get("method") == "app-store-connect"
+                and options.get("destination") == "export" and options.get("testFlightInternalTestingOnly") is True
+                and set(options["provisioningProfiles"]) == {BUNDLE}, REFUSAL)
+        require(not any(os.environ.get(key) for key in CREDENTIALS), "Leaked environment")
+        platform, key_flag, issuer_flag = capabilities()
+        with TemporaryDirectory(dir=ipa.parent.parent, prefix="asc-") as directory:
+            keydir = Path(directory) / "private_keys"
+            keydir.mkdir(mode=0o700)
+            private = keydir / ("AuthKey_" + self.key + ".p8")
+            with os.fdopen(os.open(private, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600), "wb") as f:
+                f.write(self.p8)
+            env = {k: v for k, v in os.environ.items() if k in (
+                "HOME", "TMPDIR", "DEVELOPER_DIR", "LANG", "LC_ALL", "USER", "LOGNAME", "CFFIXED_USER_HOME")}
+            env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+            env["API_PRIVATE_KEYS_DIR"] = str(keydir)
+            require(digest(regular(ipa)) == sha, "IPA changed after verification")
+            self.used = True
+            args = ["/usr/bin/xcrun", "altool", "--upload-package", str(ipa)]
+            if platform is not None:
+                args.extend([platform, "ios", "--apple-id", APP_ID, "--bundle-id", BUNDLE,
+                             "--bundle-version", self.build, "--bundle-short-version-string", VERSION])
+            args.extend([key_flag, self.key, issuer_flag, self.issuer])
+            print("Submitting verified QRLog Test 1.0 (" + self.build + ") once. Check ASC before any retry.", flush=True)
+            result = subprocess.run(args, env=env, cwd=directory, capture_output=True, timeout=900,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+            message = result.stdout + b"\n" + result.stderr
+            codes = sorted(set(re.findall(rb"\bITMS-[0-9]{4,6}\b", message)))
+            if codes:
+                print("Apple codes " + ", ".join(x.decode("ascii") for x in codes[:10]))
+            require(result.returncode == 0 and message.strip()
+                    and not re.search(rb"(?im)^\s*(?:ERROR:|UPLOAD FAILED|VALIDATION FAILED)", message),
+                    "Inspect App Store Connect before retry")
+        print("altool exited successfully. Verify processing in QRLog Test > TestFlight.", flush=True)
+
+
+def probe():
+    require(sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and not any(os.environ.get(key) for key in CREDENTIALS), "Expected secret-free macOS runner")
+    dispatch(os.environ)
+    capabilities()
+    with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as name:
+        root = Path(name).resolve()
+        synthetic(build_helper(root), root)
+
+
+if __name__ == "__main__":
+    require(sys.argv[1:] == ["probe"], "Only a secret-free probe is available")
+    os.umask(0o077)
+    probe()
