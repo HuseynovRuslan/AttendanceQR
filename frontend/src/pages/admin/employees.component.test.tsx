@@ -153,6 +153,150 @@ describe('the admin’s bulk grants (2026-11-11)', () => {
   })
 })
 
+describe('moving somebody to another branch takes their old branch’s shift off (2026-12-22)', () => {
+  // A shift pinned to «Park», one pinned to «Zoo», and one the whole company shares.
+  const shift = (id: string, name: string, locationId: string | null) => ({
+    id, name, locationId, locationName: null, shiftStart: '08:00', shiftEnd: '18:00', isOvernight: false, isFlexible: false,
+  })
+  const SHIFTS = [shift('s-park', 'Park növbəsi', 'b1'), shift('s-zoo', 'Zoo növbəsi', 'b2'), shift('s-all', 'Gündüz-1', null)]
+  const NONE = '— növbə yoxdur (filialın saatları) —'
+
+  function adminCard(scheduleId: string | null) {
+    return {
+      ...adminRow('e1', 'Günel Əhmədova'), firstName: 'Günel', lastName: 'Əhmədova', email: null, birthDate: null,
+      paperEmployer: null, paperSite: null, workStart: null, workEnd: null, monthlySalary: null, photoExempt: false,
+      canFieldCheckIn: false, canShareDevice: false, qrlessCheckInOverride: null, requireGeofenceOverride: null,
+      workCycleDays: null, workCycleOnDays: null, workCycleAnchor: null, scheduleId, createdAtUtc: '2026-01-01T00:00:00Z',
+    }
+  }
+
+  function adminMoving(scheduleId: string | null) {
+    adminRoutes(OK({ items: [adminRow('e1', 'Günel Əhmədova')], total: 1, page: 1, pageSize: 25 }))
+    net.routes['GET /api/admin/locations'] = OK([{ id: 'b1', name: 'Park' }, { id: 'b2', name: 'Zoo' }])
+    net.routes['GET /api/admin/schedules'] = OK(SHIFTS)
+    net.routes['GET /api/admin/employees/e1'] = OK(adminCard(scheduleId))
+  }
+
+  /** The form's picker that offers this option. */
+  function formSelect(option: string): HTMLSelectElement {
+    const found = [...document.querySelectorAll('form select')].find((el) =>
+      [...(el as HTMLSelectElement).options].some((o) => o.textContent === option))
+    if (!found) throw new Error(`no picker offers «${option}»`)
+    return found as HTMLSelectElement
+  }
+  const shown = (sel: HTMLSelectElement) => sel.options[sel.selectedIndex]?.textContent ?? ''
+  const offered = (sel: HTMLSelectElement) => [...sel.options].map((o) => o.textContent ?? '')
+
+  async function openEdit(name: string) {
+    const row = (await screen.findByText(name)).closest('tr')!
+    await act(async () => {
+      fireEvent.click(within(row).getByText('Redaktə'))
+    })
+    await screen.findByRole('button', { name: /Yadda saxla/ })
+  }
+
+  async function moveTo(branch: string) {
+    const branches = formSelect('Zoo')
+    const id = [...branches.options].find((o) => o.textContent === branch)!.value
+    await act(async () => {
+      fireEvent.change(branches, { target: { value: id } })
+    })
+  }
+
+  it('admin: the pinned shift comes off, the picker says so, and the save sends no shift', async () => {
+    adminMoving('s-park')
+    net.routes['PUT /api/admin/employees/e1'] = OK({ id: 'e1' })
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    expect(shown(formSelect(NONE))).toContain('Park növbəsi')
+
+    await moveTo('Zoo')
+
+    const shifts = formSelect(NONE)
+    expect(shifts.value).toBe('')
+    expect(shown(shifts)).toBe(NONE)
+    expect(offered(shifts).some((t) => t.includes('Park növbəsi'))).toBe(false)
+    expect(offered(shifts).some((t) => t.includes('Zoo növbəsi'))).toBe(true)
+    expect(screen.getByText(/«Park növbəsi» əvvəlki filialın növbəsidir/)).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Yadda saxla/ }))
+    })
+    await waitFor(() => expect(net.calls.some((c) => c.method === 'PUT')).toBe(true))
+    const body = net.calls.find((c) => c.method === 'PUT')!.body as Record<string, unknown>
+    expect(body.locationId).toBe('b2')
+    expect(body.scheduleId).toBeNull()
+  })
+
+  it('admin: going back puts the shift back; a company-wide shift never comes off', async () => {
+    adminMoving('s-park')
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    await moveTo('Zoo')
+    await moveTo('Park')
+    expect(formSelect(NONE).value).toBe('s-park')
+    expect(screen.queryByText(/əvvəlki filialın növbəsidir/)).toBeNull()
+    cleanup()
+
+    adminMoving('s-all')
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    await moveTo('Zoo')
+    expect(formSelect(NONE).value).toBe('s-all')
+    expect(screen.queryByText(/əvvəlki filialın növbəsidir/)).toBeNull()
+  })
+
+  it('admin: a shift the branch does not offer is shown, not read as «növbə yoxdur»', async () => {
+    // Already wrong on the card (written before the rule): the picker must say what a save will send.
+    adminMoving('s-zoo')
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    const shifts = formSelect(NONE)
+    expect(shifts.value).toBe('s-zoo')
+    expect(shown(shifts)).toBe('Zoo növbəsi — başqa filialın növbəsi')
+  })
+
+  it('admin: a refusal for another branch’s shift says so, not «Yadda saxlanmadı»', async () => {
+    adminMoving('s-all')
+    net.routes['PUT /api/admin/employees/e1'] = { status: 400, data: { error: 'ScheduleBelongsToOtherBranch' } }
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Yadda saxla/ }))
+    })
+    expect(await screen.findByText('Seçilmiş növbə başqa filiala aiddir. Bu filial üçün növbə seçin.')).toBeTruthy()
+  })
+
+  it('manager: the shift list follows the branch, and a move takes the pinned shift off', async () => {
+    // Their list has said which branch a shift is pinned to since 2026-09-12; the form used to drop it and
+    // offer every shift in the company on every card, the old branch's included.
+    managerRoutes(OK([managerRow('m1', 'Günel Əhmədova', { scheduleId: 's-park' })]))
+    net.routes['GET /api/manager/employee-branches'] = OK([
+      { id: 'b1', name: 'Park', canCreate: true, canMove: true },
+      { id: 'b2', name: 'Zoo', canCreate: true, canMove: true },
+    ])
+    net.routes['GET /api/manager/schedules'] = OK(SHIFTS)
+    net.routes['GET /api/manager/employees/m1'] = OK(managerRow('m1', 'Günel Əhmədova', { scheduleId: 's-park' }))
+    net.routes['PUT /api/manager/employees/m1'] = OK({ id: 'm1' })
+    renderPage()
+    await openEdit('Günel Əhmədova')
+    expect(offered(formSelect(NONE)).some((t) => t.includes('Zoo növbəsi'))).toBe(false)
+
+    await moveTo('Zoo')
+
+    const shifts = formSelect(NONE)
+    expect(shifts.value).toBe('')
+    expect(offered(shifts).some((t) => t.includes('Park növbəsi'))).toBe(false)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Yadda saxla/ }))
+    })
+    await waitFor(() => expect(net.calls.some((c) => c.method === 'PUT')).toBe(true))
+    const body = net.calls.find((c) => c.method === 'PUT')!.body as Record<string, unknown>
+    expect(body.locationId).toBe('b2')
+    expect(body.scheduleId).toBeNull()
+  })
+})
+
 describe('the admin screen is the admin screen it was', () => {
   it('reads the admin roster and keeps the company tools', async () => {
     adminRoutes(OK({ items: [adminRow('e1', 'Zaur Əliyev')], total: 1, page: 1, pageSize: 25 }))
