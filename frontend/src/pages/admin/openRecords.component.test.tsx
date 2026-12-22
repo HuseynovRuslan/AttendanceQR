@@ -10,7 +10,11 @@ import { OpenRecordsPage } from './OpenRecordsPage'
  * leaves the row out. A fixed-hours day is offered 18:00 exactly as before.
  */
 
-const net = vi.hoisted(() => ({ rows: [] as unknown[] }))
+const net = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  loads: 0,
+  close: { status: 404, data: null } as { status: number; data: unknown },
+}))
 
 vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
@@ -20,8 +24,13 @@ vi.mock('../../auth/AuthContext', () => ({
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
-  apiRequest: vi.fn(async (path: string) =>
-    path === '/api/admin/attendance/open' ? { status: 200, data: net.rows } : { status: 404, data: null }),
+  apiRequest: vi.fn(async (path: string) => {
+    if (path === '/api/admin/attendance/open') {
+      net.loads++
+      return { status: 200, data: net.rows }
+    }
+    return path === '/api/admin/attendance/close-open' ? net.close : { status: 404, data: null }
+  }),
 }))
 
 afterEach(() => cleanup())
@@ -70,5 +79,39 @@ describe('«Çıxışı unudulan günlər» — elastik qrafik', () => {
     expect((within(rowOf('Sabit İşçi')).getByLabelText('Sabit İşçi — seç') as HTMLInputElement).disabled).toBe(false)
     expect(screen.getByRole('button', { name: 'Hamısını seç (1)' })).toBeTruthy()
     expect(screen.getByText(/1 sərbəst qrafikli sessiya toplu bağlanmır/)).toBeTruthy()
+  })
+})
+
+describe('DAT-001: a batch close that meets a person whose days another write holds', () => {
+  const rows = [
+    row({ recordId: 'a', employeeId: 'e1', employeeName: 'Birinci İşçi' }),
+    row({ recordId: 'b', employeeId: 'e2', employeeName: 'İkinci İşçi' }),
+  ]
+
+  async function closeBoth(answer: { status: number; data: unknown }) {
+    net.rows = rows
+    net.loads = 0
+    net.close = answer
+    render(<MemoryRouter><OpenRecordsPage /></MemoryRouter>)
+    await screen.findByText('Birinci İşçi')
+    fireEvent.click(screen.getByRole('button', { name: 'Hamısını seç (2)' }))
+    fireEvent.click(screen.getByRole('button', { name: /Seçilmişləri bağla \(2\)/ }))
+    const dialog = await screen.findByRole('dialog', { name: '2 gün bağlansın?' })
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Çıxışı unudulub' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Bağla' }))
+  }
+
+  it('says how many days it left open for that, beside the ones it closed', async () => {
+    await closeBoth({ status: 200, data: { closed: 1, skipped: 0, busy: 1 } })
+    expect(await screen.findByText(
+      '1 gün bağlandı · 1 gün toxunulmadı — həmin işçinin qeydləri bu an başqa əməliyyatla yazılırdı; bir neçə saniyədən sonra yenidən bağlayın',
+    )).toBeTruthy()
+  })
+
+  it('never says that nothing changed when the batch ended on it, and reads the list again', async () => {
+    await closeBoth({ status: 409, data: { error: 'PersonBusy' } })
+    expect(await screen.findByText(/bağlama yarımçıq qaldı\. Siyahı yeniləndi/)).toBeTruthy()
+    expect(screen.queryByText(/heç nə dəyişmədi/)).toBeNull()
+    expect(net.loads).toBe(2)
   })
 })
