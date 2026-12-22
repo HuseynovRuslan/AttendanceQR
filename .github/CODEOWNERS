@@ -1,0 +1,15 @@
+# Paths whose change decides what runs as root on the production host, how a release or CI runs, or how a
+# container is built — the owner reviews them (SEC-002: the pinned staging files come from main, so main is
+# now the root of trust for staging too).
+#
+# This file only REQUESTS the review. It binds once the `main` ruleset has «Require review from Code Owners»
+# switched on (Settings → Rules → Rulesets → main → Require a pull request before merging), and the ruleset's
+# bypass list is kept to the owner.
+/ops/                          @HuseynovRuslan
+/docker-compose*.yml           @HuseynovRuslan
+/Caddyfile                     @HuseynovRuslan
+/.github/                      @HuseynovRuslan
+/docs/github/                  @HuseynovRuslan
+/src/AttendanceQR.Api/Dockerfile @HuseynovRuslan
+/frontend/Dockerfile           @HuseynovRuslan
+/frontend/nginx.conf           @HuseynovRuslan
