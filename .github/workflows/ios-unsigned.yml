@@ -74,6 +74,14 @@ jobs:
       - name: Rehearse resource handoff in runner temporary storage
         run: python3 -B scripts/ios_resources.py rehearse
 
+      - name: Rehearse signing helpers with synthetic samples, no secrets
+        timeout-minutes: 10
+        run: python3 -B scripts/ios_macos_rehearsal.py
+
+      - name: Test the signing rehearsal itself with fake macOS tools
+        if: ${{ !cancelled() }}
+        run: python3 -B scripts/test_ios_macos_rehearsal.py
+
       - name: Report local Xcode and altool capabilities without account access
         if: ${{ !cancelled() }}
         run: python3 -B scripts/ios_preflight.py diagnose
