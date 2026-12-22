@@ -8,6 +8,13 @@ that a real certificate, a real profile or a signed QRLog build works.
 Each result line has a scope:
   QRLog code   a function of ios_macos.py ran with the real tool
   system tool  only the behaviour of a macOS or OpenSSL command was measured
+
+and an outcome: passed, warned (a real answer that needs attention, such as a refusal by macOS),
+unclear (the answer proves nothing) or failed (a wrong result, or a fault of the rehearsal itself).
+Only a failure fails the job.
+
+The last line, IMPORT_READY, says whether security import takes a synthetic .p12 with the parameters
+of the real one (AES-256, MAC salt 8). YES says nothing about signing, export or upload.
 """
 from collections import Counter
 from contextlib import contextmanager, suppress
@@ -58,8 +65,37 @@ basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
 extendedKeyUsage = critical, codeSigning
 """
-# The older encryption that macOS is known to import. The default one is measured separately.
+# The older encryption that macOS is known to import. It is the control for every other .p12 sample.
 P12_FOR_MACOS = ("-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1")
+# The parameters measured in the real .p12. Each sample adds its own MAC salt length.
+MEASURED = ("-keypbe", "AES-256-CBC", "-certpbe", "AES-256-CBC", "-macalg", "sha256", "-iter", "2048")
+AES = ("PBES2", "PBKDF2", "AES-256-CBC", 2048, "hmacWithSHA256")
+LEGACY = ("pbeWithSHA1And3-KeyTripleDES-CBC", 2048)
+# What OpenSSL must read back from the control sample. Its salt length is not compared.
+CONTROL = {"MAC digest": "sha1", "MAC iterations": 2048, "MAC length": 20, "certificates": LEGACY, "key": LEGACY}
+
+# "openssl pkcs12 -info -noout" describes a file with one certificate and one key in these lines, in this order.
+INFO_LINES = (
+    ("MAC", r"MAC: ([\w-]+), Iteration (\d+)"),
+    ("MAC size", r"MAC length: (\d+), salt length: (\d+)"),
+    ("certificates", r"PKCS7 Encrypted data: (.+)"),
+    ("certificate bag", r"Certificate bag"),
+    ("key container", r"PKCS7 Data"),
+    ("key", r"Shrouded Keybag: (.+)"),
+)
+PBES2 = r"(PBES2), (PBKDF2), ([\w-]+), Iteration (\d+), PRF ([\w-]+)"
+OLDER_PBE = r"([\w-]+), Iteration (\d+)"
+
+# Fixed phrases of security import that may be shown. Any other text is only counted.
+IMPORT_PHRASES = (("MAC verification failed", "MAC verification failed"),
+                  ("Unknown format in import", "unknown format"),
+                  ("passphrase you entered is not correct", "passphrase not accepted"))
+
+# What a TestFlight upload needs: upload, platform, Apple ID, bundle ID, version, short version,
+# API key and issuer. Only these exact words are looked for in the help of altool.
+ALTOOL_OPTIONS = ("--upload-package", "--upload-app", "--platform", "--type", "-t", "--apple-id", "--bundle-id",
+                  "--bundle-version", "--bundle-short-version-string", "--api-key", "--apiKey",
+                  "--api-issuer", "--apiIssuer")
 # Stands in for xcodebuild. It holds a file lock, so the lock shows whether it is still running.
 HOLD_LOCK = ("import fcntl, pathlib, sys, time; lock = open(sys.argv[1], 'w'); fcntl.flock(lock, fcntl.LOCK_EX); "
              "pathlib.Path(sys.argv[2]).touch(); time.sleep(60)")
@@ -71,6 +107,10 @@ class Failed(Exception):
 
 class Unclear(Exception):
     """The tool's answer proves nothing. It is reported as a warning and never as a pass."""
+
+
+class Warned(Exception):
+    """A real answer that needs attention, such as a refusal by macOS. Reported as a warning, never as a pass."""
 
 
 def error_name(error):
@@ -98,6 +138,88 @@ def stage_report(errors):
     return errors.decode().strip() if re.fullmatch(form, errors) else f"message of {len(errors)} bytes"
 
 
+def p12_parameters(text):
+    """Reads the parameters from "openssl pkcs12 -info -noout". Any other description is refused,
+    and the refusal gives only counts, because the text itself is never printed."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    kinds = [next((name for name, form in INFO_LINES if re.fullmatch(form, line)), None) for line in lines]
+    names = [name for name, _ in INFO_LINES]
+    if kinds != names:
+        unknown = kinds.count(None)
+        missing = sum(name not in kinds for name in names)
+        repeated = sum(kinds.count(name) > 1 for name in names)
+        detail = f"{unknown} unknown, {missing} missing, {repeated} repeated"
+        if not (unknown or missing or repeated):
+            detail = "in another order"
+        raise Failed(f"the OpenSSL description of the synthetic sample was not understood, "
+                     f"{len(lines)} lines, {detail}")
+    found = {name: re.fullmatch(form, line) for (name, form), line in zip(INFO_LINES, lines)}
+    return {"MAC digest": found["MAC"][1], "MAC iterations": int(found["MAC"][2]),
+            "MAC length": int(found["MAC size"][1]), "MAC salt": int(found["MAC size"][2]),
+            "certificates": cipher(found["certificates"][1]), "key": cipher(found["key"][1])}
+
+
+def cipher(text):
+    """An encryption as OpenSSL names it: PBES2 with its parts, or one older scheme."""
+    match = re.fullmatch(PBES2, text)
+    if match:
+        return match[1], match[2], match[3], int(match[4]), match[5]
+    match = re.fullmatch(OLDER_PBE, text)
+    if match:
+        return match[1], int(match[2])
+    raise Failed("the OpenSSL description of the synthetic sample names an unknown encryption")
+
+
+def differences(found, expected):
+    """The names of the expected parameters that differ. OpenSSL versions write names in other letter cases."""
+    def normal(value):
+        return tuple(map(normal, value)) if isinstance(value, tuple) else str(value).casefold()
+    return [name for name, value in expected.items() if normal(found[name]) != normal(value)]
+
+
+def measured_parameters(salt):
+    """The parameters of the real .p12, with the given MAC salt length."""
+    return {"MAC digest": "sha256", "MAC iterations": 2048, "MAC length": 32, "MAC salt": salt,
+            "certificates": AES, "key": AES}
+
+
+def describe(found):
+    """The parameters in a fixed form. Every word was matched by a pattern of INFO_LINES."""
+    def words(value):
+        return " ".join(map(str, value))
+    return (f"MAC {found['MAC digest']}, {found['MAC iterations']} iterations, {found['MAC length']} bytes, "
+            f"salt {found['MAC salt']}; certificates {words(found['certificates'])}; key {words(found['key'])}")
+
+
+def import_message(result):
+    """A refusal of security import in fixed words: the known phrases and status codes, or only a count."""
+    data = result.stdout + result.stderr
+    text = data.decode(errors="replace")
+    known = [label for phrase, label in IMPORT_PHRASES if phrase in text]
+    codes = sorted(set(re.findall(r"(?<![\w-])-2[56]\d{3}(?!\d)", text)))
+    if not (known or codes):
+        return f"exit {result.returncode}, unknown message of {len(data)} bytes"
+    return ", ".join([f"exit {result.returncode}", *known, *codes])
+
+
+def trust_answer(answers):
+    """With the trust filter the new keychain must show no valid identity: a synthetic one is never trusted."""
+    if len(answers) != 1:
+        raise Failed(f"the trust filter was asked {len(answers)} times")
+    answer, = answers
+    if re.search(rb"^\s*\d+\)", answer.stdout, re.M):
+        raise Failed("the trust filter accepted a synthetic identity")
+    if answer.returncode != 0 or b"0 valid identities found" not in answer.stdout:
+        raise Unclear(f"imported and read back, but the trust filter answered exit {answer.returncode}, "
+                      f"stdout {len(answer.stdout)} bytes")
+    return "the trust filter refused it as expected"
+
+
+def has_option(text, option):
+    """A whole word only: "--api-key" is not found in "--api-key-subject"."""
+    return re.search(rf"(?<![\w-]){re.escape(option)}(?![\w-])", text) is not None
+
+
 class Rehearsal:
     """Runs the probes one by one. Everything they create stays below one temporary folder."""
 
@@ -108,6 +230,9 @@ class Rehearsal:
         self.step = "no command"
         self.result = None
         self.counts = Counter()
+        self.import_ready = "UNKNOWN"  # Only p12_salt_8 sets it.
+        self.control_imported = False
+        self.measured = None
         self.search_list_before = self.search_list()
 
     # Commands
@@ -123,13 +248,21 @@ class Rehearsal:
         self.result = execute(command, input)
         return self.result
 
-    def tool(self, *args, data=None):
-        """Runs our own command. It ignores the set answers."""
+    def attempt(self, *args, data=None):
+        """Runs our own command and ignores the set answers. Returns the result, also of a failed command."""
         with patch.object(self, "answers", {}):
-            result = self.run(args, data)
+            return self.run(args, data)
+
+    def tool(self, *args, data=None):
+        """Runs our own command. A failed command is an error."""
+        result = self.attempt(*args, data=data)
         if result.returncode != 0:
             raise mac.ToolError("Command failed")
         return result.stdout
+
+    def secret(self):
+        """The synthetic password as OpenSSL reads it from stdin. It is never put on a command line."""
+        return (self.password + "\n").encode()
 
     @contextmanager
     def real_tools(self, answers=None):
@@ -170,12 +303,14 @@ class Rehearsal:
             raise
         except Unclear as error:
             outcome, facts = "unclear", str(error)
+        except Warned as error:
+            outcome, facts = "warned", str(error)
         except Failed as error:
             outcome, facts = "failed", str(error)
         except (Exception, SystemExit) as error:
             outcome, facts = "failed", f"{error_name(error)} after {self.last_command()}"
         self.counts[outcome] += 1
-        mark = {"passed": "", "unclear": "::warning::", "failed": "::error::"}[outcome]
+        mark = {"passed": "", "warned": "::warning::", "unclear": "::warning::", "failed": "::error::"}[outcome]
         print(f"{mark}{outcome} | {scope} | {probe.__name__} | {facts}", flush=True)
 
     # Samples
@@ -228,9 +363,44 @@ class Rehearsal:
         _, der = self.certificate("identity", f"CN = Apple Distribution: ÇÖÜ Əİ ({TEAM})\nOU = {TEAM}")
         path = self.folder / "identity.p12"
         self.tool("openssl", "pkcs12", "-export", "-in", self.folder / "identity.pem",
-                  "-inkey", self.folder / "identity.key", "-passout", "pass:" + self.password,
-                  *encryption, "-out", path)
+                  "-inkey", self.folder / "identity.key", "-passout", "stdin",
+                  *encryption, "-out", path, data=self.secret())
         return path.read_bytes(), der
+
+    def measured_identity(self):
+        """One synthetic identity for every measured .p12, so that only the encryption differs. Returns its DER."""
+        if self.measured is None:
+            _, self.measured = self.certificate("measured", f"CN = Apple Distribution: ÇÖÜ Əİ ({TEAM})\nOU = {TEAM}")
+        return self.measured
+
+    def sample(self, encryption, expected=None):
+        """Writes a .p12 of the measured identity, then reads its parameters back with OpenSSL.
+        A sample without the expected parameters is a fault of the rehearsal, never a macOS result."""
+        self.measured_identity()
+        path = self.folder / f"sample-{secrets.token_hex(8)}.p12"
+        self.tool("openssl", "pkcs12", "-export", "-in", self.folder / "measured.pem",
+                  "-inkey", self.folder / "measured.key", *encryption, "-passout", "stdin", "-out", path,
+                  data=self.secret())
+        found = self.p12_info(path)
+        wrong = differences(found, expected or {})
+        if wrong:
+            raise Failed("the synthetic sample has another " + ", ".join(wrong))
+        return path.read_bytes(), found
+
+    def p12_info(self, path):
+        """The parameters that OpenSSL reads from a sample with its own password."""
+        result = self.attempt("openssl", "pkcs12", "-in", path, "-info", "-noout", "-passin", "stdin",
+                              data=self.secret())
+        if result.returncode != 0:
+            raise Failed("OpenSSL could not read the synthetic sample with its own password")
+        # OpenSSL writes these lines to stderr. They are read here and never printed.
+        return p12_parameters((result.stdout + result.stderr).decode(errors="replace"))
+
+    def missing_options(self, *options):
+        """The options that this OpenSSL does not list. The exit code of -help differs between versions."""
+        result = self.attempt("openssl", "pkcs12", "-help")
+        text = (result.stdout + result.stderr).decode(errors="replace")
+        return [option for option in options if not re.search(rf"(?m)^[ \t]*{re.escape(option)}(?![\w-])", text)]
 
     def search_list(self):
         return self.tool("security", "list-keychains", "-d", "user")
@@ -238,19 +408,60 @@ class Rehearsal:
     def is_clean(self, root):
         return not root.exists() and self.search_list() == self.search_list_before
 
+    def clean(self, root):
+        """Runs the real cleanup and checks that nothing is left. An earlier error keeps its own step."""
+        step, result = self.step, self.result
+        try:
+            with self.real_tools():
+                mac.cleanup(root)
+        except mac.Interrupted:
+            raise
+        except (Exception, SystemExit) as error:
+            raise Failed(f"the cleanup failed, {error_name(error)} after {self.last_command()}") from None
+        if not self.is_clean(root):
+            raise Failed("the keychain folder or a changed search list was left behind")
+        self.step, self.result = step, result
+
     @contextmanager
     def export_folder(self, p12):
-        """A folder like the one the export uses. The real cleanup runs on every way out."""
+        """A folder like the one the export uses. The cleanup and the check for leftovers run on every way out.
+        A cleanup fault replaces the result of the probe, because then nothing else can be trusted."""
         root = self.folder / secrets.token_hex(8)
         root.mkdir(mode=0o700)
         try:
             (root / "identity.p12").write_bytes(p12)
             yield root
-        finally:
-            with self.real_tools():
-                mac.cleanup(root)
-        if not self.is_clean(root):
-            raise Failed("the keychain folder or a changed search list was left behind")
+        except mac.Interrupted:
+            with suppress(Exception, SystemExit):  # The stop is reported. main() still checks the search list.
+                self.clean(root)
+            raise
+        except (Exception, SystemExit):
+            self.clean(root)
+            raise
+        self.clean(root)
+
+    def import_identity(self, p12):
+        """Imports a .p12 with the real install_identity into a new keychain, which is removed afterwards.
+        Returns the refusal of security import, or None and the answer of the trust filter."""
+        trust = []
+
+        def both_answers(command):
+            # The real answer with -v is kept. A synthetic identity is never trusted, so QRLog reads
+            # the keychain without -v, and must find exactly the one identity of the sample.
+            trust.append(self.attempt(*command))
+            return self.tool(*(word for word in command if word != "-v"))
+
+        with self.export_folder(p12) as root:
+            try:
+                with self.real_tools({"security find-identity": both_answers}):
+                    identity = mac.install_identity(root, self.password)
+            except mac.ToolError:
+                if self.step != "security import":
+                    raise  # A failure at any other step is a fault, never a refusal.
+                return import_message(self.result), None
+            if (identity.certificate, identity.team) != (self.measured_identity(), TEAM):
+                raise Failed("another identity was read back after the import")
+            return None, trust_answer(trust)
 
     def program(self):
         """Compiles a minimal program. It is never started."""
@@ -297,6 +508,29 @@ def tool_versions(rehearsal):
         f"/usr/bin/openssl: {version(openssl, '/usr/bin/openssl', 'version')}",
         # Neither tool has a documented version option.
         path("security"), path("codesign")))
+
+
+def altool_options(rehearsal):
+    """Runs only --version and --help of altool, never an upload or a validation. The help shows that an
+    option is documented, not that it works. Nothing here can fail the build: a gap is only a warning."""
+    try:
+        version = rehearsal.attempt("xcrun", "altool", "--version")
+        usage = rehearsal.attempt("xcrun", "altool", "--help")
+    except (OSError, subprocess.TimeoutExpired):
+        raise Unclear("altool did not answer, " + rehearsal.last_command()) from None
+    number = re.search(r"\d+(?:\.\d+)+", (version.stdout + version.stderr).decode(errors="replace"))
+    text = (usage.stdout + usage.stderr).decode(errors="replace")
+    upload_lines = "\n".join(line for line in text.splitlines() if has_option(line, "--upload-package"))
+    others = [option for option in ALTOOL_OPTIONS[1:] if has_option(text, option)]
+    together = [option for option in others if has_option(upload_lines, option)]
+    elsewhere = [option for option in others if option not in together]
+    missing = [option for option in ALTOOL_OPTIONS if not has_option(text, option)]
+    facts = (f"altool {number[0] if number else 'version unknown'}; "
+             f"with --upload-package: {', '.join(together) or 'nothing'}; "
+             f"elsewhere: {', '.join(elsewhere) or 'nothing'}; not in the help: {', '.join(missing) or 'nothing'}")
+    if not upload_lines:
+        raise Unclear(f"no --upload-package in the help, exit {usage.returncode}, {facts}")
+    return facts
 
 
 def check_name(rehearsal, person):
@@ -430,19 +664,67 @@ def wrong_p12_password(rehearsal):
     return facts + ", keychain removed, search list restored"
 
 
+# The .p12 samples. The real file has MAC salt 8 (M8). OpenSSL 3.6 and later write 16 (M16) by default.
+
+def p12_control(rehearsal):
+    """The older encryption that macOS is known to import. Without it, a refusal below proves nothing."""
+    data, found = rehearsal.sample(P12_FOR_MACOS, CONTROL)
+    refusal, trust = rehearsal.import_identity(data)
+    if refusal:
+        raise Failed("the control sample was refused at security import, " + refusal)
+    rehearsal.control_imported = True
+    return f"{describe(found)}; imported, one identity with its key read back, {trust}"
+
+
+def p12_truncated_input(rehearsal):
+    """Half of a good file must be refused by the import step itself."""
+    data, _ = rehearsal.sample(P12_FOR_MACOS, CONTROL)
+    refusal, _ = rehearsal.import_identity(data[:len(data) // 2])
+    if refusal is None:
+        raise Failed("half of a sample was imported")
+    return "half of the control sample was refused at security import, " + refusal
+
+
+def import_measured(rehearsal, salt):
+    """Makes a sample with the parameters of the real file and the given MAC salt length, and imports it."""
+    missing = rehearsal.missing_options("-iter", "-macsaltlen")
+    if missing:
+        raise Unclear(f"this OpenSSL has no {' and no '.join(missing)}, so the sample was not made")
+    if not rehearsal.control_imported:
+        raise Unclear("the control sample was not imported, so a refusal would prove nothing")
+    data, found = rehearsal.sample(MEASURED + ("-macsaltlen", str(salt)), measured_parameters(salt))
+    refusal, trust = rehearsal.import_identity(data)
+    return refusal, trust, describe(found)
+
+
+def p12_salt_8(rehearsal):
+    """The parameters measured in the real .p12. Only this probe sets IMPORT_READY, and only for the import."""
+    try:
+        refusal, trust, parameters = import_measured(rehearsal, 8)
+    except Unclear as error:
+        raise Unclear(f"IMPORT_READY=UNKNOWN, {error}") from None
+    if refusal:
+        rehearsal.import_ready = "NO"
+        raise Warned(f"IMPORT_READY=NO, macOS refused it at security import, {refusal}; {parameters}")
+    rehearsal.import_ready = "YES"
+    return f"IMPORT_READY=YES for security import only, {trust}; {parameters}"
+
+
+def p12_salt_16(rehearsal):
+    """The default salt length of OpenSSL 3.6 and later. Measured for comparison only."""
+    refusal, trust, parameters = import_measured(rehearsal, 16)
+    result = f"refused at security import, {refusal}" if refusal else f"imported, {trust}"
+    return f"{result}; {parameters}"
+
+
 def default_p12_encryption(rehearsal):
-    p12, _ = rehearsal.p12()
-    with rehearsal.export_folder(p12) as root:
-        try:
-            with rehearsal.real_tools():
-                mac.install_identity(root, rehearsal.password)
-        except ValueError:
-            pass  # Imported. The untrusted identity is refused later, as expected.
-        except mac.ToolError:
-            if rehearsal.step != "security import":
-                raise
-            return "macOS refuses a .p12 with the default encryption of this OpenSSL"
-    return "macOS imports a .p12 with the default encryption of this OpenSSL"
+    """What this OpenSSL writes without options, and whether security import takes it. A measurement only."""
+    data, found = rehearsal.sample(())
+    shape = next((f"the M{salt} parameters" for salt in (8, 16) if not differences(found, measured_parameters(salt))),
+                 "other parameters")
+    refusal, trust = rehearsal.import_identity(data)
+    result = f"refused at security import, {refusal}" if refusal else f"imported, {trust}"
+    return f"this OpenSSL writes {shape} ({describe(found)}), {result}"
 
 
 def compiled_code(rehearsal):
@@ -568,12 +850,14 @@ def synthetic_profile(identity):
 
 
 PROBES = (
-    (SYSTEM, tool_versions),
+    (SYSTEM, tool_versions), (SYSTEM, altool_options),
     (QRLOG, ascii_name), (QRLOG, azerbaijani_name), (QRLOG, line_break_in_name), (QRLOG, wrong_team),
     (SYSTEM, apple_cms_decoder),
     (QRLOG, cms_accepted), (QRLOG, cms_changed_content), (QRLOG, cms_other_signer), (QRLOG, cms_untrusted_signer),
     (QRLOG, cms_with_system_roots), (QRLOG, cms_without_pin),
     (QRLOG, untrusted_identity), (QRLOG, identity_from_keychain), (QRLOG, wrong_p12_password),
+    # The control must come first: it shows that a refusal of the other samples is about their encryption.
+    (QRLOG, p12_control), (QRLOG, p12_truncated_input), (SYSTEM, p12_salt_8), (SYSTEM, p12_salt_16),
     (SYSTEM, default_p12_encryption),
     (SYSTEM, compiled_code), (QRLOG, unsigned_code), (SYSTEM, unsigned_entitlements),
     (QRLOG, adhoc_without_certificate),
@@ -608,8 +892,10 @@ def main(runner_temp):
             os.chdir(start)  # cleanup() moves into the folder that is deleted next.
             rehearsal.check(SYSTEM, search_list_unchanged)
     counts = rehearsal.counts
-    print(f"Rehearsal: {counts['passed']} passed, {counts['unclear']} unclear, {counts['failed']} failed. "
-          "Synthetic samples only, no real signing was tested.")
+    print(f"Rehearsal: {counts['passed']} passed, {counts['warned']} warned, {counts['unclear']} unclear, "
+          f"{counts['failed']} failed. Synthetic samples only, no real signing was tested.")
+    print(f"IMPORT_READY={rehearsal.import_ready} for the synthetic sample with the parameters of the real .p12, "
+          "security import only")
     if counts["failed"]:
         raise SystemExit(1)
 
