@@ -75,9 +75,11 @@ public sealed class DeviceChangeService : IDeviceChangeService
         {
             var used = await DeviceBindingAllowance.UsedAsync(_db, r.EmployeeId, now, ct);
             var recent = await DeviceBindingAllowance.RecentNewDevicesAsync(_db, r.EmployeeId, now, ct);
+            // Tags, not fingerprints: the new device becomes a binding the moment this is approved, and
+            // the current one already is one — both are half of a PIN-recovery credential (SEC-004).
             result.Add(new PendingDeviceChangeDto(
-                r.Id, r.EmployeeId, r.FullName, r.Current, r.NewDeviceFingerprint, r.RequestedAtUtc,
-                recent, used >= _options.MaxBindsPer30Days));
+                r.Id, r.EmployeeId, r.FullName, DeviceTag.For(r.Current), DeviceTag.For(r.NewDeviceFingerprint),
+                r.RequestedAtUtc, recent, used >= _options.MaxBindsPer30Days));
         }
 
         return result;
