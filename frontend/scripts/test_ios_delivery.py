@@ -454,6 +454,29 @@ class IpaReport(unittest.TestCase):
                 self.assertEqual(rules, ACCEPTED)
                 self.assertEqual(totals["archive_signatures"], 2)
 
+    def test_a_folder_does_not_replace_a_missing_sdk_signature(self):
+        capacitor, cordova = fixtures.SDK_RECORDS
+        self.export(records={cordova: fixtures.SDK_RECORDS[cordova], capacitor + "/": b""})
+        _, totals = self.refused("SDK_SIGNATURES_CHANGED", sdk_signature_missing=1)
+        self.assertEqual(totals["sdk_signatures"], 1)
+
+    def test_an_oversized_sdk_signature_is_never_unpacked(self):
+        capacitor, cordova = fixtures.SDK_RECORDS
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        fixtures.write_records(root / "App.xcarchive")
+        with ZipFile(root / "App.ipa", "x") as ipa:
+            ipa.writestr(capacitor, fixtures.SDK_RECORDS[capacitor])
+            ipa.writestr(cordova, b"0" * 100_000)
+        subject = report.Report(ios_macos.ToolError, ios_macos.Interrupted)
+        unpacked = []
+        read = ZipFile.read
+        with patch.object(ZipFile, "read", lambda archive, item: unpacked.append(item.filename) or read(archive, item)):
+            report.inspect_zip(subject, root / "App.ipa", root / "report", root / "App.xcarchive")
+        self.assertEqual(unpacked, [capacitor])
+        self.assertEqual((subject.problems["sdk_signature_changed"], subject.problems["sdk_signature_missing"]), (1, 0))
+
     def test_sdk_signatures_in_the_archive(self):
         capacitor, cordova = fixtures.SDK_RECORDS
 

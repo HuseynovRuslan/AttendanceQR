@@ -17,6 +17,21 @@ import ios_signing as policy
 import test_ios_signing as fx
 
 HELP = "--upload-package -t --apple-id --bundle-id --bundle-version --bundle-short-version-string --apiKey --apiIssuer"
+HELP_26_6 = ("--upload-package example.ipa --api-key KEY --api-issuer ISSUER\n"
+             "--platform -t --apple-id --bundle-version --bundle-short-version-string --apiKey --apiIssuer")
+# The shape of real altool output of Xcode 26.6. Private text stands where altool prints paths and identifiers.
+DELIVERY = "Delivery UUID: 0a1b2c3d-1111-2222-3333-444455556666"
+DELIVERED = f"""Running altool at path '/{fx.MARKER}/altool'...
+
+2026-07-21 07:22:45.591  INFO: [ContentDelivery.Uploader.C5D044B40]
+==========================================
+UPLOAD SUCCEEDED with no errors
+{DELIVERY}
+Transferred 217902678 bytes in 40.412 seconds (5.4MB/s, 43.137Mbps)
+==========================================
+No errors uploading archive at '/{fx.MARKER}/App.ipa'.
+"""
+STAMP = "2026-07-21 07:20:49.569 ERROR: "
 MOCK_PRIVATE = b"-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n"
 SYNTH = {**fx.ENV, "TF_MODE": "internal", "GITHUB_WORKFLOW_REF": tf.FLOW, "GITHUB_WORKFLOW_SHA": fx.ENV["GITHUB_SHA"],
          "IOS_ASC_APP_ID": tf.APP_ID, "IOS_CMS_SIGNER_SHA256": tf.digest(fx.FakeTools.SIGNER),
@@ -60,11 +75,12 @@ class GateTests(unittest.TestCase):
                 tf.altool_flags(HELP.replace(token+" ", " ", 1) if token != "--apiIssuer" else HELP[:-2])
 
     def test_xcode_26_6_syntax(self):
-        usage = "--upload-package example.ipa --api-key KEY --api-issuer ISSUER"
-        self.assertEqual(tf.altool_flags(usage + "\n--platform -t --apple-id --apiKey --apiIssuer"),
-                         (None, "--api-key", "--api-issuer"))
+        self.assertEqual(tf.altool_flags(HELP_26_6), ("--platform", "--api-key", "--api-issuer"))
         with self.assertRaises(SystemExit):
-            tf.altool_flags(usage.replace(" --api-key", "\n --api-key"))
+            tf.altool_flags(HELP_26_6.replace(" --api-key", "\n --api-key"))
+        for option in ("--platform", "--apple-id", "--bundle-version", "--bundle-short-version-string"):
+            with self.subTest(option=option), self.assertRaisesRegex(SystemExit, "No supported upload-package"):
+                tf.altool_flags(HELP_26_6.replace(option + " ", ""))
 
     def test_import_password_only_stdin(self):
         with patch.object(tf, "checked", return_value=b"DER") as run:
@@ -181,6 +197,93 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(labels, ["macos-26-intel"] * 3)
 
 
+class Answers(unittest.TestCase):
+    """Only a delivery that altool confirms counts. The texts have the shape of real Xcode 26 output."""
+
+    def judge(self, output, status=0):
+        certain, report = tf.judge(status, output.encode())
+        text = "\n".join(report)
+        self.assertNotIn(fx.MARKER, text)
+        self.assertRegex(text, r"\AUPLOAD result: (?:NOT_)?CONFIRMED\n"
+                               r"UPLOAD facts: exit=-?\d+ error_lines=\d+ success_lines=\d+ delivery_ids=\d+"
+                               r"(?:\nUPLOAD numbers:(?: -?\d{1,5})+)?(?:\nUPLOAD reasons:(?: [A-Z_]+)+)?\Z")
+        self.assertEqual(certain, "result: CONFIRMED" in text)
+        self.assertEqual(certain, "reasons" not in text)
+        return certain, text
+
+    def test_confirmed(self):
+        retried = "".join(STAMP + "[CDASCAPI.7BD] APP STORE CONNECT API list-apps: received status code 500; "
+                          f"internal server error. ({fx.MARKER}) (500)\n" for _ in range(2))
+        for name, output, errors in (
+                ("clean", DELIVERED, 0),
+                ("harmless error first", STAMP + f"[altool.101] Failed to get json from defaults for '{fx.MARKER}'\n"
+                 + DELIVERED, 1),
+                ("retried", retried + DELIVERED, 2),
+                ("warnings", DELIVERED.replace("with no errors", "with no errors, 2 warnings"), 0)):
+            with self.subTest(name=name):
+                certain, text = self.judge(output)
+                self.assertTrue(certain)
+                self.assertIn(f"error_lines={errors} success_lines=1 delivery_ids=1", text)
+
+    def test_exit_0_is_not_a_delivery(self):
+        failed = STAMP + "[altool.14C] Failed to upload package.\n"
+        for reason, output in (
+                ("UNKNOWN", ""), ("UNKNOWN", "synthetic upload"), ("UNKNOWN", failed),
+                ("UNKNOWN", "No errors uploading archive at 'App.ipa'."),
+                ("APPLE_ID_MISSING", "ERROR: Expected apple ID argument is missing, --apple-id. (29)"),
+                ("APP_NOT_FOUND",
+                 STAMP + f"[altool.6] Failed to determine the appleID from bundleID '{fx.MARKER}' (12)"),
+                ("NOT_AUTHENTICATED", STAMP + "[altool.14A] GET APP SETTINGS: received status code 401, auth issue.\n"
+                 + STAMP + f"[altool.14A] Failed to determine the Apple ID from Bundle ID '{fx.MARKER}' with platform "
+                 "'IOS'. Unable to authenticate. (-19209) (12)"),
+                ("ROLE_NOT_ALLOWED", STAMP + "[altool.1] CREATE BUILD: received status code 403; forbidden."),
+                ("BUILD_ALREADY_USED", STAMP + "[ContentDelivery.Uploader.14C] The provided entity includes an "
+                 f"attribute with a value that has already been used (-19232) The bundle version must be higher: '{fx.MARKER}'.\n"
+                 "      code : ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE\n" + failed),
+                ("VERSION_CLOSED", STAMP + "[ContentDelivery.Uploader.104]\nUPLOAD FAILED with 2 errors\n" + STAMP
+                 + "[altool.104] Validation failed (409) Invalid Pre-Release Train. The train '1.0' is closed."),
+                ("UPLOAD_LIMIT", STAMP + "[altool.1] Validation failed (409) Upload limit reached."),
+                ("PACKAGE_REFUSED", '*** Error: ERROR ITMS-90062: "This bundle is invalid." (-19241)'),
+                ("APPLE_SERVER_ERROR", STAMP + "[ContentDelivery.Uploader.13A] CREATE BUILD (ASSET_UPLOAD): received "
+                 "status code 500; internal server error. (500) Internal Server Error\n" + failed),
+                ("NETWORK", STAMP + "[altool.1] The request timed out. (-1001)"),
+                ("ARGUMENT_REFUSED", "Error: Unrecognized option '--upload-package'")):
+            with self.subTest(reason=reason):
+                certain, text = self.judge(output)
+                self.assertFalse(certain)
+                self.assertIn(reason, text.rpartition("reasons:")[2].split())
+                self.assertNotIn("BUILD_MAY_BE_DELIVERED", text)
+
+    def test_numbers_come_from_error_lines_only(self):
+        _, text = self.judge("Team (12345) sent (77)\n" + STAMP + "[altool.1] received status code 401. (-19209) (12) "
+                             "(6848161381)")
+        self.assertIn("UPLOAD numbers: -19209 12 401\n", text)
+
+    def test_contradicted_success_may_still_be_delivered(self):
+        error = STAMP + "[altool.1] Failed to upload package.\n"
+        for name, output, status in (
+                ("exit code", DELIVERED, 1), ("crash", DELIVERED + "freed pointer was not the last allocation", -6),
+                ("no delivery ID", DELIVERED.replace(DELIVERY, ""), 0),
+                ("short delivery ID", DELIVERED.replace(DELIVERY, DELIVERY[:-1]), 0),
+                ("text after the ID", DELIVERED.replace(DELIVERY, DELIVERY + " failed"), 0),
+                ("only a delivery ID", DELIVERY, 0), ("ID first", DELIVERY + "\nUPLOAD SUCCEEDED with no errors", 0),
+                ("twice", DELIVERED * 2, 0), ("later error", DELIVERED + error, 0),
+                ("plain error", "ERROR: something\n" + DELIVERED, 0),
+                ("failed line", "UPLOAD FAILED with 1 error\n" + DELIVERED, 0),
+                ("Apple code", "ITMS-90062 This bundle is invalid.\n" + DELIVERED, 0)):
+            with self.subTest(name=name):
+                certain, text = self.judge(output, status)
+                self.assertFalse(certain)
+                self.assertIn("UPLOAD reasons: BUILD_MAY_BE_DELIVERED", text)
+
+    def test_success_words_elsewhere_do_not_count(self):
+        for line in ("UPLOAD SUCCEEDED with 1 error", "not UPLOAD SUCCEEDED", "UPLOAD SUCCEEDEDX", "upload succeeded"):
+            with self.subTest(line=line):
+                certain, text = self.judge(DELIVERED.replace("UPLOAD SUCCEEDED with no errors", line))
+                self.assertFalse(certain)
+                self.assertIn("success_lines=0", text)
+
+
 class Submission(unittest.TestCase):
     def setUp(self):
         td = TemporaryDirectory()
@@ -191,7 +294,7 @@ class Submission(unittest.TestCase):
         self.sha = tf.digest(self.ipa.read_bytes())
         self.options = policy.export_options(fx.TEAM, fx.LOWER_UUID)
         self.log = io.StringIO()
-        self.result = subprocess.CompletedProcess([], 0, b"synthetic upload", fx.MARKER.encode())
+        self.result = subprocess.CompletedProcess([], 0, DELIVERED.encode())
         for cm in (contextlib.redirect_stdout(self.log), patch.dict(os.environ, SYNTH, clear=True),
                    patch.object(tf, "capabilities", return_value=tf.altool_flags(HELP))):
             cm.__enter__()
@@ -203,7 +306,8 @@ class Submission(unittest.TestCase):
 
     def fake(self, args, *, env, **kwargs):
         self.calls.append(args)
-        self.assertTrue(kwargs["capture_output"])
+        # Nothing may go straight to the public log, and one stream keeps the order of the lines.
+        self.assertEqual((kwargs["stdout"], kwargs["stderr"]), (subprocess.PIPE, subprocess.STDOUT))
         self.assertEqual(args[:4], ["/usr/bin/xcrun", "altool", "--upload-package", str(self.ipa)])
         self.assertEqual(args[args.index("--bundle-version")+1], "2")
         self.assertEqual(args[args.index("--bundle-id")+1], "az.qrlog.app.dev")
@@ -232,11 +336,27 @@ class Submission(unittest.TestCase):
 
     def test_success(self):
         self.submit()
+        self.assertIn("UPLOAD result: CONFIRMED\n", self.log.getvalue())
+        self.assertIn("altool confirmed the upload.", self.log.getvalue())
         self.check_once()
+
+    def test_unconfirmed_answer_fails_the_step(self):
+        for output in (b"", b"synthetic upload", (STAMP + "[altool.1] Unable to authenticate. (-19209)").encode()):
+            with self.subTest(output=output):
+                self.delivery.used, self.calls = False, []
+                self.log.seek(0)
+                self.log.truncate()
+                self.result = subprocess.CompletedProcess([], 0, output)
+                self.check_once()
+                self.assertIn("UPLOAD result: NOT_CONFIRMED\n", self.log.getvalue())
+                self.assertNotIn("altool confirmed", self.log.getvalue())
 
     def test_xcode_26_6_package_submission(self):
         def modern(args, **kw):
+            # The set that delivered a build with Xcode 26.6. Without --apple-id altool answered with error 29.
             self.assertEqual(args, ["/usr/bin/xcrun", "altool", "--upload-package", str(self.ipa),
+                                    "--platform", "ios", "--apple-id", "6848161381", "--bundle-id", "az.qrlog.app.dev",
+                                    "--bundle-version", "2", "--bundle-short-version-string", "1.0",
                                     "--api-key", SYNTH["ASC_KEY_ID"], "--api-issuer", SYNTH["ASC_ISSUER_ID"]])
             self.private = Path(kw["cwd"]) / "private_keys" / "AuthKey_ABCD123456.p8"
             self.assertEqual(self.private.read_bytes(), MOCK_PRIVATE)
@@ -244,7 +364,7 @@ class Submission(unittest.TestCase):
             self.calls.append(args)
             return self.result
         self.fake = modern
-        with patch.object(tf, "capabilities", return_value=(None, "--api-key", "--api-issuer")):
+        with patch.object(tf, "capabilities", return_value=tf.altool_flags(HELP_26_6)):
             self.submit()
         self.check_once()
 
@@ -252,10 +372,11 @@ class Submission(unittest.TestCase):
         self.result = subprocess.TimeoutExpired("fake", 1)
         with self.assertRaises(subprocess.TimeoutExpired):
             self.submit()
+        self.assertIn("UPLOAD reasons: BUILD_MAY_BE_DELIVERED TIMED_OUT\n", self.log.getvalue())
         self.check_once()
 
     def test_apple_failure(self):
-        self.result = subprocess.CompletedProcess([], 1, b"ITMS-90161", fx.MARKER.encode())
+        self.result = subprocess.CompletedProcess([], 1, b"ITMS-90161 " + fx.MARKER.encode())
         with self.assertRaises(SystemExit):
             self.submit()
         self.assertIn("ITMS-90161", self.log.getvalue())

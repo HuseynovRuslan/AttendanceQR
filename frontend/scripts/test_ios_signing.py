@@ -391,7 +391,9 @@ class Product(unittest.TestCase):
         capacitor, cordova = SDK_RECORDS
         self.check_ipa(archive, SDK_RECORDS)
         self.check_ipa(archive, {"Signatures/": b"", **SDK_RECORDS})
+        same_length = b"X" + SDK_RECORDS[cordova][1:]
         for records in ({}, {capacitor: SDK_RECORDS[capacitor]}, {**SDK_RECORDS, cordova: b"changed"},
+                        {**SDK_RECORDS, cordova: same_length},
                         {**SDK_RECORDS, cordova: b""}, {**SDK_RECORDS, cordova: SDK_RECORDS[capacitor]}):
             with self.subTest(records=sorted(records)), self.assertRaisesRegex(SystemExit, "changed during export"):
                 self.check_ipa(archive, records)

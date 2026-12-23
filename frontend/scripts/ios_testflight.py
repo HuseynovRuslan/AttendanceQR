@@ -22,6 +22,23 @@ APP_ID = "6848161381"
 KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8_BASE64")
 CREDENTIALS = (*KEYS, "IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64")
 REFUSAL = "TestFlight-only dispatch required"
+# Why altool did not confirm an upload. Apple does not document these texts. They come from real Xcode 26 output
+# in fastlane issues 29820 and 30130, waddle issues 240 and 390, frict-ios pull requests 10 and 14, and Bitrise tests.
+REASONS = (
+    ("APPLE_ID_MISSING", r"expected apple id argument"),
+    ("APP_NOT_FOUND", r"determine the apple ?id from bundle ?id|no suitable application records"),
+    ("NOT_AUTHENTICATED", r"status code 401|unable to authenticate|failed to authenticate|not_authorized"),
+    ("ROLE_NOT_ALLOWED", r"status code 403|forbidden"),
+    ("AGREEMENT_PENDING", r"license agreement|agreements?,? .{0,40}(?:missing|expired|accept)"),
+    ("BUILD_ALREADY_USED", r"attribute\.invalid\.duplicate|bundle version must be higher"),
+    ("VERSION_CLOSED", r"invalid pre-release train|closed for new build"),
+    ("UPLOAD_LIMIT", r"upload limit"),
+    ("PACKAGE_REFUSED", r"validation_error|validation failed|bundle is invalid"),
+    ("APPLE_SERVER_ERROR", r"status code 5\d\d|internal server error"),
+    ("NETWORK", r"timed out|network connection|could not connect"),
+    ("ARGUMENT_REFUSED", r"unrecognized|unknown option|argument is missing"),
+    ("TOOL_CRASHED", r"uncaught exception|freed pointer"),
+)
 
 
 def homebrew(machine):
@@ -54,11 +71,14 @@ def altool_flags(help_text):
     def tokens(s):
         return set(re.findall(r"(?<![\w-])--?[A-Za-z][A-Za-z0-9-]*", s))
     words = tokens(help_text)
-    # Xcode 26.6 run 51043018163: the package example includes both API flags,
-    # but --bundle-id is absent. altool reads app metadata from the verified IPA.
+    # Xcode 26.6 run 51043018163: the package example includes both API flags, but --bundle-id is absent.
+    # Without --apple-id this altool refuses the package (error 29) or looks for the app by itself, and
+    # az.qrlog.app is a prefix of our bundle ID. With all of them it delivered frict-ios 0.0.4.
     modern = {"--upload-package", "--api-key", "--api-issuer"}
     if "--bundle-id" not in words and any(modern <= tokens(s) for s in help_text.splitlines()):
-        return None, "--api-key", "--api-issuer"
+        require({"--platform", "--apple-id", "--bundle-version", "--bundle-short-version-string"} <= words,
+                "No supported upload-package")
+        return "--platform", "--api-key", "--api-issuer"
     require({"--upload-package", "--apple-id", "--bundle-id", "--bundle-version",
              "--bundle-short-version-string"} <= words, "No supported upload-package")
     def pick(*choices):
@@ -73,6 +93,37 @@ def checked(*command, data=None, timeout=60):
     result = subprocess.run(command, input=data, capture_output=True, timeout=timeout)
     require(result.returncode == 0, "Local tool check failed")
     return result.stdout
+
+
+def judge(status, output):
+    """Reads altool's answer: is the delivery certain, and what may be logged. Its own text is never shown.
+
+    altool of Xcode 26 can exit 0 after a failed upload and can print an ERROR line before a good one. So only
+    its success line with one delivery ID counts, and nothing may contradict it.
+    """
+    lines = [line.strip() for line in output.decode(errors="replace").splitlines()]
+    def places(pattern):
+        return [place for place, line in enumerate(lines) if re.search(pattern, line)]
+    errors = places(r"(?i)(?:^|[^\w/-])error:")
+    success = places(r"^UPLOAD SUCCEEDED(?! with [1-9]\d* error)\b")
+    delivery = places(r"^Delivery UUID: [0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
+    refused = places(r"(?i)^ERROR:|UPLOAD FAILED|VALIDATION FAILED|\bITMS-\d")
+    certain = (status == 0 and len(success) == len(delivery) == 1 and not refused
+               and all(place < success[0] for place in errors) and success[0] < delivery[0])
+    report = ["UPLOAD result: " + ("CONFIRMED" if certain else "NOT_CONFIRMED"),
+              f"UPLOAD facts: exit={int(status)} error_lines={len(errors)} success_lines={len(success)} "
+              f"delivery_ids={len(delivery)}"]
+    numbers = {int(number) for place in errors
+               for pair in re.findall(r"\((-?\d{1,5})\)|status code (\d{3})\b", lines[place])
+               for number in pair if number}
+    if numbers:
+        report.append("UPLOAD numbers: " + " ".join(map(str, sorted(numbers)[:10])))
+    if not certain:
+        reasons = [name for name, pattern in REASONS if places("(?i)" + pattern)]
+        if success or delivery:
+            reasons.insert(0, "BUILD_MAY_BE_DELIVERED")
+        report.append("UPLOAD reasons: " + (" ".join(reasons) or "UNKNOWN"))
+    return certain, report
 
 
 def capabilities():
@@ -181,22 +232,27 @@ class Delivery:
             env["API_PRIVATE_KEYS_DIR"] = str(keydir)
             require(digest(regular(ipa)) == sha, "IPA changed after verification")
             self.used = True
-            args = ["/usr/bin/xcrun", "altool", "--upload-package", str(ipa)]
-            if platform is not None:
-                args.extend([platform, "ios", "--apple-id", APP_ID, "--bundle-id", BUNDLE,
-                             "--bundle-version", self.build, "--bundle-short-version-string", VERSION])
-            args.extend([key_flag, self.key, issuer_flag, self.issuer])
+            # The complete set always goes along, so altool never has to guess which app is meant.
+            args = ["/usr/bin/xcrun", "altool", "--upload-package", str(ipa), platform, "ios",
+                    "--apple-id", APP_ID, "--bundle-id", BUNDLE,
+                    "--bundle-version", self.build, "--bundle-short-version-string", VERSION,
+                    key_flag, self.key, issuer_flag, self.issuer]
             print("Submitting verified QRLog Test 1.0 (" + self.build + ") once. Check ASC before any retry.", flush=True)
-            result = subprocess.run(args, env=env, cwd=directory, capture_output=True, timeout=900,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
-            message = result.stdout + b"\n" + result.stderr
-            codes = sorted(set(re.findall(rb"\bITMS-[0-9]{4,6}\b", message)))
+            try:
+                # One stream keeps the order of altool's lines.
+                result = subprocess.run(args, env=env, cwd=directory, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, timeout=900,
+                                        stdin=subprocess.DEVNULL, start_new_session=True)
+            except subprocess.TimeoutExpired:
+                print("UPLOAD result: NOT_CONFIRMED\nUPLOAD reasons: BUILD_MAY_BE_DELIVERED TIMED_OUT", flush=True)
+                raise
+            codes = sorted(set(re.findall(rb"\bITMS-[0-9]{4,6}\b", result.stdout)))
             if codes:
                 print("Apple codes " + ", ".join(x.decode("ascii") for x in codes[:10]))
-            require(result.returncode == 0 and message.strip()
-                    and not re.search(rb"(?im)^\s*(?:ERROR:|UPLOAD FAILED|VALIDATION FAILED)", message),
-                    "Inspect App Store Connect before retry")
-        print("altool exited successfully. Verify processing in QRLog Test > TestFlight.", flush=True)
+            certain, report = judge(result.returncode, result.stdout)
+            print("\n".join(report), flush=True)
+            require(certain, "Inspect App Store Connect before retry")
+        print("altool confirmed the upload. Verify processing in QRLog Test > TestFlight.", flush=True)
 
 
 def secret_free_runner():

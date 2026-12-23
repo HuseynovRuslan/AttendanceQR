@@ -180,6 +180,7 @@ def inspect_sdk_signatures(report, xcarchive):
 def inspect_zip(report, ipa, root, xcarchive):
     """Counts the entries. Unpacks only safe files of App.app, so the app is checked even if the IPA has more."""
     seen = set()
+    records = set()
     size = 0
     with ZipFile(ipa) as archive:
         for item in archive.infolist():
@@ -206,8 +207,11 @@ def inspect_zip(report, ipa, root, xcarchive):
                 report.totals["symbols"] += 1
             elif item.filename in policy.SDK_SIGNATURES:
                 original = xcarchive / item.filename
+                records.add(item.filename)
                 report.totals["sdk_signatures"] += 1
+                # The size is compared first, so an oversized entry is never unpacked.
                 report.found("sdk_signature_changed", not original.is_file()
+                             or original.stat().st_size != item.file_size
                              or original.read_bytes() != archive.read(item))
             elif not item.filename.startswith("Payload/App.app/"):
                 report.problems[content_word(parts)] += 1
@@ -219,8 +223,7 @@ def inspect_zip(report, ipa, root, xcarchive):
                     with dest.open("xb") as output:
                         output.write(archive.read(item))
                     dest.chmod(0o700 if (item.external_attr >> 16) & 0o111 else 0o600)
-    report.problems["sdk_signature_missing"] += len(policy.SDK_SIGNATURES) - len(seen & {
-        name.casefold() for name in policy.SDK_SIGNATURES})
+    report.problems["sdk_signature_missing"] += len(set(policy.SDK_SIGNATURES) - records)
     report.totals["zip_megabytes"] = size >> 20
     report.found("zip_too_large", size > 512 << 20)
     report.found("zip_too_many", len(seen) > 4096)
