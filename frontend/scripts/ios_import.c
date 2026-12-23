@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <sys/resource.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pkcs12.h>
@@ -86,6 +87,8 @@ done:
 int main(int argc, char **argv) {
     struct rlimit lim = {0,0};
     if (setrlimit(RLIMIT_CORE, &lim) != 0 || argc != 3) return 2;
+    /* The loaded libcrypto must be the one whose headers were compiled in. */
+    if (OpenSSL_version_num() != OPENSSL_VERSION_NUMBER) return 2;
     int rc = 3, nk = 0;
     char pw[4096] = {0};
     PKCS12 *box = NULL;

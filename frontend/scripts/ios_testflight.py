@@ -1,8 +1,9 @@
-"""QRLog Test only. No network during probe. One explicit ASC submission per dispatch."""
+"""QRLog Test only. No network during probe or rehearse. One explicit ASC submission per dispatch."""
 import base64
 import hashlib
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import subprocess
@@ -14,13 +15,22 @@ from ios_preflight import require, digest, regular
 
 APPLE_ROOT = "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024"
 FLOW = gate.REPO + "/.github/workflows/ios-testflight.yml@" + gate.REF
+UNSIGNED_FLOW = gate.REPO + "/.github/workflows/ios-unsigned.yml@" + gate.REF
 BUNDLE = "az.qrlog.app.dev"
 VERSION = "1.0"
 APP_ID = "6848161381"
-OPENSSL = Path("/opt/homebrew/bin/openssl")
 KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8_BASE64")
 CREDENTIALS = (*KEYS, "IOS_DIST_P12_BASE64", "IOS_DIST_P12_PASSWORD", "IOS_TEST_PROFILE_BASE64")
 REFUSAL = "TestFlight-only dispatch required"
+
+
+def homebrew(machine):
+    # Homebrew's fixed location on Intel and on Apple silicon.
+    return Path("/usr/local" if machine == "x86_64" else "/opt/homebrew")
+
+
+BREW = homebrew(platform.machine())
+OPENSSL = BREW / "bin/openssl"
 
 
 def dispatch(env):
@@ -71,10 +81,23 @@ def capabilities():
     return altool_flags((r.stdout + r.stderr).decode(errors="replace"))
 
 
+def openssl_prefix():
+    # On Intel, /usr/local also holds other software. Only a package in the Homebrew Cellar is accepted.
+    executable = OPENSSL.resolve(strict=True)
+    prefix = executable.parent.parent
+    headers = prefix / "include/openssl"
+    require(prefix.is_relative_to(BREW / "Cellar") and (headers / "pkcs12.h").is_file()
+            and (prefix / "lib/libcrypto.dylib").is_file(), "Missing Homebrew OpenSSL development files")
+    # "openssl version" names the executable and the libcrypto it loaded. Both must match the headers.
+    expected = re.findall(r'(?m)^#[ \t]*define[ \t]+OPENSSL_VERSION_STR[ \t]+"([^"]+)"',
+                          (headers / "opensslv.h").read_text())
+    found = re.findall(r"OpenSSL (\S+)", checked(executable, "version").decode())
+    require(len(expected) == 1 and found == expected * 2, "OpenSSL executable, libcrypto and headers differ")
+    return prefix
+
+
 def build_helper(root):
-    prefix = OPENSSL.resolve(strict=True).parent.parent
-    require(prefix.is_relative_to(Path("/opt/homebrew")) and (prefix / "include/openssl/pkcs12.h").is_file(),
-            "Missing Homebrew OpenSSL development headers")
+    prefix = openssl_prefix()
     exe = root / "qrlog-import"
     source = Path(__file__).resolve().with_name("ios_import.c")
     regular(source)
@@ -176,17 +199,38 @@ class Delivery:
         print("altool exited successfully. Verify processing in QRLog Test > TestFlight.", flush=True)
 
 
-def probe():
+def secret_free_runner():
     require(sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and not any(os.environ.get(key) for key in CREDENTIALS), "Expected secret-free macOS runner")
+
+
+def probe():
+    secret_free_runner()
     dispatch(os.environ)
+    synthetic_check()
+
+
+def rehearse():
+    # The same check for the unsigned push build. It is not a dispatch: probe, internal and Delivery stay closed to it.
+    secret_free_runner()
+    expected = {"GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": gate.REF,
+                "GITHUB_WORKFLOW_REF": UNSIGNED_FLOW}
+    require(expected.items() <= dict(os.environ).items() and "TF_MODE" not in os.environ,
+            "Unsigned push build required")
+    synthetic_check()
+
+
+def synthetic_check():
     capabilities()
+    prefix = openssl_prefix()
+    print(f"Homebrew {prefix.parent.name} {prefix.name} on {platform.machine()}: "
+          "executable, libcrypto and headers match")
     with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as name:
         root = Path(name).resolve()
         synthetic(build_helper(root), root)
 
 
 if __name__ == "__main__":
-    require(sys.argv[1:] == ["probe"], "Only a secret-free probe is available")
+    require(sys.argv[1:] in (["probe"], ["rehearse"]), "Only a secret-free probe or rehearsal is available")
     os.umask(0o077)
-    probe()
+    probe() if sys.argv[1] == "probe" else rehearse()

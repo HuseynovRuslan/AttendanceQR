@@ -50,7 +50,7 @@ jobs:
       github.run_attempt == '1' &&
       github.workflow_ref == 'HuseynovRuslan/AttendanceQR/.github/workflows/ios-testflight.yml@refs/heads/release/ios-capacitor' &&
       github.sha == inputs.sha
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     outputs:
       manifest: ${{ steps.pack.outputs.manifest }}
@@ -128,7 +128,7 @@ jobs:
       github.repository == 'HuseynovRuslan/AttendanceQR' &&
       github.ref == 'refs/heads/release/ios-capacitor' &&
       github.sha == inputs.sha
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 40
     environment: ios-test
     env:
