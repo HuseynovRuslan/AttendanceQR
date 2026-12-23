@@ -44,7 +44,7 @@ export function PhotoWarningGate() {
   }
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-black/60 p-4 sm:items-center">
+    <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-black/60 p-4 pb-[calc(1rem+var(--safe-bottom))] sm:items-center">
       <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
         <div className="flex items-start gap-3">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-red-100 text-xl">⚠️</span>

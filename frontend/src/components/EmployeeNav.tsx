@@ -14,7 +14,7 @@ export function EmployeeNav({ title }: { title: string }) {
     }`
 
   return (
-    <header className="border-b border-slate-800 bg-slate-900">
+    <header className="border-b border-slate-800 bg-slate-900 pt-[var(--safe-top)]">
       <div className="flex items-center justify-between px-4 py-3">
         <span className="font-semibold text-white">{title}</span>
         <button

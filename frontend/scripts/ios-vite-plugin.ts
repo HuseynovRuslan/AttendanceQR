@@ -58,9 +58,11 @@ export function iosProfileGuard(options: { env?: Env } = {}): Plugin {
       this.emitFile({ type: 'asset', fileName, source: readFileSync(join(iosDir, fileName)) })
     },
     transformIndexHtml(html) {
-      if (profile?.name !== 'test') return
+      if (!profile) return
+      const page = edgeToEdge(html)
+      if (profile.name !== 'test') return page
       const startup = readFileSync(join(iosDir, 'winter-start.js'), 'utf8')
-      return { html, tags: [{ tag: 'script', children: startup, injectTo: 'body' }] }
+      return { html: page, tags: [{ tag: 'script', children: startup, injectTo: 'body' }] }
     },
     writeBundle() {
       written = true
@@ -86,6 +88,25 @@ export function iosProfileGuard(options: { env?: Env } = {}): Plugin {
       writeFileSync(join(outDir, STAMP_FILE), stampFor(profile))
     },
   }
+}
+
+/**
+ * The iPhone app's page covers the whole screen, clock and home line included (capacitor.config.ts). Two things in
+ * index.html make that work, and only this build gets them, so the website and the Android app stay as they are:
+ * `viewport-fit=cover` makes iOS tell the page how much room those two need, and the class switches on the spacing
+ * in src/index.css. A page this cannot change is refused: the header would sit under the clock.
+ */
+export function edgeToEdge(html: string): string {
+  const changes: [RegExp, string][] = [
+    [/<html lang="az">/g, '<html lang="az" class="ios-app">'],
+    [/(<meta name="viewport" content="[^"]*)(" \/>)/g, '$1, viewport-fit=cover$2'],
+  ]
+  return changes.reduce((page, [pattern, replacement]) => {
+    if (page.match(pattern)?.length !== 1 || page.includes('viewport-fit=cover')) {
+      throw new Error(`index.html changed: expected exactly one ${pattern.source} for the iPhone build.`)
+    }
+    return page.replace(pattern, replacement)
+  }, html)
 }
 
 /** Files read as text, so that the checks see what the app will read. Every other file is read byte by byte. */

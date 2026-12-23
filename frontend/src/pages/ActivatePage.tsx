@@ -126,7 +126,7 @@ export function ActivatePage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-slate-100 px-4 pt-[calc(1rem+var(--safe-top))] pb-[calc(1rem+var(--safe-bottom))]">
       <div className="w-full max-w-sm bg-white rounded-2xl shadow-lg p-6 space-y-5">
         <div className="text-center">
           <h1 className="text-2xl font-bold text-slate-800">Hesabı aktivləşdir</h1>

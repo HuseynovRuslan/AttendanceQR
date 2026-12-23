@@ -155,7 +155,7 @@ export function SetPinPage() {
 
   if (phase === 'photo') {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4 text-slate-900">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 pt-[calc(1rem+var(--safe-top))] pb-[calc(1rem+var(--safe-bottom))] text-slate-900">
         <div className="w-full max-w-sm rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
           <h1 className="text-center text-xl font-bold">Referans şəkli çəkin</h1>
           <p className="mt-1 text-center text-sm text-slate-500">
@@ -225,7 +225,7 @@ export function SetPinPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4 text-slate-900">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 pt-[calc(1rem+var(--safe-top))] pb-[calc(1rem+var(--safe-bottom))] text-slate-900">
       <form onSubmit={onSubmitPin} className="w-full max-w-sm rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
         <h1 className="text-center text-xl font-bold">Öz PIN-inizi təyin edin</h1>
         <p className="mt-2 text-center text-sm text-slate-500">

@@ -34,12 +34,12 @@ export function ScanTimingPanel() {
         type="button"
         onClick={() => (open ? setOpen(false) : show())}
         aria-label="Ölçmə"
-        className="fixed bottom-4 left-4 z-[60] grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-slate-800 text-lg text-white shadow-lg"
+        className="fixed bottom-[calc(1rem+var(--safe-bottom))] left-4 z-[60] grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-slate-800 text-lg text-white shadow-lg"
       >
         ⏱
       </button>
       {open && (
-        <div className="fixed inset-x-3 bottom-20 z-[60] max-h-[70vh] overflow-auto rounded-2xl border border-white/15 bg-slate-900 p-4 text-left shadow-2xl">
+        <div className="fixed inset-x-3 bottom-[calc(5rem+var(--safe-bottom))] z-[60] max-h-[70vh] overflow-auto rounded-2xl border border-white/15 bg-slate-900 p-4 text-left shadow-2xl">
           <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-200 select-text">{text}</pre>
           <div className="mt-3 flex gap-2">
             <button type="button" onClick={() => void copy()} className="flex-1 rounded-xl bg-blue-600 py-2.5 text-sm font-bold text-white">

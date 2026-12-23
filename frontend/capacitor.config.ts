@@ -30,7 +30,13 @@ const android: CapacitorConfig = {
  * add ios sets up Xcode from the verified profile. sync ios also copies this identity into the app, but
  * does not rename an existing Xcode target. CI must still check the target and the compiled product.
  *
- * - contentInset 'always': the page starts below the status bar and above the home indicator.
+ * - contentInset 'never': the page covers the whole screen. With 'always' it stopped below the clock and above the
+ *   home line while its height was still the whole screen, so every screen scrolled a little and two strips showed the
+ *   colour below. The screens leave room for the clock and the line themselves (src/index.css, --safe-top/--safe-bottom).
+ * - backgroundColor: what is seen before the page has drawn. The test app starts on the sky of its launch screen. Without
+ *   a colour Capacitor takes the system one, which is black on a phone in dark mode.
+ * - SystemBars LIGHT: dark letters for the clock on our light screens. Left alone, Capacitor follows the phone's dark
+ *   mode and writes white on white. The dark screens change it while they are open (src/lib/statusBar.ts).
  * - webContentsDebuggingEnabled false: Safari on a Mac cannot inspect the app's page, even in a test build.
  * - includePlugins []: no native plugin is built into the iPhone app. The only one installed is push notifications,
  *   and the first iPhone builds have no push (the page never calls it on iOS: lib/push.ts). Without this, Xcode would
@@ -42,11 +48,12 @@ const ios = (profile: Profile): CapacitorConfig => ({
   appName: profile.name === 'test' ? 'QRLog Test' : 'QRLog',
   webDir: android.webDir,
   ios: {
-    contentInset: 'always',
-    ...(profile.name === 'test' ? { backgroundColor: '#77BDFF' } : {}),
+    contentInset: 'never',
+    backgroundColor: profile.name === 'test' ? '#77BDFF' : '#F8FAFC',
     webContentsDebuggingEnabled: false,
     includePlugins: [],
   },
+  plugins: { SystemBars: { style: 'LIGHT' } },
 })
 
 // The Capacitor command line reads this file for every command. `npx cap sync android` gets the Android

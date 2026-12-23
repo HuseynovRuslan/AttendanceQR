@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getMyAttendance, getMySummary, type AttendanceRecord } from '../api/attendance'
 import { STATUS_MAP } from '../components/StatusBadge'
 import { EmployeeNav } from '../components/EmployeeNav'
+import { useDarkStatusBar } from '../lib/statusBar'
 import { fmtDate, fmtDuration, fmtTime } from '../lib/format'
 import { companyDate, todayStr } from '../lib/att'
 
@@ -13,6 +14,7 @@ const STATUS_TONE: Record<string, string> = {
 }
 
 export function HistoryPage() {
+  useDarkStatusBar()
   const [records, setRecords] = useState<AttendanceRecord[]>([])
   const [summary, setSummary] = useState<{ workDays: number; lateCount: number; absentDays: number } | null>(null)
   const [loading, setLoading] = useState(true)
@@ -50,7 +52,7 @@ export function HistoryPage() {
     <div className="min-h-screen flex flex-col bg-slate-900 text-white">
       <EmployeeNav title="Tarixçəm" />
 
-      <main className="flex-1 p-4 flex flex-col items-center gap-4">
+      <main className="flex-1 p-4 pb-[calc(1rem+var(--safe-bottom))] flex flex-col items-center gap-4">
         <div className="w-full max-w-md">
           {summary && (
             <div className="bg-slate-800 rounded-2xl p-4 mb-4 text-center">

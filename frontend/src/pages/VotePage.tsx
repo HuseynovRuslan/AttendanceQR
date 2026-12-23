@@ -54,7 +54,7 @@ export function VotePage() {
     <div className="min-h-screen bg-slate-50">
       <SubPageHeader title="Ayın işçisi" />
       {/* Room for the sticky confirm bar so the last candidate is never hidden behind it. */}
-      <main className="mx-auto max-w-md p-4 pb-32">
+      <main className="mx-auto max-w-md p-4 pb-[calc(8rem+var(--safe-bottom))]">
         {!status ? (
           <div className="h-40" aria-busy="true" />
         ) : done || status.hasVoted ? (
@@ -153,7 +153,7 @@ export function VotePage() {
             {/* The confirm button follows the selection instead of waiting at the end of a 50-name
                 list — picking someone and then having to scroll to act on it loses votes. */}
             {picked && (
-              <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 px-4 pb-5 pt-3 backdrop-blur">
+              <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 px-4 pb-[calc(1.25rem+var(--safe-bottom))] pt-3 backdrop-blur">
                 <div className="mx-auto max-w-md">
                   <button
                     onClick={() => void submit()}

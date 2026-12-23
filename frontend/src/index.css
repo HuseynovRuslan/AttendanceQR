@@ -7,6 +7,24 @@ body,
 }
 
 /*
+ * The iPhone app draws edge to edge: under the clock at the top and under the home line at the bottom
+ * (capacitor.config.ts, contentInset 'never'). Each screen gives that room to its own header, bar or
+ * padding through these two, so the strip carries the screen's colour. The class is written only into the
+ * iPhone build's index.html (scripts/ios-vite-plugin.ts); everywhere else both are 0 and nothing moves.
+ */
+:root {
+  --safe-top: 0px;
+  --safe-bottom: 0px;
+}
+
+html.ios-app {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* No rubber band past the ends of a page: behind it is the colour of the launch screen. */
+  overscroll-behavior: none;
+}
+
+/*
  * «Yüngül rejim» — an old phone (see lib/lite.ts). The blur behind every translucent card, the soft
  * glows and the endless pulses are what such a phone cannot draw in time, least of all over a live
  * camera picture. They are switched off; everything else is as it was.

@@ -41,7 +41,7 @@ export function ConsentGate({ children }: { children: React.ReactNode }) {
   if (needed === null || needed === false) return <>{children}</>
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-8">
+    <div className="min-h-screen bg-slate-50 px-4 pt-[calc(2rem+var(--safe-top))] pb-[calc(2rem+var(--safe-bottom))]">
       <div className="mx-auto max-w-md">
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="text-4xl">🔒</div>

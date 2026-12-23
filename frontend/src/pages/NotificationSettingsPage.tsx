@@ -340,7 +340,7 @@ function LeaveDialog({
     return () => document.removeEventListener('keydown', onKey)
   }, [onStay])
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 sm:items-center" onClick={onStay}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 pb-[calc(1rem+var(--safe-bottom))] sm:items-center" onClick={onStay}>
       <div
         role="alertdialog"
         aria-modal="true"

@@ -27,7 +27,7 @@
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  padding: calc(24px + var(--safe-top)) 24px max(24px, env(safe-area-inset-bottom));
   background: #fff;
 }
 /* Logo row */

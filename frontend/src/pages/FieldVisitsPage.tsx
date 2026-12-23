@@ -566,7 +566,7 @@ function SelfReportSheet({ onClose, onDone }: { onClose: () => void; onDone: () 
   return (
     <div className="fixed inset-0 z-50">
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={busy ? undefined : onClose} />
-      <div className="absolute inset-x-0 bottom-0 max-h-[88vh] overflow-y-auto rounded-t-3xl bg-white p-5 pb-8 shadow-2xl">
+      <div className="absolute inset-x-0 bottom-0 max-h-[88vh] overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(2rem,var(--safe-bottom))] shadow-2xl">
         <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-slate-200" />
         <div className="text-xl font-extrabold text-slate-900">Haradasınız?</div>
         <div className="mt-1 text-sm text-slate-500">

@@ -3,6 +3,7 @@ import ast
 import builtins
 from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -10,6 +11,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -22,6 +24,7 @@ import ios_macos
 import ios_preflight as gate
 import ios_sdk_signatures
 import ios_signing as policy
+import ios_simulator
 import ios_testflight
 import test_ios_signing as fixtures
 
@@ -348,6 +351,7 @@ class IpaReport(unittest.TestCase):
                  {"info_orientation": 1}),
                 ("INFO_USAGE_CHANGED", self.info(NSCameraUsageDescription=private), {"info_usage": 1}),
                 ("INFO_USAGE_MISSING", self.info(NSCameraUsageDescription=""), {"info_usage": 1}),
+                ("INFO_ENCRYPTION", self.info(ITSAppUsesNonExemptEncryption=True), {"info_encryption": 1}),
                 ("INFO_MICROPHONE_OR_LOCATION", self.info(NSMicrophoneUsageDescription=private),
                  {"info_microphone": 1}),
                 ("INFO_BUILD_OR_ASSETS", self.info(CFBundleVersion=private), {"info_build": 1}),
@@ -652,6 +656,76 @@ class UnsignedArchive(unittest.TestCase):
             with self.subTest(name=name), patch.dict(os.environ, {name: "x"}), self.assertRaises(SystemExit):
                 self.show()
         self.assertEqual(self.commands, [])
+
+
+class Simulator(unittest.TestCase):
+    """The pictures of the app's start. The simulator and Xcode are replaced here."""
+
+    SKY, PAGE, DARK = (0x77, 0xBD, 0xFF), (0xFF, 0xFF, 0xFF), (0x08, 0x0C, 0x14)
+
+    @staticmethod
+    def picture(top, middle, bottom, depth=24, upside_down=True):
+        """A small BMP: 10 rows, the first and the last in their own colour."""
+        width, height, size = 6, 10, depth // 8
+        rows = [bytes((*reversed(colour), 255)[:size]) * width for colour in (top, *[middle] * (height - 2), bottom)]
+        rows = [row.ljust((width * size + 3) // 4 * 4, b"\0") for row in rows]
+        signed = height if upside_down else -height
+        header = struct.pack("<2sIHHIIiiHH", b"BM", 0, 0, 0, 54, 40, width, signed, 1, depth)
+        return header.ljust(54, b"\0") + b"".join(reversed(rows) if upside_down else rows)
+
+    def test_strip_colours(self):
+        for depth in (24, 32):
+            for upside_down in (True, False):
+                with self.subTest(depth=depth, upside_down=upside_down):
+                    data = self.picture(self.SKY, self.PAGE, self.DARK, depth, upside_down)
+                    self.assertTrue(ios_simulator.is_sky(data, .005))
+                    self.assertFalse(ios_simulator.is_sky(data, .5))
+                    self.assertFalse(ios_simulator.is_sky(data, .995))
+        with self.assertRaisesRegex(SystemExit, "picture format"):
+            ios_simulator.is_sky(b"PNG" + bytes(60), .5)
+
+    def test_newest_iphone(self):
+        prefix = "com.apple.CoreSimulator.SimRuntime."
+        listing = {"devices": {
+            prefix + "iOS-26-2": [{"name": "iPhone 16e", "udid": "old"}],
+            prefix + "iOS-26-10": [{"name": "iPhone 17 Pro", "udid": "pro"}, {"name": "iPhone 17", "udid": "plain"},
+                                   {"name": "iPad Air", "udid": "pad"}],
+            prefix + "watchOS-27-0": [{"name": "iPhone watch", "udid": "watch"}]}}
+        self.assertEqual(ios_simulator.newest_iphone(json.dumps(listing)), ("iPhone 17", "plain"))
+        with self.assertRaisesRegex(SystemExit, "No iPhone simulator"):
+            ios_simulator.newest_iphone('{"devices": {}}')
+
+    def judge(self, *seen):
+        log = io.StringIO()
+        with redirect_stdout(log):
+            ios_simulator.judge(seen)
+        return log.getvalue()
+
+    def test_only_strips_that_stay_are_a_failure(self):
+        self.assertIn("seen in 2 of 3 pictures", self.judge((0.1, True, True), (1.0, True, True), (3.0, False, False)))
+        for last in ((3.0, True, False), (3.0, False, True), (3.0, True, True)):
+            with self.subTest(last=last), self.assertRaisesRegex(SystemExit, "Sky strips"):
+                self.judge((0.1, True, True), last)
+        with self.assertRaises(SystemExit):
+            self.judge()
+
+    def test_a_simulator_that_does_not_start_is_only_a_warning(self):
+        with TemporaryDirectory() as folder, patch.object(ios_testflight, "secret_free_runner"), \
+                patch.dict(os.environ, {"RUNNER_TEMP": folder}):
+            for fault in (OSError("xcrun simctl boot failed (exit 1)"), subprocess.TimeoutExpired("private", 1)):
+                log = io.StringIO()
+                with self.subTest(fault=repr(fault)), patch.object(ios_simulator, "build", side_effect=fault), \
+                        redirect_stdout(log):
+                    ios_simulator.main(Path(folder) / "pictures")
+                    self.assertTrue(log.getvalue().startswith("::warning::The simulator check did not finish: "))
+                    self.assertNotIn("private", log.getvalue())
+
+    def test_no_secret_may_be_present(self):
+        with patch.object(ios_simulator, "build") as build, self.assertRaises(SystemExit):
+            with patch.dict(os.environ, {"ASC_KEY_ID": "x", "RUNNER_ENVIRONMENT": "github-hosted"}), \
+                    patch.object(ios_testflight.sys, "platform", "darwin"):
+                ios_simulator.main(Path("unused"))
+        build.assert_not_called()
 
 
 if __name__ == "__main__":

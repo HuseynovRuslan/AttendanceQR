@@ -9,7 +9,7 @@ import { IconArrowLeft } from './icons'
 export function SubPageHeader({ title, back = '/menu' }: { title: string; back?: string }) {
   const navigate = useNavigate()
   return (
-    <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-100 bg-white/90 px-2 py-2 backdrop-blur">
+    <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-100 bg-white/90 px-2 pb-2 pt-[calc(0.5rem+var(--safe-top))] backdrop-blur">
       <button
         type="button"
         onClick={() => navigate(back)}

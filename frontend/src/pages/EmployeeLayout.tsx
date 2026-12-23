@@ -28,7 +28,7 @@ export function EmployeeLayout() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      <header className="sticky top-0 z-20 bg-white border-b border-slate-100 h-14 flex items-center gap-2 px-4">
+      <header className="sticky top-0 z-20 bg-white border-b border-slate-100 h-[calc(3.5rem+var(--safe-top))] pt-[var(--safe-top)] flex items-center gap-2 px-4">
         {isQrlog ? (
           <>
             <BrandLogo size={26} />
@@ -47,11 +47,11 @@ export function EmployeeLayout() {
         )}
       </header>
 
-      <main className="flex-1 w-full max-w-md mx-auto px-4 pt-4 pb-28">
+      <main className="flex-1 w-full max-w-md mx-auto px-4 pt-4 pb-[calc(7rem+var(--safe-bottom))]">
         <Outlet />
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200">
+      <nav className="fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200 pb-[var(--safe-bottom)]">
         <div className="mx-auto grid h-16 max-w-md grid-cols-4">
           {TABS.map((t) => (
             <TabLink key={t.to} {...t} />

@@ -37,6 +37,7 @@ REFUSALS = {
     r"Expected portrait only": "INFO_ORIENTATION",
     r"Missing NS\w+": "INFO_USAGE_MISSING",
     r"Product changed NS\w+": "INFO_USAGE_CHANGED",
+    r"Missing encryption answer": "INFO_ENCRYPTION",
     r"Unexpected microphone or background location": "INFO_MICROPHONE_OR_LOCATION",
     r"Signed build or assets mismatch": "INFO_BUILD_OR_ASSETS",
     r"Product privacy manifest mismatch": "PRIVACY_APP_CHANGED",
@@ -98,8 +99,8 @@ PROBLEMS = {
     "app_missing", "app_code_outside_frameworks", "app_extra_profile", "app_executable",
     *("app_nested_" + word for word in PRODUCTS.values()),
     "info_bundle_id", "info_device_family", "info_minimum_ios", "info_display_name", "info_launch_screen",
-    "info_status_bar", "info_orientation", "info_usage", "info_microphone", "info_location", "info_build",
-    "info_version", "info_debug", "assets_missing",
+    "info_status_bar", "info_orientation", "info_usage", "info_encryption", "info_microphone", "info_location",
+    "info_build", "info_version", "info_debug", "assets_missing",
     "privacy_app_changed", "privacy_capacitor_missing", "privacy_cordova_missing", "privacy_unreadable",
     "privacy_empty", "privacy_tracking", "privacy_no_declaration",
     "web_missing", "web_extra", "web_changed", "web_capacitor_config", "web_cordova_config",
@@ -269,6 +270,7 @@ def inspect_info(report, app, build):
                  != {"UISupportedInterfaceOrientations": ci.PORTRAIT})
     for key in ("NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"):
         report.found("info_usage", not info.get(key) or info.get(key) != original.get(key))
+    report.found("info_encryption", info.get("ITSAppUsesNonExemptEncryption") is not False)
     report.found("info_microphone", any(key.startswith("NSMicrophone") for key in info))
     report.found("info_location", any(key.startswith("NSLocationAlways") for key in info)
                  or "location" in info.get("UIBackgroundModes", []))

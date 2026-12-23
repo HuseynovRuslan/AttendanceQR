@@ -30,8 +30,9 @@ ICON_SHA = "2d978d758ee9381a914223158152dc3731889c50e3198c9d5ba091becd8bfab5"
 INTRO_SHA = "ea0c592275a3f74367595cf7b0aadba4df83289a883ab50b3c81159bcb9e89dc"
 CAP_CONFIG = {
     "appId": APP_ID, "appName": APP_NAME, "webDir": "dist",
-    "ios": {"contentInset": "always", "backgroundColor": "#77BDFF",
+    "ios": {"contentInset": "never", "backgroundColor": "#77BDFF",
             "webContentsDebuggingEnabled": False, "includePlugins": []},
+    "plugins": {"SystemBars": {"style": "LIGHT"}},
     "packageClassList": [],
 }
 SOURCES = (
@@ -83,6 +84,8 @@ def check_info(info):
     for key in ("NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"):
         value = info.get(key)
         require(isinstance(value, str) and value.strip(), f"Missing {key}")
+    # The app encrypts nothing itself, it only uses the HTTPS of iOS. Without this answer every build waits for it.
+    require(info.get("ITSAppUsesNonExemptEncryption") is False, "Missing encryption answer")
     require(not any(key.startswith(("NSMicrophone", "NSLocationAlways")) for key in info)
             and "location" not in info.get("UIBackgroundModes", []), "Unexpected microphone or background location")
 

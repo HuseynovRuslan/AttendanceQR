@@ -254,11 +254,12 @@ describe('capacitor.config.ts, loaded the way the Capacitor command line loads i
         appName: name === 'test' ? 'QRLog Test' : 'QRLog',
         webDir: 'dist',
         ios: {
-          contentInset: 'always',
-          ...(name === 'test' ? { backgroundColor: '#77BDFF' } : {}),
+          contentInset: 'never',
+          backgroundColor: name === 'test' ? '#77BDFF' : '#F8FAFC',
           webContentsDebuggingEnabled: false,
           includePlugins: [],
         },
+        plugins: { SystemBars: { style: 'LIGHT' } },
       })
     }
   })

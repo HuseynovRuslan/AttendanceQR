@@ -156,7 +156,7 @@ export function HelpChatPage() {
     <div className="flex min-h-screen flex-col bg-slate-50">
       <SubPageHeader title="Süni intellekt köməkçisi" />
 
-      <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 p-4 pb-32">
+      <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 p-4 pb-[calc(8rem+var(--safe-bottom))]">
         {/* First open: say what this is and offer the four real questions. */}
         {messages.length === 0 && (
           <>
@@ -232,7 +232,7 @@ export function HelpChatPage() {
       </main>
 
       {/* Fixed composer, above the keyboard. */}
-      <div className="fixed inset-x-0 bottom-0 border-t border-slate-200 bg-white p-3">
+      <div className="fixed inset-x-0 bottom-0 border-t border-slate-200 bg-white px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))]">
         <form
           className="mx-auto flex max-w-md items-center gap-2"
           onSubmit={(e) => {

@@ -43,6 +43,7 @@ import {
   type AcceptFix, type Fence, type GeoFailKind, type GeoResult,
 } from '../lib/geo'
 import { isIosApp, isNativeApp } from '../lib/host'
+import { useDarkStatusBar } from '../lib/statusBar'
 import { countSelfieIntro, needsSelfieIntro } from '../lib/selfieIntro'
 import { readTimingSwitch, timingEnabled, timingHas, timingMark, timingNote, timingReset, timingSave, timingSend } from '../lib/scanTiming'
 import { ScanTimingPanel } from '../components/ScanTimingPanel'
@@ -348,6 +349,7 @@ function reloadForStaleBundle(): boolean {
 
 export function ScanPage() {
   const navigate = useNavigate()
+  useDarkStatusBar()
   // Storage can change in another tab before this tab receives the event and refreshes.
   const [screenOwner] = useState(activeOwner)
   // The QR camera — start, stop, retries, and what happens when the phone takes it away. All of it
@@ -2199,7 +2201,7 @@ export function ScanPage() {
       <div className="lite-hide pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 h-96 w-96 rounded-full bg-blue-600/15 blur-[110px]" />
       <div className="lite-hide pointer-events-none absolute bottom-0 right-0 h-80 w-80 rounded-full bg-indigo-600/10 blur-[130px]" />
 
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-white/[0.06] bg-[#080C14]/75 px-5 py-3.5 backdrop-blur-xl">
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-white/[0.06] bg-[#080C14]/75 px-5 pb-3.5 pt-[calc(0.875rem+var(--safe-top))] backdrop-blur-xl">
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2.5 w-2.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-70" />
@@ -2215,7 +2217,7 @@ export function ScanPage() {
         </button>
       </header>
 
-      <main className="relative flex-1 flex flex-col items-center justify-center p-4 gap-5">
+      <main className="relative flex-1 flex flex-col items-center justify-center p-4 pb-[calc(1rem+var(--safe-bottom))] gap-5">
         {/* Notifications are asked for here, before the scanner — the scan is the only moment an
             employee opens the app, so it's the only moment this can be asked. An overlay rather than a
             branch, so the page underneath is untouched; it steps aside by itself where push cannot work

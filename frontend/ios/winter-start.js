@@ -1,10 +1,15 @@
-// Inlined into the iOS test index only. React's first commit replaces this child,
-// including its styles. No overlay, network dependency or minimum display time.
+// Inlined into the iOS test index only. It covers the app for a moment after a cold start, while React draws
+// underneath. The app is never held back by it: a failed start removes it at once, and nobody waits past LIMIT_MS.
 ;(() => {
+  const SHOW_MS = 1500 // How long the picture stays once it is there. The owner's choice, 23.12.2026.
+  const LIMIT_MS = 4000 // From the start of this script, whatever has or has not loaded.
+  const FADE_MS = 200
+
   const root = document.getElementById('root')
   const bridge = window.Capacitor
   if (!root || root.hasChildNodes() || !bridge?.isNativePlatform?.() || bridge.getPlatform?.() !== 'ios') return
-  if (location.pathname !== '/' || document.visibilityState === 'hidden') return
+  // Capacitor opens "capacitor://localhost". Such an address has no "/" at its end, so the path is empty.
+  if (location.pathname !== '' && location.pathname !== '/') return
   const navigation = performance.getEntriesByType?.('navigation')[0]
   if (navigation && navigation.type !== 'navigate') return
 
@@ -16,18 +21,19 @@
   art.decoding = 'async'
   art.draggable = false
   const style = document.createElement('style')
+  // It takes the touches too: a tap must not land on a button that nobody can see yet.
   style.textContent = `
     #qrlog-winter {
-      position: fixed; inset: 0; overflow: hidden; background: #77BDFF;
-      pointer-events: none; user-select: none;
+      position: fixed; inset: 0; z-index: 2147483647; overflow: hidden; background: #77BDFF;
+      -webkit-user-select: none; user-select: none;
     }
     #qrlog-winter img { width: 100%; height: 100%; object-fit: cover; object-position: center; }
     #qrlog-winter .scene { position: absolute; inset: 0; }
     #qrlog-winter .snow { display: none; }
     @media (prefers-reduced-motion: no-preference) {
-      #qrlog-winter .scene {
-        animation: winter-light .35s cubic-bezier(0,0,.58,1) .23s both;
-      }
+      #qrlog-winter { transition: opacity ${FADE_MS}ms linear; }
+      #qrlog-winter.leaving { opacity: 0; pointer-events: none; }
+      #qrlog-winter .scene.ready { animation: winter-light .35s cubic-bezier(0,0,.58,1) both; }
       #qrlog-winter .snow {
         position: absolute; display: block; width: var(--size); height: var(--size);
         animation: winter-fall var(--period) linear var(--phase) infinite;
@@ -46,24 +52,53 @@
   scene.className = 'scene'
   scene.append(art)
   sky.append(style, scene)
-  const dismiss = () => sky.remove()
-  art.onerror = dismiss
-  // A failed entry module must not leave what looks like a permanent loading screen.
+
   const events = new AbortController()
+  const timers = []
+  const observer = new MutationObserver(() => leaveWhenReady())
+  let loaded = false
+  let clock = false // Its time is running.
+  let shown = false // Its time is over.
+
+  /** At once, for a failed start and for an app that went to the background. */
+  function remove() {
+    timers.forEach(clearTimeout)
+    events.abort()
+    observer.disconnect()
+    sky.remove()
+  }
+  function leaveWhenReady() {
+    if (!shown || !root.hasChildNodes()) return
+    observer.disconnect()
+    sky.classList.add('leaving')
+    timers.push(setTimeout(remove, FADE_MS))
+  }
+  /** The time runs only while somebody can see the picture. At launch the page may still count as hidden. */
+  function startClock() {
+    if (!loaded || clock || document.visibilityState === 'hidden') return
+    clock = true
+    scene.classList.add('ready')
+    timers.push(setTimeout(() => { shown = true; leaveWhenReady() }, SHOW_MS))
+  }
+
   const options = { signal: events.signal, capture: true }
-  window.addEventListener('error', dismiss, options)
-  window.addEventListener('unhandledrejection', dismiss, options)
-  window.addEventListener('pagehide', dismiss, options)
-  document.addEventListener('visibilitychange', dismiss, options)
-  const observer = new MutationObserver(() => {
-    if (!sky.isConnected) {
-      events.abort()
-      observer.disconnect()
-    }
-  })
+  // Nothing drawn yet and something broke: show what is there instead of an endless picture. Once the app has
+  // drawn, a missing photo or a refused request is its own business.
+  const failed = () => { if (!root.hasChildNodes()) remove() }
+  window.addEventListener('error', failed, options)
+  window.addEventListener('unhandledrejection', failed, options)
+  window.addEventListener('pagehide', remove, options)
+  let seen = document.visibilityState !== 'hidden'
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') { seen = true; startClock() } else if (seen) remove()
+  }, options)
+
+  art.onload = () => { loaded = true; startClock() }
+  art.onerror = remove
   observer.observe(root, { childList: true })
+  timers.push(setTimeout(remove, LIMIT_MS))
   art.src = '/QRLog-Winter-Intro.png'
-  root.append(sky)
+  document.body.append(sky)
 
   // All distances in the reference are relative to the display width.
   const arms = Array.from({ length: 6 }, (_, i) =>
