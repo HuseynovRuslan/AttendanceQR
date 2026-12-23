@@ -311,4 +311,109 @@ public class BillingPackageTests
         Assert.IsType<OkObjectResult>(result);
         Assert.Equal("Xüsusi", StoredPlan(db));
     }
+
+    // --- «Hələ ödəniş etmir»: shown, but in none of the totals ---------------------------------------------------
+
+    /// <summary>A second company that pays by head-count: 5 people, no branch — 20 ₼.</summary>
+    private static readonly Guid PayerId = Guid.Parse("00000000-0000-0000-0000-0000000000c8");
+
+    private static void AddPayer(AppDbContext db)
+    {
+        db.Tenants.Add(new Tenant { Id = PayerId, Name = "P", Slug = "p", DisplayName = "Ödəyən", IsActive = true });
+        for (var i = 0; i < 5; i++)
+            db.Employees.Add(new Employee
+            {
+                Id = Guid.NewGuid(), TenantId = PayerId, FullName = $"Ö {i}", Role = EmployeeRole.Employee,
+                IsActive = true, PasswordHash = "h", LocationId = Guid.NewGuid(),
+            });
+        db.SaveChanges();
+    }
+
+    private static async Task<(JsonElement Row, JsonElement Totals)> Month(AppDbContext db)
+    {
+        var body = Body(await Operator(db).Billing(2026, 11));
+        return (body.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("tenantId").GetGuid() == TenantId),
+            body.GetProperty("totals"));
+    }
+
+    [Fact]
+    public async Task A_company_that_does_not_pay_yet_is_shown_but_in_none_of_the_totals()
+    {
+        using var db = NewDb(employees: 20, locations: 3, priceOverride: 50m);
+        AddPayer(db);
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(Pricing.NonPayingPackage));
+
+        var (row, totals) = await Month(db);
+        Assert.True(row.GetProperty("exempt").GetBoolean());
+        Assert.Equal(20, row.GetProperty("employeeCount").GetInt32());
+        Assert.Equal(0m, row.GetProperty("amount").GetDecimal());
+        Assert.Equal(20m, totals.GetProperty("billed").GetDecimal());        // the payer's alone
+        Assert.Equal(20m, totals.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(1, totals.GetProperty("totalCount").GetInt32());
+        Assert.Equal(1, totals.GetProperty("exemptCount").GetInt32());
+        Assert.Null(db.Tenants.AsNoTracking().Single(t => t.Id == TenantId).MonthlyPriceOverride);
+    }
+
+    [Fact]
+    public async Task A_month_it_did_pay_stays_counted()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        await Operator(db).MarkBilling(TenantId, new BillingMarkRequest(2026, 11, true));   // 85 ₼
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(Pricing.NonPayingPackage));
+
+        var (row, totals) = await Month(db);
+        Assert.False(row.GetProperty("exempt").GetBoolean());
+        Assert.Equal(85m, row.GetProperty("amount").GetDecimal());
+        Assert.Equal(85m, totals.GetProperty("collected").GetDecimal());
+        Assert.Equal(1, totals.GetProperty("paidCount").GetInt32());
+        Assert.Equal(1, totals.GetProperty("totalCount").GetInt32());
+        Assert.Equal(0m, row.GetProperty("liveAmount").GetDecimal());        // the next month costs nothing
+    }
+
+    [Fact]
+    public async Task An_unpaid_mark_is_not_owed_while_it_does_not_pay_and_is_back_once_it_does()
+    {
+        using var db = NewDb(employees: 20, locations: 3);
+        await Operator(db).MarkBilling(TenantId, new BillingMarkRequest(2026, 11, false, 85m));
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(Pricing.NonPayingPackage));
+        var (row, totals) = await Month(db);
+        Assert.True(row.GetProperty("exempt").GetBoolean());
+        Assert.Equal(0m, totals.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(85m, db.TenantInvoices.AsNoTracking().Single().Amount);   // nothing is rewritten
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest("Biznes"));
+        (row, totals) = await Month(db);
+        Assert.False(row.GetProperty("exempt").GetBoolean());
+        Assert.Equal(85m, totals.GetProperty("outstanding").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Typing_a_fixed_price_means_the_company_pays_now()
+    {
+        using var db = NewDb();
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(Pricing.NonPayingPackage));
+
+        await Operator(db).SetBillingPackage(TenantId, new BillingPackageRequest(FixedPrice: 300m));
+
+        Assert.Null(StoredPlan(db));   // the customer's own screen must not say «Ödənişsiz» over a 300 ₼ bill
+        var (row, totals) = await Month(db);
+        Assert.False(row.GetProperty("exempt").GetBoolean());
+        Assert.Equal(300m, totals.GetProperty("billed").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Plan_and_limits_leaves_no_fixed_price_on_a_company_that_does_not_pay_yet()
+    {
+        using var db = NewDb(priceOverride: 50m);
+
+        var result = await Operator(db).SetPlan(TenantId,
+            new TenantPlanRequest(Plan: Pricing.NonPayingPackage, MonthlyPriceOverride: 50m));
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Null(db.Tenants.AsNoTracking().Single().MonthlyPriceOverride);
+        Assert.True((await Month(db)).Row.GetProperty("exempt").GetBoolean());
+    }
 }

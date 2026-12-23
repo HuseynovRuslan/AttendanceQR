@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
+  NON_PAYING_PLAN,
   bulkSetTenantActive,
   deleteTenant,
   getImpersonationTargets,
@@ -560,7 +561,11 @@ function PlanDialog({ tenant, onClose, onSaved }: { tenant: TenantRef; onClose: 
         <div className="opx-field">
           <label htmlFor={`${id}-plan`}>Plan</label>
           <div className="opx-input-wrap">
-            <select id={`${id}-plan`} className="opx-input" value={form.plan} onChange={(e) => setForm((f) => ({ ...f, plan: e.target.value }))}>
+            <select id={`${id}-plan`} className="opx-input" value={form.plan} onChange={(e) => {
+              const plan = e.target.value
+              // Not paying yet: there is no price to negotiate, and one left behind would bill the company.
+              setForm((f) => ({ ...f, plan, priceOverride: plan === NON_PAYING_PLAN ? '' : f.priceOverride }))
+            }}>
               {/* The plan prices the company (Pricing.Packages) — the same list as the picker on «Ödənişlər». */}
               <option value="">— avtomatik (işçi sayına görə)</option>
               <option value="Start">Start — 4 ₼/işçi</option>
@@ -568,6 +573,7 @@ function PlanDialog({ tenant, onClose, onSaved }: { tenant: TenantRef; onClose: 
               <option value="Korporativ">Korporativ — 3 ₼/işçi</option>
               <option value="Enterprise">Enterprise — 3 ₼/işçi</option>
               <option value="Xüsusi">Xüsusi — 0.99 ₼/işçi, filial pulsuz</option>
+              <option value={NON_PAYING_PLAN}>Hələ ödəniş etmir — cəmə daxil deyil</option>
             </select>
             <Icon name="chevronDown" />
           </div>
@@ -589,7 +595,8 @@ function PlanDialog({ tenant, onClose, onSaved }: { tenant: TenantRef; onClose: 
         </div>
         <div className="opx-field full">
           <label htmlFor={`${id}-price`}>Fərdi aylıq qiymət (₼)</label>
-          <input id={`${id}-price`} className="opx-input" placeholder="boş = paketin tarifi" value={form.priceOverride}
+          <input id={`${id}-price`} className="opx-input" placeholder={form.plan === NON_PAYING_PLAN ? 'hələ ödəniş etmir' : 'boş = paketin tarifi'} value={form.priceOverride}
+            disabled={form.plan === NON_PAYING_PLAN}
             onChange={(e) => setForm((f) => ({ ...f, priceOverride: moneyInputFilter(e.target.value) }))} />
           <div className="hint">
             {price

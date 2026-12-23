@@ -16,6 +16,27 @@ namespace AttendanceQR.Api.Controllers;
 // later head-count change never rewrites a settled bill.
 public partial class SuperAdminController
 {
+    /// <summary>One company's bill for one month, as «Ödənişlər» shows it and as its workbook prints it.</summary>
+    /// <param name="AutoPackage">What prices the company when no package is chosen, so «Avtomatik» can say which it is.</param>
+    /// <param name="RatePerEmployee">With the two below: the live breakdown the package gives (what an untouched
+    /// period is priced at).</param>
+    /// <param name="LiveAmount">What a month not yet marked costs today. Differs from <paramref name="Amount"/> on a
+    /// settled month after the package changed — the screen says the new price starts from the next month.</param>
+    /// <param name="Exempt">The company does not pay yet and did not pay this month: shown, but in none of the totals —
+    /// not in what is expected, not in what is owed, not among the companies counted. A month it DID pay is revenue
+    /// and stays counted.</param>
+    private sealed record BillingLine(
+        Guid TenantId, string Slug, string DisplayName, string? Plan, string AutoPackage, decimal RatePerEmployee,
+        int LocationCount, decimal LocationFee, decimal LiveAmount, bool IsActive, int EmployeeCount, decimal Amount,
+        decimal? PriceOverride, bool IsPaid, DateTime? PaidAtUtc, string? Note, bool Settled, bool Exempt);
+
+    /// <summary>The period asked for, or this month when it was left out or makes no sense.</summary>
+    private static (int Year, int Month) BillingPeriod(int? year, int? month)
+    {
+        var now = DateTime.UtcNow;
+        return (year is >= 2000 and <= 9999 ? year.Value : now.Year, month is >= 1 and <= 12 ? month.Value : now.Month);
+    }
+
     // GET /api/super/billing?year=&month= — every active company's bill for a month + the totals.
     [HttpGet("billing")]
     public async Task<IActionResult> Billing([FromQuery] int? year, [FromQuery] int? month)
@@ -23,11 +44,94 @@ public partial class SuperAdminController
         if (!await CanAsync(OperatorPermission.ViewBusiness, HttpContext.RequestAborted))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotSuperAdmin" });
 
-        var ct = HttpContext.RequestAborted;
-        var now = DateTime.UtcNow;
-        var y = year is >= 2000 and <= 9999 ? year.Value : now.Year;
-        var m = month is >= 1 and <= 12 ? month.Value : now.Month;
+        var (y, m) = BillingPeriod(year, month);
+        var rows = await BillingLinesAsync(y, m, HttpContext.RequestAborted);
 
+        var billed = rows.Sum(r => r.Amount);
+        var collected = rows.Where(r => r.IsPaid).Sum(r => r.Amount);
+
+        return Ok(new
+        {
+            year = y,
+            month = m,
+            totals = new
+            {
+                billed,
+                collected,
+                outstanding = billed - collected,
+                paidCount = rows.Count(r => r.IsPaid),
+                // The companies that owe this month at all; the ones that do not pay yet are counted apart.
+                totalCount = rows.Count(r => !r.Exempt),
+                exemptCount = rows.Count(r => r.Exempt),
+            },
+            // The packages the picker offers — from Pricing itself, so the screen cannot offer a price the bill
+            // would not charge.
+            packages = Pricing.Packages.Select(p => new
+            {
+                name = p.Name,
+                ratePerEmployee = p.RatePerEmployee,
+                locationFee = p.ChargesLocations ? Pricing.LocationMonthlyFee : 0m,
+                nonPaying = p.Name == Pricing.NonPayingPackage,
+            }),
+            rows,
+        });
+    }
+
+    // GET /api/super/billing/export?year=&month=&ids=a,b — the same month as .xlsx, the largest bill first. No ids =
+    // every company; ids = the ones the screen is narrowed to (search, «Gözləyir» / «Ödənilib»).
+    [HttpGet("billing/export")]
+    public async Task<IActionResult> ExportBilling(
+        [FromQuery] int? year, [FromQuery] int? month, [FromQuery] string? ids = null)
+    {
+        if (!await CanAsync(OperatorPermission.ViewBusiness, HttpContext.RequestAborted))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotSuperAdmin" });
+
+        var (y, m) = BillingPeriod(year, month);
+        var wanted = (ids ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(x => Guid.TryParse(x, out var g) ? g : (Guid?)null)
+            .OfType<Guid>()
+            .ToHashSet();
+
+        var lines = await BillingLinesAsync(y, m, HttpContext.RequestAborted);
+        if (wanted.Count > 0)
+            lines = lines.Where(l => wanted.Contains(l.TenantId)).ToList();
+
+        var tz = TimeZoneInfo.FindSystemTimeZoneById(_appOptions.TimeZone);
+        DateOnly LocalDay(DateTime utc) =>
+            DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz));
+
+        var bytes = BillingSheet.Build(y, m,
+            lines.OrderByDescending(l => l.Amount).ThenBy(l => l.DisplayName).Select(l => new BillingSheet.Row(
+                l.DisplayName, l.IsActive,
+                l.PriceOverride is not null ? "Fərdi qiymət" : l.Plan ?? $"Avtomatik ({l.AutoPackage})",
+                l.EmployeeCount, BillingBasis(l), l.Amount, l.IsPaid,
+                l.PaidAtUtc is { } paid ? LocalDay(paid) : null, l.Note, l.Exempt)).ToList(),
+            isSelection: wanted.Count > 0, LocalDay(DateTime.UtcNow));
+
+        return File(
+            bytes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"odenisler_{y}-{m:D2}.xlsx");
+    }
+
+    /// <summary>Why this amount, in the words of the screen: the sum only for a month still priced live on a package.</summary>
+    private static string BillingBasis(BillingLine l)
+    {
+        if (l.Exempt) return "cəmə daxil deyil";
+        if (l.Settled) return "qeyd olunmuş məbləğ";
+        if (l.PriceOverride is not null) return "fərdi qiymət";
+        if (l.EmployeeCount == 0) return string.Empty;
+        var people = FormattableString.Invariant($"{l.EmployeeCount} × {l.RatePerEmployee:0.##} ₼");
+        return l.LocationFee > 0 && l.LocationCount > 0
+            ? FormattableString.Invariant($"{people} + {l.LocationCount} filial × {l.LocationFee:0.##} ₼")
+            : people;
+    }
+
+    /// <summary>Every active company's bill for the month, plus any since switched off that has an invoice for it.
+    /// The one place a month is priced for reading: the screen and its workbook cannot disagree.</summary>
+    private async Task<List<BillingLine>> BillingLinesAsync(int y, int m, CancellationToken ct)
+    {
         var tenants = await _db.Tenants.Where(t => t.IsActive).ToListAsync(ct);
 
         var empCounts = await _db.Employees.IgnoreQueryFilters()
@@ -55,68 +159,34 @@ public partial class SuperAdminController
         if (churnedWithInvoice.Count > 0)
             tenants.AddRange(await _db.Tenants.Where(t => churnedWithInvoice.Contains(t.Id)).ToListAsync(ct));
 
-        var rows = tenants
+        return tenants
             .OrderBy(t => t.DisplayName)
             .Select(t =>
             {
                 var liveEmp = empCounts.GetValueOrDefault(t.Id, 0);
                 var liveLoc = locCounts.GetValueOrDefault(t.Id, 0);
+                var liveAmount = t.MonthlyPriceOverride ?? Pricing.MonthlyAmount(t.Plan, liveEmp, liveLoc);
                 invoices.TryGetValue(t.Id, out var inv);
-                // A settled period reads back its snapshot; an untouched period is priced live.
-                var employeeCount = inv?.EmployeeCount ?? liveEmp;
-                var amount = inv?.Amount ?? t.MonthlyPriceOverride
-                    ?? Pricing.MonthlyAmount(t.Plan, liveEmp, liveLoc);
-                return new
-                {
-                    tenantId = t.Id,
-                    slug = t.Slug,
-                    displayName = t.DisplayName,
-                    plan = t.Plan,
-                    // What prices the company when no package is chosen, so «Avtomatik» can say which it is.
-                    autoPackage = Pricing.PackageByHeadcount(liveEmp),
-                    // The live breakdown the package gives (what an untouched period is priced at).
-                    ratePerEmployee = Pricing.RatePerEmployee(t.Plan, liveEmp),
-                    locationCount = liveLoc,
-                    locationFee = Pricing.LocationFee(t.Plan),
-                    // What a month not yet marked costs today. Differs from `amount` on a settled month after the
-                    // package changed — the screen says the new price starts from the next month.
-                    liveAmount = t.MonthlyPriceOverride ?? Pricing.MonthlyAmount(t.Plan, liveEmp, liveLoc),
-                    isActive = t.IsActive,
-                    employeeCount,
-                    amount,
-                    priceOverride = t.MonthlyPriceOverride,
-                    isPaid = inv?.IsPaid ?? false,
-                    paidAtUtc = inv?.PaidAtUtc,
-                    note = inv?.Note,
-                    settled = inv != null,
-                };
+                var exempt = Pricing.IsNonPaying(t.Plan, t.MonthlyPriceOverride) && inv is not { IsPaid: true };
+                return new BillingLine(
+                    t.Id, t.Slug, t.DisplayName, t.Plan,
+                    AutoPackage: Pricing.PackageByHeadcount(liveEmp),
+                    RatePerEmployee: Pricing.RatePerEmployee(t.Plan, liveEmp),
+                    LocationCount: liveLoc,
+                    LocationFee: Pricing.LocationFee(t.Plan),
+                    LiveAmount: liveAmount,
+                    IsActive: t.IsActive,
+                    // A settled period reads back its snapshot; an untouched period is priced live. An unpaid snapshot
+                    // of a company that does not pay yet is not owed — the row keeps it for when the company starts.
+                    EmployeeCount: inv?.EmployeeCount ?? liveEmp,
+                    Amount: exempt ? 0m : inv?.Amount ?? liveAmount,
+                    PriceOverride: t.MonthlyPriceOverride,
+                    IsPaid: inv?.IsPaid ?? false,
+                    PaidAtUtc: inv?.PaidAtUtc,
+                    Note: inv?.Note,
+                    Settled: inv != null,
+                    Exempt: exempt);
             }).ToList();
-
-        var billed = rows.Sum(r => r.amount);
-        var collected = rows.Where(r => r.isPaid).Sum(r => r.amount);
-
-        return Ok(new
-        {
-            year = y,
-            month = m,
-            totals = new
-            {
-                billed,
-                collected,
-                outstanding = billed - collected,
-                paidCount = rows.Count(r => r.isPaid),
-                totalCount = rows.Count,
-            },
-            // The packages the picker offers — from Pricing itself, so the screen cannot offer a price the bill
-            // would not charge.
-            packages = Pricing.Packages.Select(p => new
-            {
-                name = p.Name,
-                ratePerEmployee = p.RatePerEmployee,
-                locationFee = p.ChargesLocations ? Pricing.LocationMonthlyFee : 0m,
-            }),
-            rows,
-        });
     }
 
     // POST /api/super/tenants/{id}/billing — mark a company's bill for a period paid/unpaid. Upserts the
@@ -236,6 +306,9 @@ public partial class SuperAdminController
             if (FieldLimits.Check<Tenant>(_db, nameof(Tenant.MonthlyPriceOverride), fixedPrice) is { } tooLarge)
                 return BadRequest(FieldLimitErrors.Body(tooLarge));
             tenant.MonthlyPriceOverride = FieldLimits.RoundToColumn<Tenant>(_db, nameof(Tenant.MonthlyPriceOverride), fixedPrice);
+            // A price was typed, so the company pays now: «Ödənişsiz» left underneath would tell the customer otherwise.
+            if (Pricing.FindPackage(tenant.Plan)?.Name == Pricing.NonPayingPackage)
+                tenant.Plan = null;
         }
         else
         {

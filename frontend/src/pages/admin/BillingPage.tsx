@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getMyBilling, type MyBilling } from '../../api/admin'
+import { NON_PAYING_PLAN, getMyBilling, type MyBilling } from '../../api/admin'
 import { IconAlert, IconCheck, IconX } from '../../components/icons'
 import { formatMoney as azn } from '../../lib/money'
 
@@ -51,6 +51,7 @@ export function BillingPage() {
   if (!data) return <div className="muted">Yüklənir…</div>
 
   const m = data.monthly
+  const nonPaying = data.plan === NON_PAYING_PLAN && !m.isNegotiated
   const now = new Date()
 
   return (
@@ -62,8 +63,8 @@ export function BillingPage() {
           <IconCheck />
           <span>
             <b>Demo versiya</b> — {fmtDate(data.trialEndsAtUtc)} tarixinədək pulsuz istifadə edirsiniz
-            {data.trialDaysLeft > 0 && <> ({data.trialDaysLeft} gün qalıb)</>}. Demo bitəndən sonra
-            aylıq məbləğ <b>{azn(m.amount)}</b> olacaq. Bu müddətdə heç bir məhdudiyyət yoxdur.
+            {data.trialDaysLeft > 0 && <> ({data.trialDaysLeft} gün qalıb)</>}.{' '}
+            {!nonPaying && <>Demo bitəndən sonra aylıq məbləğ <b>{azn(m.amount)}</b> olacaq. </>}Bu müddətdə heç bir məhdudiyyət yoxdur.
           </span>
         </div>
       )}
@@ -101,6 +102,8 @@ export function BillingPage() {
           <div style={{ fontSize: 26, fontWeight: 800 }}>{azn(m.amount)}</div>
           {m.isNegotiated ? (
             <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Sizinlə razılaşdırılmış qiymət</div>
+          ) : nonPaying ? (
+            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Hazırda ödəniş tələb olunmur</div>
           ) : (
             // "Why is it 248 ₼" is the question a bill gets asked. Answering it here is cheaper than
             // answering it on the telephone.

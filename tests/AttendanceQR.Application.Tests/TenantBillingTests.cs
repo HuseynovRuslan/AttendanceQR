@@ -139,6 +139,19 @@ public class TenantBillingTests
     }
 
     [Fact]
+    public async Task A_company_that_does_not_pay_yet_sees_no_amount_due()
+    {
+        using var h = new Harness(employees: 12, locations: 2, plan: Pricing.NonPayingPackage);
+
+        var body = await h.LoadAsync();
+        var monthly = Harness.Get(body, "monthly")!;
+
+        Assert.Equal(Pricing.NonPayingPackage, Harness.Get(body, "plan"));
+        Assert.Equal(0m, Harness.Get(monthly, "amount"));
+        Assert.Equal(false, Harness.Get(monthly, "isNegotiated"));
+    }
+
+    [Fact]
     public async Task A_negotiated_price_replaces_the_formula_and_says_so()
     {
         using var h = new Harness(employees: 200, locations: 9, priceOverride: 450m);
