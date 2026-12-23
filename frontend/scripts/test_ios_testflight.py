@@ -192,9 +192,11 @@ class Rehearsal(unittest.TestCase):
     def test_unsigned_build_uses_the_testflight_runner(self):
         # Otherwise a green unsigned build says nothing about the machine that signs.
         flows = Path(__file__).resolve().parents[2] / ".github/workflows"
-        labels = [label for name in ("ios-unsigned.yml", "ios-testflight.yml")
-                  for label in re.findall(r"(?m)^\s+runs-on:\s*(\S+)", (flows / name).read_text(encoding="utf-8"))]
-        self.assertEqual(labels, ["macos-26-intel"] * 3)
+        # Both workflows have two jobs: compile and store_preview, verify and internal.
+        for name in ("ios-unsigned.yml", "ios-testflight.yml"):
+            with self.subTest(name=name):
+                labels = re.findall(r"(?m)^\s+runs-on:\s*(\S+)", (flows / name).read_text(encoding="utf-8"))
+                self.assertEqual(labels, ["macos-26-intel"] * 2)
 
 
 class Answers(unittest.TestCase):

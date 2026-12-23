@@ -111,3 +111,46 @@ jobs:
           path: ${{ runner.temp }}/pictures/*.png
           retention-days: 7
           if-no-files-found: warn
+
+  store_preview:
+    name: Check unsigned QRLog for the App Store
+    if: contains(github.event.head_commit.message, '[ios-store-preview]')
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Verify build tools
+        run: |
+          node --version
+          node -e "process.exit(process.versions.node.split('.')[0] === '22' ? 0 : 1)"
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcodebuild -version | grep -Fx 'Xcode 26.6'
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Test store preview checks offline
+        run: python3 -B scripts/test_ios_store_preview.py
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Bundle the release profile
+        run: npm run build:ios:release
+
+      - name: Check unsigned release app without launching or signing
+        run: python3 -B scripts/ios_store_preview.py
