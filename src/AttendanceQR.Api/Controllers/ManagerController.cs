@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using AttendanceQR.Api.Approvals;
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Leaves;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Access;
@@ -37,8 +38,6 @@ namespace AttendanceQR.Api.Controllers;
 [Route("api/manager")]
 public class ManagerController : ControllerBase
 {
-    private const int MaxLeaveRangeDays = 366;
-
     private readonly AppDbContext _db;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IDailySummaryService _dailySummaryService;
@@ -1159,92 +1158,24 @@ public class ManagerController : ControllerBase
     [HttpPost("leaves")]
     public async Task<IActionResult> CreateLeave([FromBody] LeaveRecordRequest request)
     {
-        var ct = HttpContext.RequestAborted;
-        if (request.ToDate < request.FromDate)
-            return BadRequest(new { error = "DateRangeInvalid" });
-        if (request.ToDate.DayNumber - request.FromDate.DayNumber + 1 > MaxLeaveRangeDays)
-            return BadRequest(new { error = "DateRangeTooLong" });
+        // Each person goes through the same central rule as a single one does (LeaveSubjectAsync): a manager cannot
+        // file (and so cannot alter the paid attendance of) somebody beyond their reach. Filing for several people at
+        // once must not become a way around it.
+        var subjects = new ManagedLeaveSubjects(async id => (await LeaveSubjectAsync(id, null)).Employee);
+        var result = await LeaveOperations().CreateAsync(request, subjects, M15(), HttpContext.RequestAborted);
+        if (result.Error is { } error)
+            return BadRequest(LeaveResponses.Refusal(error));
 
-        var subjects = request.Subjects;
-        if (subjects.Count == 0)
-            return BadRequest(new { error = "EmployeeNotFound" });
-
-        var existing = await _db.LeaveRecords
-            .Where(l => subjects.Contains(l.EmployeeId)
-                        && l.FromDate <= request.ToDate && l.ToDate >= request.FromDate)
-            .ToListAsync(ct);
-
-        var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
-        // The column holds 500, and the same note goes onto every row of the batch (see LeaveNote).
-        if (note is { Length: > LeaveNote.MaxLength })
-            return BadRequest(new { error = LeaveNote.TooLong, max = LeaveNote.MaxLength });
-        var created = new List<object>();
-        var skipped = new List<object>();
-
-        foreach (var employeeId in subjects)
+        if (result.Created.Count == 0)
         {
-            // Each row goes through the same central rule as a single one did: a manager cannot file
-            // (and so cannot alter the paid attendance of) an admin's or a peer's days. Filing for
-            // several people at once must not become a way around it.
-            var (target, denied) = await LeaveSubjectAsync(employeeId, null);
-            if (target is null)
-            {
-                skipped.Add(new { employeeId, fullName = "", reason = "EmployeeNotManaged" });
-                continue;
-            }
-
-            var clash = existing.FirstOrDefault(l =>
-                l.EmployeeId == employeeId && LeaveOverlapRule.Overlaps(l, request.FromDate, request.ToDate));
-            if (clash is not null)
-            {
-                skipped.Add(new
-                {
-                    employeeId,
-                    fullName = target.FullName,
-                    reason = "Overlaps",
-                    conflictType = clash.Type.ToString(),
-                    conflictFrom = clash.FromDate,
-                    conflictTo = clash.ToDate,
-                });
-                continue;
-            }
-
-            var leave = new LeaveRecord
-            {
-                EmployeeId = employeeId,
-                FromDate = request.FromDate,
-                ToDate = request.ToDate,
-                Type = request.Type,
-                Note = note,
-                CreatedByEmployeeId = M15(),
-            };
-            _db.LeaveRecords.Add(leave);
-            created.Add(new { id = leave.Id, employeeId, fullName = target.FullName });
-        }
-
-        if (created.Count == 0)
-        {
-            var onlyScope = skipped.Count > 0 && skipped.All(x =>
-                x.GetType().GetProperty("reason")?.GetValue(x)?.ToString() == "EmployeeNotManaged");
+            var onlyScope = result.Skipped.Count > 0
+                            && result.Skipped.All(s => s.Reason == LeaveSkipReason.EmployeeNotManaged);
             return onlyScope
                 ? StatusCode(StatusCodes.Status403Forbidden, new { error = "EmployeeNotManaged" })
-                : Conflict(new { error = "AllOverlap", skipped });
+                : Conflict(new { error = "AllOverlap", skipped = LeaveResponses.Skipped(result) });
         }
 
-        // The past days are noted in the same save as the leave, so an abandoned request cannot leave them reading
-        // Qayıb — see PlanRebuilds.
-        var stale = PastLeaveDays(request.FromDate, request.ToDate);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, ct);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, null);
-
-        return Ok(new
-        {
-            created,
-            skipped,
-            fromDate = request.FromDate,
-            toDate = request.ToDate,
-            type = request.Type.ToString(),
-        });
+        return Ok(LeaveResponses.Batch(result, request));
     }
 
     // DELETE /api/manager/leaves/{id} — remove a leave of the manager's own staff, or their own.
@@ -1264,21 +1195,16 @@ public class ManagerController : ControllerBase
         if (target is null)
             return denied!;
 
-        var stale = PastLeaveDays(leave.FromDate, leave.ToDate);
-        _db.LeaveRecords.Remove(leave);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, ct);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, null);
-
+        await LeaveOperations().RemoveAsync(leave, ct);
         return Ok(new { deleted = id });
     }
+
+    private LeaveRecordOperations LeaveOperations() => new(_db, _dailySummaryService, _zone, null);
 
     // --- helpers ----------------------------------------------------------------
 
     private Task RegisterPositionAsync(string? position, CancellationToken ct) =>
         NewEmployee.RegisterPositionAsync(_db, position, ct);
-
-    private List<DateOnly> PastLeaveDays(DateOnly from, DateOnly to) =>
-        PlanRebuilds.PastDays(from, to, ScheduleRevisions.Today(_zone));
 
     private static TimeOnly? ParseTimeOrNull(string? value) =>
         TimeOnly.TryParse(value, out var t) ? t : null;
