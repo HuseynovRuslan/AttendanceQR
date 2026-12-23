@@ -1,6 +1,6 @@
 """macOS adapter for unsigned checks and protected internal TestFlight delivery."""
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -213,6 +213,21 @@ def install_identity(temp, password, delivery=None):
     return identity
 
 
+def report_refusal(error, output, options, team, uuid, temp, args):
+    """Explains a refused IPA. Nothing but a stop signal can come out of it and replace the first error."""
+    if isinstance(error, Interrupted):
+        return
+    try:
+        import ios_ipa_report  # Loaded only here, so a fault in it cannot reach signing, upload or cleanup.
+        ios_ipa_report.explain(error, output, options, policy.export_options(team, uuid), temp, args,
+                               ToolError, Interrupted)
+    except Interrupted:
+        raise
+    except (Exception, SystemExit):
+        with suppress(Exception):
+            print("IPA_CHECK report unavailable", flush=True)
+
+
 def export(temp, delivery=None):
     require(delivery is not None or APPLE_PROFILE_SIGNER_SHA256 is not None, "CMS signer review required")
     with stage("SETUP"):
@@ -256,11 +271,15 @@ def export(temp, delivery=None):
         quiet("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportPath", output,
               "-exportOptionsPlist", options)
     with stage("IPA_CHECK"):
-        ipa, = output.glob("*.ipa")
-        approved = ci.digest(ci.regular(ipa))
-        policy.check_ipa(ipa, temp, *args)
-        actual_options = plistlib.loads(ci.regular(options))
-        require(actual_options == policy.export_options(team, uuid), "Export settings changed")
+        try:
+            ipa, = output.glob("*.ipa")
+            approved = ci.digest(ci.regular(ipa))
+            policy.check_ipa(ipa, temp, *args)
+            actual_options = plistlib.loads(ci.regular(options))
+            require(actual_options == policy.export_options(team, uuid), "Export settings changed")
+        except (Exception, SystemExit) as error:
+            report_refusal(error, output, options, team, uuid, temp, args)
+            raise  # The report never decides. The refusal always stands.
     print("Verified signed archive and local internal-only export")
     if delivery is not None:
         with stage("UPLOAD"):
