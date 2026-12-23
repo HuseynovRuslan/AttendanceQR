@@ -22,6 +22,9 @@ REFUSALS = {
     r"Unexpected hard link": "FILE_HARD_LINK",
     r"Unsafe archive entry": "ZIP_UNSAFE_ENTRY",
     r"Unexpected IPA content": "ZIP_UNEXPECTED_CONTENT",
+    r"Unexpected SDK signatures in archive": "SDK_SIGNATURES_ARCHIVE",
+    r"Empty SDK signature in archive": "SDK_SIGNATURES_EMPTY",
+    r"SDK signatures changed during export": "SDK_SIGNATURES_CHANGED",
     r"Unexpected signed product": "APP_FOLDER",
     r"Linked product content": "APP_SYMLINK",
     r"Unexpected nested code": "APP_CODE_OUTSIDE_FRAMEWORKS",
@@ -69,24 +72,29 @@ ERRORS = ((BadZipFile, "ZIP_UNREADABLE"), (plistlib.InvalidFileException, "PLIST
           (KeyError, "FIELD_MISSING"), (OSError, "FILE_UNREADABLE"), (ValueError, "VALUE_INVALID"))
 CODES = {"OK", "TOOL_REFUSED", "RULE_UNKNOWN", "OTHER_ERROR", *REFUSALS.values(), *(name for _, name in ERRORS)}
 
-# IPA entries outside Payload/App.app, SwiftSupport and Symbols. Any other name is only counted.
-OTHER_CONTENT = {"BCSymbolMaps": "bcsymbolmaps", "WatchKitSupport": "watchkit", "WatchKitSupport2": "watchkit",
-                 "MessagesApplicationSupport": "messages", "MessagesApplicationExtensionSupport": "messages",
-                 "OnDemandResources": "on_demand", "META-INF": "meta_inf", "__MACOSX": "macosx",
-                 "iTunesMetadata.plist": "itunes_metadata", "iTunesArtwork": "itunes_artwork",
-                 "ExportOptions.plist": "export_options", "DistributionSummary.plist": "summary",
-                 "AppThinning.plist": "thinning", "Packaging.log": "log"}
+# IPA entries that no rule allows. Any name outside this list is only counted.
+OTHER_CONTENT = {"Signatures": "signatures", "BCSymbolMaps": "bcsymbolmaps", "WatchKitSupport": "watchkit",
+                 "WatchKitSupport2": "watchkit", "MessagesApplicationSupport": "messages",
+                 "MessagesApplicationExtensionSupport": "messages", "OnDemandResources": "on_demand",
+                 "META-INF": "meta_inf", "__MACOSX": "macosx", "iTunesMetadata.plist": "itunes_metadata",
+                 "iTunesArtwork": "itunes_artwork", "ExportOptions.plist": "export_options",
+                 "DistributionSummary.plist": "summary", "AppThinning.plist": "thinning", "Packaging.log": "log"}
 CLAIMS = {"application-identifier": "app_id", "com.apple.developer.team-identifier": "team",
           "beta-reports-active": "beta", "get-task-allow": "debug", "keychain-access-groups": "keychain"}
 PRODUCTS = {".app": "app", ".appex": "appex", ".xpc": "xpc", ".plugin": "plugin"}
-SECTIONS = ("file", "zip", "structure", "info", "privacy", "web", "profile", "signature", "entitlements", "options")
+CHECKS = {"file", "zip", "sdk", "app", "options"}
+SECTIONS = ("file", "zip", "sdk", "structure", "info", "privacy", "web", "profile", "signature", "entitlements",
+            "options")
 TOTALS = {"ipa_files", "ipa_links", "ipa_megabytes", "zip_entries", "zip_folders", "zip_megabytes", "app_files",
-          "swift_support", "symbols", "frameworks", "dylibs", "info_keys", "info_internal_only", "privacy_manifests",
-          "web_files", "code_items", "app_claims", "profile_claims", "nested_claims"}
+          "swift_support", "symbols", "sdk_signatures", "archive_signatures", "frameworks", "dylibs", "info_keys",
+          "info_internal_only", "privacy_manifests", "web_files", "code_items", "app_claims", "profile_claims",
+          "nested_claims"}
 PROBLEMS = {
     "ipa_symlink", "zip_bad_name", "zip_duplicate", "zip_symlink", "zip_special", "zip_too_large", "zip_too_many",
     *("content_" + word for word in OTHER_CONTENT.values()), "content_ds_store", "content_apple_double",
     "content_other_app", "content_in_payload", "content_unknown_file", "content_unknown_folder",
+    "sdk_signature_missing", "sdk_signature_changed", "archive_signature_missing", "archive_signature_extra",
+    "archive_signature_empty",
     "app_missing", "app_code_outside_frameworks", "app_extra_profile", "app_executable",
     *("app_nested_" + word for word in PRODUCTS.values()),
     "info_bundle_id", "info_device_family", "info_minimum_ios", "info_display_name", "info_launch_screen",
@@ -149,7 +157,7 @@ class Report:
         code = self.code(error)
         totals = {name: self.totals[name] for name in sorted(self.totals)}
         problems = {name: count for name, count in sorted(self.problems.items()) if count}
-        require({code, *self.checks.values()} <= CODES and set(self.checks) <= {"file", "zip", "app", "options"}
+        require({code, *self.checks.values()} <= CODES and set(self.checks) <= CHECKS
                 and set(totals) <= TOTALS and set(problems) <= PROBLEMS
                 and all(type(value) is int for value in (*totals.values(), *problems.values())), "Unknown report word")
 
@@ -159,7 +167,17 @@ class Report:
                 "IPA_CHECK totals: " + join(totals), "IPA_CHECK problems: " + join(problems)]
 
 
-def inspect_zip(report, ipa, root):
+def inspect_sdk_signatures(report, xcarchive):
+    folder = xcarchive / "Signatures"
+    found = {path.relative_to(xcarchive).as_posix(): path for path in folder.rglob("*")}
+    report.totals["archive_signatures"] = len(found)
+    report.problems["archive_signature_missing"] += len(set(policy.SDK_SIGNATURES) - set(found))
+    report.problems["archive_signature_extra"] += len(set(found) - set(policy.SDK_SIGNATURES))
+    report.problems["archive_signature_empty"] += sum(path.is_file() and not path.stat().st_size
+                                                      for path in found.values())
+
+
+def inspect_zip(report, ipa, root, xcarchive):
     """Counts the entries. Unpacks only safe files of App.app, so the app is checked even if the IPA has more."""
     seen = set()
     size = 0
@@ -186,6 +204,11 @@ def inspect_zip(report, ipa, root):
                 report.totals["swift_support"] += 1
             elif item.filename.startswith("Symbols/"):
                 report.totals["symbols"] += 1
+            elif item.filename in policy.SDK_SIGNATURES:
+                original = xcarchive / item.filename
+                report.totals["sdk_signatures"] += 1
+                report.found("sdk_signature_changed", not original.is_file()
+                             or original.read_bytes() != archive.read(item))
             elif not item.filename.startswith("Payload/App.app/"):
                 report.problems[content_word(parts)] += 1
             else:
@@ -196,6 +219,8 @@ def inspect_zip(report, ipa, root):
                     with dest.open("xb") as output:
                         output.write(archive.read(item))
                     dest.chmod(0o700 if (item.external_attr >> 16) & 0o111 else 0o600)
+    report.problems["sdk_signature_missing"] += len(policy.SDK_SIGNATURES) - len(seen & {
+        name.casefold() for name in policy.SDK_SIGNATURES})
     report.totals["zip_megabytes"] = size >> 20
     report.found("zip_too_large", size > 512 << 20)
     report.found("zip_too_many", len(seen) > 4096)
@@ -331,10 +356,11 @@ def inspect_options(report, options, expected):
     report.problems["options_changed"] += sum(actual[key] != expected[key] for key in set(actual) & set(expected))
 
 
-def explain(error, output, options, expected_options, temp, args, tool_error, interrupted):
+def explain(error, xcarchive, output, options, expected_options, temp, args, tool_error, interrupted):
     """Prints the report. A fault of the report itself is only mentioned, because the refusal stands either way."""
     try:
-        for line in examine(error, output, options, expected_options, temp, args, tool_error, interrupted):
+        for line in examine(error, xcarchive, output, options, expected_options, temp, args, tool_error,
+                            interrupted):
             print(line, flush=True)
     except interrupted:
         raise
@@ -342,7 +368,7 @@ def explain(error, output, options, expected_options, temp, args, tool_error, in
         print("IPA_CHECK report unavailable", flush=True)
 
 
-def examine(error, output, options, expected_options, temp, args, tool_error, interrupted):
+def examine(error, xcarchive, output, options, expected_options, temp, args, tool_error, interrupted):
     report = Report(tool_error, interrupted)
     web, build, team, certificate, profile, allowed, inspect_signature = args
     root = temp / "report"  # Inside the folder that cleanup() always deletes.
@@ -364,6 +390,9 @@ def examine(error, output, options, expected_options, temp, args, tool_error, in
 
     report.check("file", one_package)
     report.check("options", unchanged_options)
+    report.check("sdk", lambda: policy.sdk_signatures(xcarchive))
+    with report.section("sdk"):
+        inspect_sdk_signatures(report, xcarchive)
     with report.section("options"):
         inspect_options(report, options, expected_options)
     if len(packages) == 1:
@@ -374,7 +403,7 @@ def examine(error, output, options, expected_options, temp, args, tool_error, in
         report.check("zip", safe_entries)
         root.mkdir(mode=0o700)
         with report.section("zip"):
-            inspect_zip(report, packages[0], root)
+            inspect_zip(report, packages[0], root, xcarchive)
         report.check("app", lambda: policy.signed_product(app, *args))
         for name, inspect, values in (
                 ("structure", inspect_structure, ()), ("info", inspect_info, (build,)),

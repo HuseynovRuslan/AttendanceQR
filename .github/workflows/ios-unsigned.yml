@@ -74,6 +74,10 @@ jobs:
       - name: Rehearse resource handoff in runner temporary storage
         run: python3 -B scripts/ios_resources.py rehearse
 
+      - name: Archive without signing and check the SDK signature records, no secrets
+        timeout-minutes: 20
+        run: python3 -B scripts/ios_sdk_signatures.py
+
       - name: Rehearse signing helpers with synthetic samples, no secrets
         timeout-minutes: 10
         run: python3 -B scripts/ios_macos_rehearsal.py

@@ -8,6 +8,9 @@ from zipfile import ZipFile
 from ios_preflight import require
 from ios_resources import checked_entries, ci, resources
 
+# Xcode names a record after the XCFramework and its platform. Both SDKs are pinned by the reviewed SwiftPM lock.
+SDK_SIGNATURES = ("Signatures/Capacitor.xcframework-ios.signature", "Signatures/Cordova.xcframework-ios.signature")
+
 
 @dataclass(frozen=True)
 class Identity:
@@ -138,7 +141,20 @@ def check_archive(archive, *args):
     signed_product(apps / "App.app", *args)
 
 
-def check_ipa(ipa, temp, *args):
+def sdk_signatures(xcarchive):
+    """The records in which Xcode notes who signed each binary SDK. Exactly the two reviewed SDKs are expected."""
+    folder = xcarchive / "Signatures"
+    require(sorted(path.relative_to(xcarchive).as_posix() for path in folder.rglob("*")) == sorted(SDK_SIGNATURES),
+            "Unexpected SDK signatures in archive")
+    records = {name: ci.regular(xcarchive / name) for name in SDK_SIGNATURES}
+    require(all(records.values()), "Empty SDK signature in archive")
+    return records
+
+
+def check_ipa(ipa, temp, xcarchive, *args):
+    # The export repeats the records next to Payload. Only exact copies are allowed, and all of them are expected.
+    records = sdk_signatures(xcarchive)
+    copied = {}
     root = temp / "unpacked"
     root.mkdir()
     with ZipFile(ipa) as archive:
@@ -147,10 +163,14 @@ def check_ipa(ipa, temp, *args):
                 continue
             if entry.filename.startswith(("SwiftSupport/", "Symbols/")):
                 continue
+            if entry.filename in records:
+                copied[entry.filename] = archive.read(entry)
+                continue
             require(entry.filename.startswith("Payload/App.app/"), "Unexpected IPA content")
             dest = root / entry.filename
             dest.parent.mkdir(parents=True, exist_ok=True)
             with dest.open("xb") as output:
                 output.write(archive.read(entry))
             dest.chmod(0o700 if (entry.external_attr >> 16) & 0o111 else 0o600)
+    require(copied == records, "SDK signatures changed during export")
     signed_product(root / "Payload/App.app", *args)

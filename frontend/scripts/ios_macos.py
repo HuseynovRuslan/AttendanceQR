@@ -213,13 +213,13 @@ def install_identity(temp, password, delivery=None):
     return identity
 
 
-def report_refusal(error, output, options, team, uuid, temp, args):
+def report_refusal(error, archive, output, options, team, uuid, temp, args):
     """Explains a refused IPA. Nothing but a stop signal can come out of it and replace the first error."""
     if isinstance(error, Interrupted):
         return
     try:
         import ios_ipa_report  # Loaded only here, so a fault in it cannot reach signing, upload or cleanup.
-        ios_ipa_report.explain(error, output, options, policy.export_options(team, uuid), temp, args,
+        ios_ipa_report.explain(error, archive, output, options, policy.export_options(team, uuid), temp, args,
                                ToolError, Interrupted)
     except Interrupted:
         raise
@@ -274,11 +274,11 @@ def export(temp, delivery=None):
         try:
             ipa, = output.glob("*.ipa")
             approved = ci.digest(ci.regular(ipa))
-            policy.check_ipa(ipa, temp, *args)
+            policy.check_ipa(ipa, temp, archive, *args)
             actual_options = plistlib.loads(ci.regular(options))
             require(actual_options == policy.export_options(team, uuid), "Export settings changed")
         except (Exception, SystemExit) as error:
-            report_refusal(error, output, options, team, uuid, temp, args)
+            report_refusal(error, archive, output, options, team, uuid, temp, args)
             raise  # The report never decides. The refusal always stands.
     print("Verified signed archive and local internal-only export")
     if delivery is not None:

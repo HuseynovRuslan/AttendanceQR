@@ -37,6 +37,15 @@ ENV = {"GITHUB_REPOSITORY": gate.REPO, "GITHUB_REF": gate.REF, "GITHUB_EVENT_NAM
        "GITHUB_RUN_ID": "11", "GITHUB_RUN_ATTEMPT": "1"}
 CERT = b"synthetic certificate"
 PROFILE = b"synthetic envelope"
+SDK_RECORDS = {name: plistlib.dumps({"signed": True, "synthetic": name}) for name in
+               ("Signatures/Capacitor.xcframework-ios.signature", "Signatures/Cordova.xcframework-ios.signature")}
+
+
+def write_records(xcarchive, records=None):
+    """The SDK signature records that Xcode puts into an archive."""
+    for name, data in (SDK_RECORDS if records is None else records).items():
+        (xcarchive / name).parent.mkdir(parents=True, exist_ok=True)
+        (xcarchive / name).write_bytes(data)
 
 
 class Gates(unittest.TestCase):
@@ -359,12 +368,65 @@ class Product(unittest.TestCase):
         self.signed()
         archive = self.temp / "Test.xcarchive"
         shutil.copytree(self.app, archive / "Products/Applications/App.app")
+        write_records(archive)
         signing.check_archive(archive, *self.args, self.inspect)
-        with ZipFile(self.temp / "test.ipa", "x") as ipa:
+        self.check_ipa(archive, SDK_RECORDS)
+
+    def check_ipa(self, archive, records):
+        ipa_path = self.temp / "test.ipa"
+        ipa_path.unlink(missing_ok=True)
+        shutil.rmtree(self.temp / "unpacked", ignore_errors=True)
+        with ZipFile(ipa_path, "x") as ipa:
             for path in self.app.rglob("*"):
                 if path.is_file():
                     ipa.write(path, "Payload/" + path.relative_to(self.temp).as_posix())
-        signing.check_ipa(self.temp / "test.ipa", self.temp, *self.args, self.inspect)
+            for name, data in records.items():
+                ipa.writestr(name, data)
+        signing.check_ipa(ipa_path, self.temp, archive, *self.args, self.inspect)
+
+    def test_ipa_may_repeat_only_the_exact_sdk_records(self):
+        self.signed()
+        archive = self.temp / "Test.xcarchive"
+        write_records(archive)
+        capacitor, cordova = SDK_RECORDS
+        self.check_ipa(archive, SDK_RECORDS)
+        self.check_ipa(archive, {"Signatures/": b"", **SDK_RECORDS})
+        for records in ({}, {capacitor: SDK_RECORDS[capacitor]}, {**SDK_RECORDS, cordova: b"changed"},
+                        {**SDK_RECORDS, cordova: b""}, {**SDK_RECORDS, cordova: SDK_RECORDS[capacitor]}):
+            with self.subTest(records=sorted(records)), self.assertRaisesRegex(SystemExit, "changed during export"):
+                self.check_ipa(archive, records)
+        for extra in ("Signatures/Other.xcframework-ios.signature", "Signatures/run.sh", "Signatures/.DS_Store",
+                      "Signatures/nested/Capacitor.xcframework-ios.signature", capacitor.lower(),
+                      "signatures/Extra", capacitor + ".bak", "Payload/" + capacitor,
+                      "Capacitor.xcframework-ios.signature"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(SystemExit, "IPA content|archive entry"):
+                self.check_ipa(archive, {**SDK_RECORDS, extra: SDK_RECORDS[capacitor]})
+
+    def test_archive_holds_exactly_the_reviewed_sdk_records(self):
+        capacitor, cordova = SDK_RECORDS
+        self.assertEqual(set(signing.SDK_SIGNATURES), set(SDK_RECORDS))
+        archive = self.temp / "Test.xcarchive"
+        write_records(archive)
+        self.assertEqual(signing.sdk_signatures(archive), SDK_RECORDS)
+        for records, message in (({}, "Unexpected SDK"), ({capacitor: b"x"}, "Unexpected SDK"),
+                                 ({**SDK_RECORDS, "Signatures/Other.signature": b"x"}, "Unexpected SDK"),
+                                 ({**SDK_RECORDS, "Signatures/nested/file": b"x"}, "Unexpected SDK"),
+                                 ({**SDK_RECORDS, cordova: b""}, "Empty SDK")):
+            shutil.rmtree(archive, ignore_errors=True)
+            archive.mkdir()
+            write_records(archive, records)
+            with self.subTest(records=sorted(records)), self.assertRaisesRegex(SystemExit, message):
+                signing.sdk_signatures(archive)
+
+    @unittest.skipIf(os.name == "nt", "Symbolic links need extra rights on Windows")
+    def test_archive_record_must_not_be_a_link(self):
+        capacitor, cordova = SDK_RECORDS
+        archive = self.temp / "Test.xcarchive"
+        write_records(archive)
+        (archive / cordova).unlink()
+        (archive / cordova).symlink_to(archive / capacitor)
+        with self.assertRaisesRegex(SystemExit, "symbolic link"):
+            signing.sdk_signatures(archive)
 
     def test_nested_signature_and_signer(self):
         self.signed()
@@ -665,6 +727,7 @@ class FakeTools:
         if command[1] == "archive":
             archive = Path(command[command.index("-archivePath") + 1])
             shutil.copytree(self.app, archive / "Products/Applications/App.app")
+            write_records(archive)
         if command[1] == "-exportArchive":
             output = Path(command[command.index("-exportPath") + 1])
             output.mkdir()
@@ -672,6 +735,8 @@ class FakeTools:
                 for path in self.app.rglob("*"):
                     if path.is_file():
                         ipa.write(path, "Payload/" + path.relative_to(self.app.parent).as_posix())
+                for name, data in SDK_RECORDS.items():
+                    ipa.writestr(name, data)
         return b""
 
 

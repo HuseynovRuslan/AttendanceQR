@@ -1,6 +1,8 @@
 """Offline model and IPA_CHECK report. No uploader, real credential, Apple client or network transport."""
 import ast
 import builtins
+from contextlib import redirect_stdout
+import io
 import os
 from pathlib import Path
 import plistlib
@@ -18,7 +20,9 @@ from zipfile import ZipFile, ZipInfo
 import ios_ipa_report as report
 import ios_macos
 import ios_preflight as gate
+import ios_sdk_signatures
 import ios_signing as policy
+import ios_testflight
 import test_ios_signing as fixtures
 
 ci = fixtures.ci
@@ -43,6 +47,8 @@ class Delivery(unittest.TestCase):
             for path in self.product.app.rglob("*"):
                 if path.is_file():
                     archive.write(path, "Payload/" + path.relative_to(self.product.temp).as_posix())
+            for name, data in fixtures.SDK_RECORDS.items():
+                archive.writestr(name, data)
 
     def simulate(self, approved=False):
         gate.require(approved is True, "Separate approval required")
@@ -57,7 +63,8 @@ class Delivery(unittest.TestCase):
             copy = root / "checked.ipa"
             copy.write_bytes(payload)
             web, _, *identity = self.product.args
-            policy.check_ipa(copy, root, web, build, *identity, self.product.inspect)
+            fixtures.write_records(root / "Test.xcarchive")
+            policy.check_ipa(copy, root, root / "Test.xcarchive", web, build, *identity, self.product.inspect)
         key = (fixtures.ci.APP_ID, "1.0", build)
         gate.require(key not in self.attempts, "Duplicate or unresolved delivery")
         # Reserve before the mock call. Even a timeout consumes this attempt.
@@ -190,6 +197,9 @@ class ReportWords(unittest.TestCase):
                 subject.lines(SystemExit("Unexpected IPA content"))
 
 
+ACCEPTED = {"file": "OK", "zip": "OK", "sdk": "OK", "app": "OK", "options": "OK"}
+
+
 class IpaReport(unittest.TestCase):
     """The real export step with fake tools. Only the exported IPA differs from the archive that was accepted.
 
@@ -201,7 +211,7 @@ class IpaReport(unittest.TestCase):
         self.addCleanup(self.fx.doCleanups)
         self.fx.setUp()
 
-    def export(self, edit=None, extra=(), entries=(), after=None):
+    def export(self, edit=None, extra=(), entries=(), after=None, records=fixtures.SDK_RECORDS):
         """Makes the fake Xcode export an IPA that was changed after the archive."""
         def action(command):
             output = Path(command[command.index("-exportPath") + 1])
@@ -214,6 +224,8 @@ class IpaReport(unittest.TestCase):
                 for path in sorted(source.rglob("*")):
                     if path.is_file():
                         ipa.write(path, "Payload/" + path.relative_to(source.parent).as_posix())
+                for name, data in records.items():
+                    ipa.writestr(name, data)
                 for name in extra:
                     ipa.writestr(name, fixtures.MARKER)
                 for entry in entries:
@@ -285,7 +297,7 @@ class IpaReport(unittest.TestCase):
                 self.restart()
                 self.export(extra=(name,))
                 rules, totals = self.refused("ZIP_UNEXPECTED_CONTENT", **{"content_" + word: 1})
-                self.assertEqual(rules, {"file": "OK", "options": "OK", "zip": "OK", "app": "OK"})
+                self.assertEqual(rules, ACCEPTED)
                 self.assertEqual((totals["ipa_files"], totals["ipa_links"], totals["code_items"]), (1, 1, 3))
 
     def test_ipa_file(self):
@@ -303,7 +315,8 @@ class IpaReport(unittest.TestCase):
         self.restart()
         self.export(after=second_package)
         rules, totals = self.refused("VALUE_INVALID", "ValueError")
-        self.assertEqual((rules, totals), ({"file": "IPA_COUNT", "options": "OK"}, {"ipa_files": 2}))
+        self.assertEqual((rules, totals), ({"file": "IPA_COUNT", "options": "OK", "sdk": "OK"},
+                                           {"ipa_files": 2, "archive_signatures": 2}))
         self.restart()
         self.export(after=unreadable)
         self.assertIn("Internal export stopped: IPA_CHECK", self.fx.run_step())
@@ -361,7 +374,7 @@ class IpaReport(unittest.TestCase):
                 self.restart()
                 self.export(edit)
                 rules, _ = self.refused(code, **problems)
-                self.assertEqual(rules, {"file": "OK", "options": "OK", "zip": "OK", "app": code})
+                self.assertEqual(rules, {**ACCEPTED, "app": code})
 
     def test_several_problems_are_all_counted(self):
         def edit(app):
@@ -423,7 +436,35 @@ class IpaReport(unittest.TestCase):
             path.write_bytes(plistlib.dumps({**options, "testFlightInternalTestingOnly": False, fixtures.MARKER: 1}))
         self.export(after=edit)
         rules, _ = self.refused("OPTIONS_CHANGED", options_changed=1, options_extra=1)
-        self.assertEqual(rules, {"file": "OK", "options": "OPTIONS_CHANGED", "zip": "OK", "app": "OK"})
+        self.assertEqual(rules, {**ACCEPTED, "options": "OPTIONS_CHANGED"})
+
+    def test_sdk_signatures_in_the_ipa(self):
+        capacitor, cordova = fixtures.SDK_RECORDS
+        private = fixtures.MARKER
+        for records, code, problems in (
+                ({}, "SDK_SIGNATURES_CHANGED", {"sdk_signature_missing": 2}),
+                ({capacitor: fixtures.SDK_RECORDS[capacitor]}, "SDK_SIGNATURES_CHANGED", {"sdk_signature_missing": 1}),
+                ({**fixtures.SDK_RECORDS, cordova: private}, "SDK_SIGNATURES_CHANGED", {"sdk_signature_changed": 1}),
+                ({**fixtures.SDK_RECORDS, "Signatures/" + private: private}, "ZIP_UNEXPECTED_CONTENT",
+                 {"content_signatures": 1})):
+            with self.subTest(problems=problems):
+                self.restart()
+                self.export(records=records)
+                rules, totals = self.refused(code, **problems)
+                self.assertEqual(rules, ACCEPTED)
+                self.assertEqual(totals["archive_signatures"], 2)
+
+    def test_sdk_signatures_in_the_archive(self):
+        capacitor, cordova = fixtures.SDK_RECORDS
+
+        def change(output):
+            xcarchive = output.parent / "App.xcarchive"
+            (xcarchive / capacitor).write_bytes(b"")
+            (xcarchive / cordova).rename(xcarchive / "Signatures" / fixtures.MARKER)
+        self.export(after=change)
+        rules, _ = self.refused("SDK_SIGNATURES_ARCHIVE", archive_signature_missing=1, archive_signature_extra=1,
+                                archive_signature_empty=1, sdk_signature_changed=2)
+        self.assertEqual(rules, {**ACCEPTED, "sdk": "SDK_SIGNATURES_ARCHIVE"})
 
     def test_a_broken_report_never_changes_the_refusal(self):
         for fault in (RuntimeError(fixtures.MARKER), SystemExit(fixtures.MARKER), SystemExit(0),
@@ -531,6 +572,63 @@ class IpaReport(unittest.TestCase):
             self.assertEqual(self.fx.run_step(), "Internal export stopped: IPA_CHECK (Interrupted)")
         self.assertNotIn("IPA_CHECK refused", self.fx.log.getvalue())
         self.fx.assert_clean()
+
+
+class UnsignedArchive(unittest.TestCase):
+    """The secret-free look at the SDK records of a real archive. Xcode is replaced here."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.temp = Path(folder.name).resolve()
+        self.records = fixtures.SDK_RECORDS
+        self.commands = []
+        runner = {"RUNNER_ENVIRONMENT": "github-hosted"}
+        for patcher in (patch.object(ios_macos, "quiet", self.xcodebuild), patch.object(gate, "verify_checkout"),
+                        patch.dict(os.environ, runner, clear=True),
+                        patch.object(ios_testflight.sys, "platform", "darwin")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def xcodebuild(self, *command):
+        self.commands.append([str(word) for word in command])
+        if command[-1] == "archive":
+            archive = Path(command[command.index("-archivePath") + 1])
+            (archive / "Products").mkdir(parents=True)
+            fixtures.write_records(archive, self.records)
+
+    def show(self):
+        log = io.StringIO()
+        try:
+            with redirect_stdout(log):
+                ios_sdk_signatures.main(self.temp)
+        finally:
+            self.log = log.getvalue()
+            self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_expected_records(self):
+        self.show()
+        self.assertIn("Archive holds: Products, Signatures\n", self.log)
+        self.assertEqual(self.log.count("SDK signed: True"), 2)
+        self.assertTrue(self.log.endswith("Verified the SDK signature records of an unsigned archive\n"))
+        self.assertEqual([command[-1] for command in self.commands], ["-resolvePackageDependencies", "archive"])
+        for command in self.commands:
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", command)
+            self.assertIn("-disableAutomaticPackageResolution", command)
+            self.assertNotIn("-exportArchive", command)
+
+    def test_other_names_are_shown_and_refused(self):
+        self.records = {"Signatures/Other.signature": b"x"}
+        with self.assertRaisesRegex(SystemExit, "Unexpected SDK signatures"):
+            self.show()
+        self.assertIn("SDK signature records: Signatures/Other.signature\n", self.log)
+        self.assertNotIn("Verified", self.log)
+
+    def test_no_secret_may_be_present(self):
+        for name in ios_testflight.CREDENTIALS:
+            with self.subTest(name=name), patch.dict(os.environ, {name: "x"}), self.assertRaises(SystemExit):
+                self.show()
+        self.assertEqual(self.commands, [])
 
 
 if __name__ == "__main__":
