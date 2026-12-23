@@ -659,30 +659,65 @@ class UnsignedArchive(unittest.TestCase):
 
 
 class Simulator(unittest.TestCase):
-    """The pictures of the app's start. The simulator and Xcode are replaced here."""
+    """The pictures of the app's start. The simulator, Xcode and the time are replaced here."""
 
     SKY, PAGE, DARK = (0x77, 0xBD, 0xFF), (0xFF, 0xFF, 0xFF), (0x08, 0x0C, 0x14)
+    WIDTH, HEIGHT = 52, 120
+
+    @classmethod
+    def bmp(cls, colour, width=WIDTH, height=HEIGHT, depth=24, last_row_first=True):
+        """A BMP whose place (across, down) has the given colour."""
+        size = depth // 8
+        rows = [b"".join(bytes((*reversed(colour((x + .5) / width, (y + .5) / height)), 255)[:size])
+                         for x in range(width)).ljust((width * size + 3) // 4 * 4, b"\0") for y in range(height)]
+        signed = height if last_row_first else -height
+        header = struct.pack("<2sIHHIIiiHH", b"BM", 0, 0, 0, 54, 40, width, signed, 1, depth)
+        return header.ljust(54, b"\0") + b"".join(reversed(rows) if last_row_first else rows)
 
     @staticmethod
-    def picture(top, middle, bottom, depth=24, upside_down=True):
-        """A small BMP: 10 rows, the first and the last in their own colour."""
-        width, height, size = 6, 10, depth // 8
-        rows = [bytes((*reversed(colour), 255)[:size]) * width for colour in (top, *[middle] * (height - 2), bottom)]
-        rows = [row.ljust((width * size + 3) // 4 * 4, b"\0") for row in rows]
-        signed = height if upside_down else -height
-        header = struct.pack("<2sIHHIIiiHH", b"BM", 0, 0, 0, 54, 40, width, signed, 1, depth)
-        return header.ljust(54, b"\0") + b"".join(reversed(rows) if upside_down else rows)
+    def art(across, down):
+        # Four upright stripes, so that a wrong cut cannot look right.
+        return 40 + 150 * (int(across * 4) % 2), int(100 + 100 * down), 230
 
-    def test_strip_colours(self):
+    def setUp(self):
+        self.page = self.bmp(lambda across, down: self.PAGE)
+        self.sky = self.bmp(lambda across, down: self.SKY)
+        self.winter = self.bmp(self.art)
+        self.top = self.bmp(lambda across, down: self.SKY if down < .06 else self.PAGE)
+        self.bottom = self.bmp(lambda across, down: self.SKY if down > .96 else self.PAGE)
+        self.dark = self.bmp(lambda across, down: self.DARK)
+        self.file = ios_simulator.Picture(self.winter)
+
+    def state(self, data):
+        return ios_simulator.state(ios_simulator.Picture(data), self.file)
+
+    def test_every_kind_of_bitmap_is_read_the_same_way(self):
         for depth in (24, 32):
-            for upside_down in (True, False):
-                with self.subTest(depth=depth, upside_down=upside_down):
-                    data = self.picture(self.SKY, self.PAGE, self.DARK, depth, upside_down)
-                    self.assertTrue(ios_simulator.is_sky(data, .005))
-                    self.assertFalse(ios_simulator.is_sky(data, .5))
-                    self.assertFalse(ios_simulator.is_sky(data, .995))
+            for last_row_first in (True, False):
+                with self.subTest(depth=depth, last_row_first=last_row_first):
+                    picture = ios_simulator.Picture(self.bmp(self.art, 51, 120, depth, last_row_first))
+                    for place in ((.01, .01), (.9, .1), (.1, .9), (.99, .99)):
+                        self.assertLess(ios_simulator.distance(picture.at(*place), self.art(*place)), 5)
         with self.assertRaisesRegex(SystemExit, "picture format"):
-            ios_simulator.is_sky(b"PNG" + bytes(60), .5)
+            ios_simulator.Picture(b"PNG" + bytes(60))
+
+    def test_states(self):
+        for data, expected in ((self.page, ios_simulator.PAGE), (self.sky, ios_simulator.EMPTY),
+                               (self.winter, ios_simulator.WINTER), (self.top, ios_simulator.STRIPS),
+                               (self.bottom, ios_simulator.STRIPS), (self.dark, ios_simulator.OTHER)):
+            with self.subTest(expected=expected):
+                self.assertEqual(self.state(data), expected)
+        # A blue wallpaper is neither the picture nor the empty app, even where half of it has the same colours.
+        self.assertEqual(self.state(self.bmp(lambda across, down: self.art(.1, down))), ios_simulator.OTHER)
+        # The clock and the camera on the empty sky do not make it something else.
+        self.assertEqual(self.state(self.bmp(lambda across, down: self.DARK if down < .05 and .35 < across < .65
+                                             else self.SKY)), ios_simulator.EMPTY)
+
+    def test_winter_picture_is_cut_like_on_the_screen(self):
+        # The file is wider than the screen: both sides are cut off, and its middle fills the height.
+        wide = self.bmp(lambda across, down: self.art(min(1, max(0, (across - .25) * 2)), down), 104, 120)
+        self.assertEqual(ios_simulator.state(ios_simulator.Picture(self.winter), ios_simulator.Picture(wide)),
+                         ios_simulator.WINTER)
 
     def test_newest_iphone(self):
         prefix = "com.apple.CoreSimulator.SimRuntime."
@@ -695,30 +730,136 @@ class Simulator(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "No iPhone simulator"):
             ios_simulator.newest_iphone('{"devices": {}}')
 
-    def judge(self, *seen):
-        log = io.StringIO()
-        with redirect_stdout(log):
-            ios_simulator.judge(seen)
-        return log.getvalue()
+    def run_check(self, *starts, launch_takes=12, shot_takes=2, exit_code=0):
+        """Each start is what the screen shows, picture by picture. The last one stays. Returns the log."""
+        clock = [0.0]
+        self.launches, self.shots, self.commands = [], 0, []
+        remaining = [list(screens) for screens in starts]
 
-    def test_only_strips_that_stay_are_a_failure(self):
-        self.assertIn("seen in 2 of 3 pictures", self.judge((0.1, True, True), (1.0, True, True), (3.0, False, False)))
-        for last in ((3.0, True, False), (3.0, False, True), (3.0, True, True)):
-            with self.subTest(last=last), self.assertRaisesRegex(SystemExit, "Sky strips"):
-                self.judge((0.1, True, True), last)
-        with self.assertRaises(SystemExit):
-            self.judge()
+        class Launcher:
+            returncode = None
+
+            def __init__(launcher, command, **options):
+                self.assertEqual(options, {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL})
+                self.launches.append(clock[0])
+                launcher.end = clock[0] + launch_takes
+
+            def poll(launcher):
+                launcher.returncode = exit_code if clock[0] >= launcher.end else None
+                return launcher.returncode
+
+            def kill(launcher):
+                launcher.end = clock[0]
+
+            def wait(launcher):
+                launcher.returncode = -9
+
+        def tool(*command, timeout=120):
+            self.commands.append(command[2] if command[0] == "xcrun" else command[0])
+            if "screenshot" in command:
+                self.shots += 1
+                clock[0] += shot_takes
+                screens = remaining[len(self.launches) - 1]
+                command[-1].write_bytes(screens.pop(0) if len(screens) > 1 else screens[0])
+            if command[0] == "sips":
+                command[-1].write_bytes(b"png")
+            return b"message of the app"
+
+        log = io.StringIO()
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        with patch.object(ios_simulator, "tool", tool), patch.object(ios_simulator.subprocess, "Popen", Launcher), \
+                patch.object(ios_simulator.time, "monotonic", lambda: clock[0]), \
+                patch.object(ios_simulator.time, "sleep"), redirect_stdout(log):
+            try:
+                ios_simulator.photograph("phone", self.folder, self.file, 1200)
+            finally:
+                self.log = log.getvalue()
+        return self.log
+
+    def test_a_slow_first_start_is_waited_for(self):
+        # Run 51325177234: the launch command took 12 seconds, and one picture of the empty app was judged.
+        log = self.run_check([self.dark] * 5 + [self.sky] * 40 + [self.page],
+                             [self.dark, self.sky, self.winter, self.winter, self.page])
+        self.assertIn("Caught the winter picture 2 times, 2.0 s from first to last", log)
+        self.assertTrue(log.endswith("Verified the page in an iPhone simulator, without sky strips\n"))
+        self.assertNotIn("::warning::", log)
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()),
+                         ["first-000.png", "first-005.png", "first-045.png", "start1-000.png", "start1-001.png",
+                          "start1-002.png", "start1-003.png", "start1-004.png"])
+
+    def test_the_time_runs_from_the_end_of_the_launch_command(self):
+        self.run_check([self.sky] * 110 + [self.page], [self.winter, self.page], launch_takes=200)
+        self.assertIn("Verified the page", self.log)
+
+    def test_the_old_page_is_not_taken_for_the_new_start(self):
+        self.run_check([self.page], [self.page] * 5 + [self.sky, self.winter, self.page])
+        self.assertIn("Caught the winter picture 1 times", self.log)
+
+    def test_a_page_that_never_comes(self):
+        with self.assertRaisesRegex(SystemExit, "The page did not appear"):
+            self.run_check([self.sky])
+        self.assertGreater(self.shots, 80)
+        with self.assertRaisesRegex(SystemExit, "The page did not appear"):
+            self.run_check([self.page], [self.dark])
+
+    def test_sky_strips_that_stay(self):
+        for strips in (self.top, self.bottom):
+            with self.subTest(top=strips is self.top), self.assertRaisesRegex(SystemExit, "Sky strips"):
+                self.run_check([self.sky, strips])
+            with self.subTest(top=strips is self.top, start=2), self.assertRaisesRegex(SystemExit, "Sky strips"):
+                self.run_check([self.page], [self.winter, strips])
+
+    def test_a_winter_picture_that_was_not_caught_is_a_warning(self):
+        log = self.run_check([self.page], *[[self.sky, self.page]] * 4)
+        self.assertEqual(len(self.launches), 5)
+        self.assertIn("::warning::The winter picture was not caught.", log)
+        self.assertIn("Verified the page", log)
+        self.run_check([self.page], *[[self.sky, self.page]] * 4, shot_takes=200)
+        self.assertLess(len(self.launches), 5)  # The time for further starts was over.
+
+    def test_a_launch_that_fails(self):
+        with self.assertRaisesRegex(OSError, "simctl launch failed"):
+            self.run_check([self.dark], exit_code=4)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_check([self.dark], launch_takes=10_000)
+
+    def run_main(self, **faults):
+        log = io.StringIO()
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        fakes = {"build": Path("App.app"), "newest_iphone": ("iPhone 17", "phone"), "photograph": None}
+
+        def tool(*command, timeout=120):
+            if command[0] == "sips":
+                command[-1].write_bytes(self.winter)
+            return b"message of the app"
+        with patch.object(ios_testflight, "secret_free_runner"), patch.object(ios_simulator, "tool", tool), \
+                patch.object(ios_simulator.subprocess, "run") as shutdown, \
+                patch.multiple(ios_simulator, **{name: Mock(return_value=value, side_effect=faults.get(name))
+                                                 for name, value in fakes.items()}), \
+                patch.dict(os.environ, {"RUNNER_TEMP": folder.name}), redirect_stdout(log):
+            try:
+                ios_simulator.main(Path(folder.name) / "pictures")
+            finally:
+                self.log, self.shutdowns = log.getvalue(), shutdown.call_count
 
     def test_a_simulator_that_does_not_start_is_only_a_warning(self):
-        with TemporaryDirectory() as folder, patch.object(ios_testflight, "secret_free_runner"), \
-                patch.dict(os.environ, {"RUNNER_TEMP": folder}):
-            for fault in (OSError("xcrun simctl boot failed (exit 1)"), subprocess.TimeoutExpired("private", 1)):
-                log = io.StringIO()
-                with self.subTest(fault=repr(fault)), patch.object(ios_simulator, "build", side_effect=fault), \
-                        redirect_stdout(log):
-                    ios_simulator.main(Path(folder) / "pictures")
-                    self.assertTrue(log.getvalue().startswith("::warning::The simulator check did not finish: "))
-                    self.assertNotIn("private", log.getvalue())
+        for fault in (OSError("xcrun simctl boot failed (exit 1)"), subprocess.TimeoutExpired("private", 1)):
+            for name in ("build", "photograph"):
+                with self.subTest(fault=repr(fault), name=name):
+                    self.run_main(**{name: fault})
+                    self.assertIn("::warning::The simulator check did not finish: ", self.log)
+                    self.assertNotIn("private", self.log)
+                    self.assertEqual(self.shutdowns, name == "photograph")
+
+    def test_a_refusal_fails_the_step_and_shows_the_messages(self):
+        with self.assertRaisesRegex(SystemExit, "did not appear"):
+            self.run_main(photograph=SystemExit("The page did not appear"))
+        self.assertIn("message of the app", self.log)
+        self.assertEqual(self.shutdowns, 1)
 
     def test_no_secret_may_be_present(self):
         with patch.object(ios_simulator, "build") as build, self.assertRaises(SystemExit):
