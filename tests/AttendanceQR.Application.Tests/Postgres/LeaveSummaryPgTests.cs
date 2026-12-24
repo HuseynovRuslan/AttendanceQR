@@ -137,7 +137,6 @@ public class LeaveSummaryPgTests
     [InlineData(LeaveType.BusinessTrip, DailySummaryStatus.OnLeave)]
     [InlineData(LeaveType.Permission, DailySummaryStatus.Permission)]
     [InlineData(LeaveType.Rest, DailySummaryStatus.DayOff)]
-    [InlineData((LeaveType)99, DailySummaryStatus.OnLeave)]   // G3: an undefined type counts as leave
     public async Task Each_type_filed_from_the_desk_is_stored_as_its_status(LeaveType type, DailySummaryStatus expected)
     {
         await using var pg = await PgDatabase.CreateAsync();
@@ -147,6 +146,35 @@ public class LeaveSummaryPgTests
         Assert.Equal(200, Http.Status(await Admin(pg, w).Create(Request(w.Staff, day, day, type))));
 
         Assert.Equal(expected, (await StatusesAsync(pg, w))[day]);
+    }
+
+    [PgFact]
+    public async Task G3_an_undefined_type_is_refused_at_the_desk_and_one_stored_before_the_check_still_counts_as_leave()
+    {
+        // Before 0D a 99 filed from the desk was stored and its day counted as leave (this theory had that case). Now the
+        // desk refuses it and the day stays as it was. A row stored before the check is left as it is — nothing changes
+        // or removes such rows on its own (owner, 24.12.2026) — and its day still counts as leave when rebuilt.
+        await using var pg = await PgDatabase.CreateAsync();
+        var w = await SeedAsync(pg);
+        var (refusedDay, storedDay) = (w.Today.AddDays(-2), w.Today.AddDays(-3));
+
+        var refused = await Admin(pg, w).Create(Request(w.Staff, refusedDay, refusedDay, (LeaveType)99));
+        Assert.Equal((400, "LeaveTypeInvalid"), (Http.Status(refused), Http.Error(refused)));
+        await using (var db = Context(pg))
+        {
+            Assert.Empty(await db.LeaveRecords.AsNoTracking().ToListAsync());
+            db.LeaveRecords.Add(new LeaveRecord
+            {
+                EmployeeId = w.Staff, FromDate = storedDay, ToDate = storedDay, Type = (LeaveType)99, CreatedByEmployeeId = w.Admin,
+            });
+            await db.SaveChangesAsync();
+        }
+        await new DailySummaryService(Context(pg), Baku).GenerateForDateAsync(storedDay);
+        await new DailySummaryService(Context(pg), Baku).GenerateForDateAsync(refusedDay);
+
+        var statuses = await StatusesAsync(pg, w);
+        Assert.Equal(DailySummaryStatus.OnLeave, statuses[storedDay]);
+        Assert.Equal(DailySummaryStatus.Absent, statuses[refusedDay]);
     }
 
     [PgFact]

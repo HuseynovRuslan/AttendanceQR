@@ -82,6 +82,41 @@ public class LeaveRecordOperationsTests
     }
 
     [Fact]
+    public async Task An_undefined_type_is_refused_after_the_dates_and_before_the_desk_is_asked_anything()
+    {
+        // HR Faza 0D, G3.
+        using var w = new LeaveWorld();
+        var (ops, _) = Operations(w);
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow((w.Staff1, "Birinci İşçi")));
+
+        var result = await ops.CreateAsync(
+            LeaveWorld.Request([w.Staff1], LeaveWorld.Future, LeaveWorld.Future, (LeaveType)99), desk, Actor(w.Admin), default);
+
+        Assert.Equal(LeaveCreateError.LeaveTypeInvalid, result.Error);
+        Assert.Empty(desk.Calls);
+        Assert.Empty(w.AllLeaves());
+        Assert.Equal("""{"error":"LeaveTypeInvalid"}""", Http.Json(new OkObjectResult(LeaveResponses.Refusal(LeaveCreateError.LeaveTypeInvalid))));
+    }
+
+    [Fact]
+    public async Task A_leave_gone_by_the_time_it_is_removed_is_reported_as_not_removed_and_nothing_is_written()
+    {
+        // HR Faza 0D, G2: the desk found it, another removal committed before this one held the person's lock.
+        using var w = new LeaveWorld();
+        var seeded = w.Seed(w.Staff1, LeaveWorld.Today.AddDays(-3), LeaveWorld.Today.AddDays(-2));
+        var (ops, db) = Operations(w);
+        var found = db.LeaveRecords.Single(l => l.Id == seeded.Id);
+        w.Update(other => other.LeaveRecords.Remove(other.LeaveRecords.Single(l => l.Id == seeded.Id)));
+
+        Assert.False(await ops.RemoveAsync(found, Actor(w.Admin), default));
+
+        Assert.Empty(w.AllNotes());
+        Assert.Empty(w.Summaries.Rebuilt);
+        using var check = w.Context(LeaveWorld.TenantA);
+        Assert.Empty(check.AuditLogs.ToList());
+    }
+
+    [Fact]
     public async Task Each_person_is_put_to_the_desk_in_turn_and_one_it_refuses_is_skipped_with_the_desks_reason()
     {
         using var w = new LeaveWorld();
@@ -159,7 +194,7 @@ public class LeaveRecordOperationsTests
         var seeded = w.Seed(w.Staff1, today.AddDays(-3), today.AddDays(2));
         var (ops, db) = Operations(w);
 
-        await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), Actor(w.Admin), default);
+        Assert.True(await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), Actor(w.Admin), default));
 
         Assert.Empty(w.AllLeaves());
         Assert.Equal([today.AddDays(-3), today.AddDays(-2), today.AddDays(-1)], w.Summaries.Rebuilt);

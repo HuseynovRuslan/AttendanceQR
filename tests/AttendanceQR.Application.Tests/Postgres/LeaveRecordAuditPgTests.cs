@@ -287,15 +287,15 @@ public class LeaveRecordAuditPgTests
     [PgFact]
     public async Task Two_removals_of_one_leave_at_once_audit_it_once()
     {
-        // The second removal fails (G2, pinned in LeaveConcurrencyPgTests); what this shows is that its audit row goes
-        // down with it — the one removal that happened has the one row.
+        // The second removal finds the leave gone once it holds the person's lock and answers 404 (G2, fixed in 0D; before
+        // that it failed with a concurrency error). Either way it writes no row: the one removal that happened has the one.
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var held = await StoreAsync(pg, w.Staff1, w.Today.AddDays(5), w.Today.AddDays(6), w.Admin);
         IActionResult? inner = null;
         var pause = new AfterFirstRead("LeaveRecords") { Then = async () => inner = await Desk(pg, w).DeleteLeave(held.Id) };
 
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => Admin(pg, w, null, pause).Delete(held.Id));
+        Assert.Equal(404, Http.Status(await Admin(pg, w, null, pause).Delete(held.Id)));
 
         Assert.Equal(200, Http.Status(inner!));
         var (leaves, audit, _) = await StateAsync(pg);
@@ -307,20 +307,22 @@ public class LeaveRecordAuditPgTests
     [PgFact]
     public async Task Two_filings_at_once_leave_every_leave_with_exactly_one_row()
     {
-        // Whatever two requests meeting over the same days end with — today two leaves (G1), after 0D one — each leave
-        // written has its one row and each row its leave.
+        // Two requests meeting over the same days end, since 0D, with one leave (before it, with two — G1): each leave
+        // written has its one row and each row its leave. The second waits for the first's lock (LeaveLockProbe), so it
+        // can no longer be run inside the first.
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var day = w.Today.AddDays(10);
-        IActionResult? admins = null;
-        var pause = new AfterFirstRead("LeaveRecords") { Then = async () => admins = await Admin(pg, w).Create(Request(day, day, w.Staff1)) };
+        var pause = PauseAt.FirstLeaveLock();
 
-        var managers = await Desk(pg, w, pause).CreateLeave(Request(day, day, w.Staff1));
+        var (managers, admin, _) = await LeaveLockProbe.MeetAsync(pg, pause,
+            () => Desk(pg, w, pause).CreateLeave(Request(day, day, w.Staff1)),
+            () => Admin(pg, w).Create(Request(day, day, w.Staff1)));
 
-        Assert.True(pause.Fired);
-        Assert.Equal(200, Http.Status(admins!));
         Assert.Equal(200, Http.Status(managers));
+        Assert.Equal(409, Http.Status(await admin));
         var (leaves, audit, _) = await StateAsync(pg);
+        Assert.Single(leaves);
         Assert.Equal(leaves.Select(l => l.Id).Order(), audit.Select(a => LeaveRecordAudit.Parse(a.Reason)!.Leave).Order());
         Assert.All(audit, a => Assert.Equal(AuditEventType.LeaveRecordCreated, a.EventType));
     }

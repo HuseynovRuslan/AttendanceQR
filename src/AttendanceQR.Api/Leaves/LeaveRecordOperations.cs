@@ -15,6 +15,11 @@ namespace AttendanceQR.Api.Leaves;
 /// Every leave written or removed here gets its audit row (<see cref="LeaveRecordAudit"/>) in the same save — one per
 /// leave, none for a person skipped or a request refused.
 ///
+/// A change to a person's leave holds that person's lock (<see cref="LeaveRecordLocks"/>) from before it reads their
+/// leave until it commits, so two requests about the same person are decided one after the other — the clash rule
+/// against what is really there, a removal against a leave that is really still there. The leave, its audit row and the
+/// days' rebuild notes are one transaction; the rebuild itself runs after the commit.
+///
 /// Knows nothing of HTTP: it takes the request's body, who is acting (<see cref="LeaveActor"/>, plain values) and the
 /// request's token. A desk builds one per
 /// request from what it already holds, so neither desk's constructor nor the container changed when this was taken out
@@ -30,9 +35,9 @@ public sealed class LeaveRecordOperations(
 
     /// <summary>
     /// Files one leave per person named, over the same days and of the same type. The order of the checks is part of
-    /// the API (a request wrong in two ways is refused for the first): the dates, then whether anybody is named, then
-    /// <see cref="ILeaveSubjects.PrecheckAsync"/>, then the note, then each person in turn. Each leave is filed as
-    /// <paramref name="actor"/>'s (<see cref="LeaveRecord.CreatedByEmployeeId"/>) and audited as theirs.
+    /// the API (a request wrong in two ways is refused for the first): the dates, then the type, then whether anybody
+    /// is named, then <see cref="ILeaveSubjects.PrecheckAsync"/>, then the note, then each person in turn. Each leave is
+    /// filed as <paramref name="actor"/>'s (<see cref="LeaveRecord.CreatedByEmployeeId"/>) and audited as theirs.
     /// </summary>
     public async Task<LeaveCreateResult> CreateAsync(
         LeaveRecordRequest request, ILeaveSubjects desk, LeaveActor actor, CancellationToken ct)
@@ -41,18 +46,15 @@ public sealed class LeaveRecordOperations(
             return LeaveCreateResult.Refused(LeaveCreateError.DateRangeInvalid);
         if (request.ToDate.DayNumber - request.FromDate.DayNumber + 1 > MaxRangeDays)
             return LeaveCreateResult.Refused(LeaveCreateError.DateRangeTooLong);
+        // One of the types the enum names (G3). The API's enum converter takes any number, bare or in quotes — 6, 99, -1
+        // — and such a leave was filed, stored and counted as leave, while every screen expects one of the names.
+        if (!Enum.IsDefined(request.Type))
+            return LeaveCreateResult.Refused(LeaveCreateError.LeaveTypeInvalid);
         var subjects = request.Subjects;
         if (subjects.Count == 0)
             return LeaveCreateResult.Refused(LeaveCreateError.EmployeeNotFound);
         if (!await desk.PrecheckAsync(subjects, ct))
             return LeaveCreateResult.Refused(LeaveCreateError.EmployeeNotFound);
-
-        // Everything these people already have that touches the range, in one read rather than one per person — a crew
-        // of forty would otherwise be forty round trips for a rest day.
-        var existing = await db.LeaveRecords
-            .Where(l => subjects.Contains(l.EmployeeId)
-                        && l.FromDate <= request.ToDate && l.ToDate >= request.FromDate)
-            .ToListAsync(ct);
 
         var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
         // The column holds 500 (LeaveRecords.Note). Checked here because the same note goes onto every row of the batch:
@@ -60,12 +62,36 @@ public sealed class LeaveRecordOperations(
         if (note is { Length: > LeaveNote.MaxLength })
             return LeaveCreateResult.Refused(LeaveCreateError.NoteTooLong);
 
+        // Whom the desk lets this request file for, each person in turn — asked before anything is locked: the desk's
+        // gate reads, and with the permission model in shadow writes, on its own, and none of that belongs in the short
+        // transaction below (nor may a failure in it abort that transaction).
+        var people = new List<(Guid Id, string? FullName)>(subjects.Count);
+        foreach (var employeeId in subjects)
+            people.Add((employeeId, await desk.ResolveAsync(employeeId, ct)));
+        var filable = people.Where(p => p.FullName is not null).Select(p => p.Id).ToList();
+
         var created = new List<LeaveFiled>();
         var skipped = new List<LeaveSkip>();
-        var batch = Guid.NewGuid();
-        foreach (var employeeId in subjects)
+        if (filable.Count == 0)
         {
-            var fullName = await desk.ResolveAsync(employeeId, ct);
+            skipped.AddRange(people.Select(p => new LeaveSkip(p.Id, "", desk.NotFiled)));
+            return new LeaveCreateResult(null, created, skipped);
+        }
+
+        // From here to the commit nobody else changes these people's leave: what the read below finds is what is there,
+        // and stays so until this request's leave is written beside it (G1).
+        await using var held = await LeaveRecordLocks.HoldAsync(db, filable, ct);
+
+        // Everything these people already have that touches the range, in one read rather than one per person — a crew
+        // of forty would otherwise be forty round trips for a rest day.
+        var existing = await db.LeaveRecords
+            .Where(l => filable.Contains(l.EmployeeId)
+                        && l.FromDate <= request.ToDate && l.ToDate >= request.FromDate)
+            .ToListAsync(ct);
+
+        var batch = Guid.NewGuid();
+        foreach (var (employeeId, fullName) in people)
+        {
             if (fullName is null)
             {
                 skipped.Add(new LeaveSkip(employeeId, "", desk.NotFiled));
@@ -97,29 +123,45 @@ public sealed class LeaveRecordOperations(
             created.Add(new LeaveFiled(leave.Id, employeeId, fullName));
         }
 
+        // Nobody filed: the transaction ends with nothing written when `held` is disposed.
         if (created.Count == 0)
             return new LeaveCreateResult(null, created, skipped);
 
         // One recompute for the whole batch — the range is the same for everybody in it. The past days are noted in the
         // same save as the leave, so an abandoned request cannot leave them reading Qayıb (PlanRebuilds). FinishAsync
         // runs on its own token: the change is committed by then, and closing the tab must not leave it half-rebuilt.
-        await SaveAndRebuildAsync(PastDays(request.FromDate, request.ToDate), ct);
+        await SaveCommitAndRebuildAsync(held, PastDays(request.FromDate, request.ToDate), ct);
         return new LeaveCreateResult(null, created, skipped);
     }
 
-    /// <summary>Removes a leave the desk has already found and authorised, audited as <paramref name="actor"/>'s, and
-    /// rebuilds the past days it covered.</summary>
-    public Task RemoveAsync(LeaveRecord leave, LeaveActor actor, CancellationToken ct)
+    /// <summary>
+    /// Removes a leave the desk has already found and authorised, audited as <paramref name="actor"/>'s, and rebuilds the
+    /// past days it covered. False when the leave is no longer there once its person's lock is held — another removal
+    /// of it committed first (G2) — and then nothing is written.
+    /// </summary>
+    public async Task<bool> RemoveAsync(LeaveRecord leave, LeaveActor actor, CancellationToken ct)
     {
+        await using var held = await LeaveRecordLocks.HoldAsync(db, [leave.EmployeeId], ct);
+        // Read again under the lock. Every removal through here takes this lock, so one that found the leave while
+        // another removal of it was under way now finds it gone, and is answered as any leave that is not there. A leave
+        // that goes some other way between this read and the save — a person deleted for good takes theirs with them
+        // (G7) — still fails the save with a concurrency error: that is not this race, and it is not passed off as a 404.
+        if (!await db.LeaveRecords.AnyAsync(l => l.Id == leave.Id, ct))
+            return false;
+
         var stale = PastDays(leave.FromDate, leave.ToDate);
         LeaveRecordAudit.Removed(db, actor, leave);
         db.LeaveRecords.Remove(leave);
-        return SaveAndRebuildAsync(stale, ct);
+        await SaveCommitAndRebuildAsync(held, stale, ct);
+        return true;
     }
 
-    private async Task SaveAndRebuildAsync(List<DateOnly> stale, CancellationToken ct)
+    /// <summary>The change with its notes in one save (the 23505 retry included), the commit, then the rebuild —
+    /// outside the transaction, so no other request for these people waits on it.</summary>
+    private async Task SaveCommitAndRebuildAsync(LeaveRecordLocks held, List<DateOnly> stale, CancellationToken ct)
     {
         await PlanRebuilds.SaveWithNotesAsync(db, stale, ct);
+        await held.CommitAsync();
         await PlanRebuilds.FinishAsync(db, summaries, stale, logger);
     }
 

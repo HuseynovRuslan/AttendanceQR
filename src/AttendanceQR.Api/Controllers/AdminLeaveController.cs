@@ -88,8 +88,10 @@ public class AdminLeaveController : ControllerBase
         if (leave is null)
             return NotFound(new { error = "NotFound" });
 
-        await Operations().RemoveAsync(
-            leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminDelete), HttpContext.RequestAborted);
+        // Gone by the time its person's lock was held: another removal of it committed first (G2).
+        if (!await Operations().RemoveAsync(
+                leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminDelete), HttpContext.RequestAborted))
+            return NotFound(new { error = "NotFound" });
         return Ok(new { deleted = id });
     }
 

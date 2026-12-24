@@ -30,10 +30,13 @@ namespace AttendanceQR.Application.Tests.Postgres;
 /// its end, and only then lets the first one go on. What each test shows is therefore what happens EVERY time two
 /// requests interleave that way — today, with no lock and no constraint between the check and the write.
 ///
-/// G1 and G2 are gaps (the owner decided 23.12.2026 to fix them in 0D, with a per-person advisory lock); the tests that
-/// show them carry <c>[Trait("Category", "KnownGap")]</c> and are turned round by that change. The rest — a refused
-/// batch writes nothing, a cancelled request writes nothing, two people's notes for one day do not fail a leave — are
-/// what any fix must keep.
+/// G1 and G2 were gaps, fixed in 0D with a per-person advisory lock (LeaveRecordLocks): their tests now pin the fixed
+/// answer — one leave, and the second filing told it overlaps; one removal, and the second told the leave is not there.
+/// A second request for the SAME person can no longer be run inside the first while the first holds that person's lock
+/// (it would wait for a request that is waiting for it), so G1 meets the way LeaveIntegrityPgTests do: the first is
+/// stopped at its lock and goes on once the database shows the second one waiting. The rest — a refused batch writes
+/// nothing, a cancelled request writes nothing, two people's notes for one day do not fail a leave — are what the fix
+/// had to keep.
 /// </summary>
 public class LeaveConcurrencyPgTests
 {
@@ -129,30 +132,32 @@ public class LeaveConcurrencyPgTests
     // ─── two requests at once ───────────────────────────────────────────────────────────────────────
 
     [PgFact]
-    [Trait("Category", "KnownGap")]
-    public async Task G1_a_manager_and_an_admin_filing_the_same_days_at_once_both_succeed_and_the_person_has_two_leaves()
+    public async Task G1_a_manager_and_an_admin_filing_overlapping_days_at_once_file_one_leave_and_the_second_is_told_it_overlaps()
     {
+        // Before 0D both answered 200 and the person had two leaves over the same days.
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var day = new DateOnly(2031, 3, 10);
-        IActionResult? admins = null;
-        var pause = new AfterFirstLeaveRead { Then = async () => admins = await Admin(pg, w).Create(Request(day, day.AddDays(2), w.Staff1)) };
+        var pause = PauseAt.FirstLeaveLock();
 
-        var managers = await Desk(pg, w, pause).CreateLeave(Request(day.AddDays(1), day.AddDays(3), w.Staff1));
+        var (managers, admin, wait) = await LeaveLockProbe.MeetAsync(pg, pause,
+            () => Desk(pg, w, pause).CreateLeave(Request(day.AddDays(1), day.AddDays(3), w.Staff1)),
+            () => Admin(pg, w).Create(Request(day, day.AddDays(2), w.Staff1)));
+        var admins = await admin;
 
-        Assert.True(pause.Fired, "the second request never ran inside the first, so this proves nothing");
-        Assert.Equal(200, Http.Status(admins!));
+        Assert.Equal(LeaveLockProbe.Shown(TenantId, w.Staff1), wait!.Key);
         Assert.Equal(200, Http.Status(managers));
-        var both = await LeavesAsync(pg);
-        Assert.Equal(2, both.Count(l => l.EmployeeId == w.Staff1));
-        Assert.True(LeaveOverlapRule.Overlaps(both[0], both[1].FromDate, both[1].ToDate), "the two leaves share days");
+        Assert.Equal(409, Http.Status(admins));
+        Assert.Equal("AllOverlap", Http.Error(admins));
+        var leave = Assert.Single(await LeavesAsync(pg));
+        Assert.Equal((w.Staff1, day.AddDays(1), day.AddDays(3)), (leave.EmployeeId, leave.FromDate, leave.ToDate));
     }
 
     [PgFact]
-    [Trait("Category", "KnownGap")]
-    public async Task G2_two_removals_of_one_leave_at_once_the_second_fails_with_a_concurrency_error()
+    public async Task G2_two_removals_of_one_leave_at_once_remove_it_once_and_the_second_is_told_it_is_not_there()
     {
-        // In the API an exception reaches ServerErrors and the caller gets 500 «ServerError»; the leave is gone either way.
+        // The second removal found the leave before the first committed. Before 0D its save deleted nothing and threw
+        // (DbUpdateConcurrencyException → 500 «ServerError»); now it reads again under the person's lock and answers 404.
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var day = new DateOnly(2031, 3, 10);
@@ -167,11 +172,16 @@ public class LeaveConcurrencyPgTests
         IActionResult? managers = null;
         var pause = new AfterFirstLeaveRead { Then = async () => managers = await Desk(pg, w).DeleteLeave(id) };
 
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => Admin(pg, w, interceptor: pause).Delete(id));
+        var admins = await Admin(pg, w, interceptor: pause).Delete(id);
 
         Assert.True(pause.Fired);
         Assert.Equal(200, Http.Status(managers!));
+        Assert.Equal(404, Http.Status(admins));
+        Assert.Equal("NotFound", Http.Error(admins));
         Assert.Empty(await LeavesAsync(pg));
+        await using var check = Context(pg);
+        var removal = Assert.Single(await check.AuditLogs.Where(a => a.EventType == AuditEventType.LeaveRecordDeleted).ToListAsync());
+        Assert.Equal(w.Manager, AttendanceQR.Api.Leaves.LeaveRecordAudit.Parse(removal.Reason)!.By);
     }
 
     [PgFact]

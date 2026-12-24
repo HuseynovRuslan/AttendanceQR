@@ -1196,7 +1196,9 @@ public class ManagerController : ControllerBase
         if (target is null)
             return denied!;
 
-        await LeaveOperations().RemoveAsync(leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct);
+        // Gone by the time its person's lock was held: another removal of it committed first (G2).
+        if (!await LeaveOperations().RemoveAsync(leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct))
+            return NotFound(new { error = "NotFound" });
         return Ok(new { deleted = id });
     }
 
