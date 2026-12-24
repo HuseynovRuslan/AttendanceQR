@@ -64,6 +64,8 @@ public class AuditEventTypeNumbersTests
         ["SiteVisitRefused"] = 53,           // #98
         ["CheckOutDeferred"] = 54,           // integration, 08.12.2026 — a scan kept for review instead of a 28 h+ close (49 before #98 met it)
         ["ScanKeptForReview"] = 55,          // integration, 08.12.2026 round 2 — a scan the path could not decide, kept (KeptScan) (50 before #98)
+        ["LeaveRecordCreated"] = 56,         // HR Faza 0C — a day leave filed (LeaveRecordAudit); highest on every branch was 55
+        ["LeaveRecordDeleted"] = 57,         // HR Faza 0C — a day leave removed
     };
 
     private static readonly (int From, int To) StoreVisitsReserved = (28, 38);

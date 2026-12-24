@@ -266,7 +266,12 @@ public class LeaveConcurrencyPgTests
         var left = await LeavesAsync(pg);
         Assert.Equal(w.Staff1, Assert.Single(left).EmployeeId);
         await using var check = Context(pg);
-        Assert.False(await check.AuditLogs.AnyAsync(a => a.Reason != null && a.Reason.Contains(gone.Id.ToString())));
+        // Since 0C the filing of the leave is audited, and that row outlives the person (EmployeeId set null by the
+        // database, the leave's id kept in its JSON). Its removal by the cascade still writes nothing: the gap.
+        var trace = await check.AuditLogs.Where(a => a.Reason != null && a.Reason.Contains(gone.Id.ToString())).ToListAsync();
+        var filed = Assert.Single(trace);
+        Assert.Equal(AuditEventType.LeaveRecordCreated, filed.EventType);
+        Assert.Null(filed.EmployeeId);
     }
 
     private sealed class NoPhotos : IPhotoStorageService

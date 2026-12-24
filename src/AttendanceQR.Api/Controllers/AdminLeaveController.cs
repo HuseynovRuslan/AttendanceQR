@@ -70,8 +70,8 @@ public class AdminLeaveController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] LeaveRecordRequest request)
     {
-        var result = await Operations().CreateAsync(
-            request, new CompanyLeaveSubjects(_db), User.EmployeeId(), HttpContext.RequestAborted);
+        var result = await Operations().CreateAsync(request, new CompanyLeaveSubjects(_db),
+            LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminCreate), HttpContext.RequestAborted);
         if (result.Error is { } error)
             return BadRequest(LeaveResponses.Refusal(error));
         if (result.Created.Count == 0)
@@ -88,7 +88,8 @@ public class AdminLeaveController : ControllerBase
         if (leave is null)
             return NotFound(new { error = "NotFound" });
 
-        await Operations().RemoveAsync(leave, HttpContext.RequestAborted);
+        await Operations().RemoveAsync(
+            leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminDelete), HttpContext.RequestAborted);
         return Ok(new { deleted = id });
     }
 

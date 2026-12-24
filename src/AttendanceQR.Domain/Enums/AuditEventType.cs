@@ -199,6 +199,18 @@ public enum AuditEventType
     // 55, not the 50 its branch first had: same reason as CheckOutDeferred.
     ScanKeptForReview = 55,
 
+    // A day leave (LeaveRecord — məzuniyyət, xəstəlik, icazə, istirahət, ezamiyyət) was filed, from the admin desk or a
+    // manager's. One row per leave written — none for a person a batch skipped — against the person it is for, in the
+    // same save as the leave; the rows of one batch share a batch id. Reason is JSON (LeaveRecordAudit): who filed it
+    // (and the operator behind a support session), the route, the leave's id, days and type, and whether it carried a
+    // note — never the note itself, a name, a phone number, an e-mail or an identity number.
+    LeaveRecordCreated = 56,
+
+    // A day leave was removed. The same JSON, plus who had filed the leave and when. A person deleted outright takes their
+    // leaves with them by cascade, and that writes no such row (HR Faza 0, G7: documented, decided before the balance
+    // module).
+    LeaveRecordDeleted = 57,
+
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
     // and AuditEventTypeTests pin every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in

@@ -12,7 +12,11 @@ namespace AttendanceQR.Api.Leaves;
 /// days. What stays with each desk is who it may file for (<see cref="ILeaveSubjects"/>), finding and authorising a leave
 /// before it is removed, and which status a result earns.
 ///
-/// Knows nothing of HTTP: it takes the request's body, the caller's id and the request's token. A desk builds one per
+/// Every leave written or removed here gets its audit row (<see cref="LeaveRecordAudit"/>) in the same save — one per
+/// leave, none for a person skipped or a request refused.
+///
+/// Knows nothing of HTTP: it takes the request's body, who is acting (<see cref="LeaveActor"/>, plain values) and the
+/// request's token. A desk builds one per
 /// request from what it already holds, so neither desk's constructor nor the container changed when this was taken out
 /// of them.
 /// </summary>
@@ -27,10 +31,11 @@ public sealed class LeaveRecordOperations(
     /// <summary>
     /// Files one leave per person named, over the same days and of the same type. The order of the checks is part of
     /// the API (a request wrong in two ways is refused for the first): the dates, then whether anybody is named, then
-    /// <see cref="ILeaveSubjects.PrecheckAsync"/>, then the note, then each person in turn.
+    /// <see cref="ILeaveSubjects.PrecheckAsync"/>, then the note, then each person in turn. Each leave is filed as
+    /// <paramref name="actor"/>'s (<see cref="LeaveRecord.CreatedByEmployeeId"/>) and audited as theirs.
     /// </summary>
     public async Task<LeaveCreateResult> CreateAsync(
-        LeaveRecordRequest request, ILeaveSubjects desk, Guid createdBy, CancellationToken ct)
+        LeaveRecordRequest request, ILeaveSubjects desk, LeaveActor actor, CancellationToken ct)
     {
         if (request.ToDate < request.FromDate)
             return LeaveCreateResult.Refused(LeaveCreateError.DateRangeInvalid);
@@ -57,6 +62,7 @@ public sealed class LeaveRecordOperations(
 
         var created = new List<LeaveFiled>();
         var skipped = new List<LeaveSkip>();
+        var batch = Guid.NewGuid();
         foreach (var employeeId in subjects)
         {
             var fullName = await desk.ResolveAsync(employeeId, ct);
@@ -83,9 +89,11 @@ public sealed class LeaveRecordOperations(
                 ToDate = request.ToDate,
                 Type = request.Type,
                 Note = note,
-                CreatedByEmployeeId = createdBy,
+                CreatedByEmployeeId = actor.By,
             };
             db.LeaveRecords.Add(leave);
+            // Beside the leave, so the one save writes both or neither (see LeaveRecordAudit).
+            LeaveRecordAudit.Filed(db, actor, leave, batch);
             created.Add(new LeaveFiled(leave.Id, employeeId, fullName));
         }
 
@@ -99,10 +107,12 @@ public sealed class LeaveRecordOperations(
         return new LeaveCreateResult(null, created, skipped);
     }
 
-    /// <summary>Removes a leave the desk has already found and authorised, and rebuilds the past days it covered.</summary>
-    public Task RemoveAsync(LeaveRecord leave, CancellationToken ct)
+    /// <summary>Removes a leave the desk has already found and authorised, audited as <paramref name="actor"/>'s, and
+    /// rebuilds the past days it covered.</summary>
+    public Task RemoveAsync(LeaveRecord leave, LeaveActor actor, CancellationToken ct)
     {
         var stale = PastDays(leave.FromDate, leave.ToDate);
+        LeaveRecordAudit.Removed(db, actor, leave);
         db.LeaveRecords.Remove(leave);
         return SaveAndRebuildAsync(stale, ct);
     }

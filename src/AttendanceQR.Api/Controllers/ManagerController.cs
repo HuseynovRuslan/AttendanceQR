@@ -1162,7 +1162,8 @@ public class ManagerController : ControllerBase
         // file (and so cannot alter the paid attendance of) somebody beyond their reach. Filing for several people at
         // once must not become a way around it.
         var subjects = new ManagedLeaveSubjects(async id => (await LeaveSubjectAsync(id, null)).Employee);
-        var result = await LeaveOperations().CreateAsync(request, subjects, M15(), HttpContext.RequestAborted);
+        var result = await LeaveOperations().CreateAsync(request, subjects,
+            LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerCreate), HttpContext.RequestAborted);
         if (result.Error is { } error)
             return BadRequest(LeaveResponses.Refusal(error));
 
@@ -1195,7 +1196,7 @@ public class ManagerController : ControllerBase
         if (target is null)
             return denied!;
 
-        await LeaveOperations().RemoveAsync(leave, ct);
+        await LeaveOperations().RemoveAsync(leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct);
         return Ok(new { deleted = id });
     }
 

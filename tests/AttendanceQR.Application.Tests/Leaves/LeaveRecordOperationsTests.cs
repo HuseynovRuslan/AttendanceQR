@@ -44,6 +44,9 @@ public class LeaveRecordOperationsTests
         return (new LeaveRecordOperations(db, w.Summaries, Baku, null), db);
     }
 
+    /// <summary>Somebody acting from a test: no route, no address.</summary>
+    private static LeaveActor Actor(Guid by) => new(by, null, "test", null);
+
     private static Dictionary<Guid, string> Allow(params (Guid Id, string Name)[] people) =>
         people.ToDictionary(p => p.Id, p => p.Name);
 
@@ -67,7 +70,7 @@ public class LeaveRecordOperationsTests
         };
         var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow((w.Staff1, "Birinci İşçi")), precheck: how != "nobody found");
 
-        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1], from, to, note: note), desk, w.Admin, default);
+        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1], from, to, note: note), desk, Actor(w.Admin), default);
 
         Assert.Equal(expected, result.Error);
         Assert.Empty(result.Created);
@@ -87,7 +90,7 @@ public class LeaveRecordOperationsTests
 
         var result = await ops.CreateAsync(
             LeaveWorld.Request([w.Staff2, w.Staff1], LeaveWorld.Future, LeaveWorld.Future, LeaveType.Sick, note: "  arayış  "),
-            desk, w.Manager, default);
+            desk, Actor(w.Manager), default);
 
         Assert.Null(result.Error);
         Assert.Equal("precheck,resolve,resolve", string.Join(",", desk.Calls));
@@ -107,7 +110,7 @@ public class LeaveRecordOperationsTests
         var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow((w.Staff1, "Birinci İşçi"), (w.Staff2, "İkinci İşçi")));
 
         var result = await ops.CreateAsync(
-            LeaveWorld.Request([w.Staff1, w.Staff2], LeaveWorld.Future, LeaveWorld.Future.AddDays(1)), desk, w.Admin, default);
+            LeaveWorld.Request([w.Staff1, w.Staff2], LeaveWorld.Future, LeaveWorld.Future.AddDays(1)), desk, Actor(w.Admin), default);
 
         var skip = Assert.Single(result.Skipped);
         Assert.Equal((w.Staff1, "Birinci İşçi", LeaveSkipReason.Overlaps, held.Id), (skip.EmployeeId, skip.FullName, skip.Reason, skip.Conflict!.Id));
@@ -123,7 +126,7 @@ public class LeaveRecordOperationsTests
         var (ops, _) = Operations(w);
         var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow((w.Staff1, "Birinci İşçi")));
 
-        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1, Guid.NewGuid()], past, past), desk, w.Admin, default);
+        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1, Guid.NewGuid()], past, past), desk, Actor(w.Admin), default);
 
         Assert.Null(result.Error);
         Assert.Empty(result.Created);
@@ -141,7 +144,7 @@ public class LeaveRecordOperationsTests
         var (ops, _) = Operations(w);
         var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow((w.Staff1, "Birinci İşçi")));
 
-        await ops.CreateAsync(LeaveWorld.Request([w.Staff1], today.AddDays(-2), today.AddDays(1)), desk, w.Admin, default);
+        await ops.CreateAsync(LeaveWorld.Request([w.Staff1], today.AddDays(-2), today.AddDays(1)), desk, Actor(w.Admin), default);
 
         Assert.Equal([today.AddDays(-2), today.AddDays(-1)], w.Summaries.Rebuilt);
         Assert.Empty(w.AllNotes());
@@ -156,7 +159,7 @@ public class LeaveRecordOperationsTests
         var seeded = w.Seed(w.Staff1, today.AddDays(-3), today.AddDays(2));
         var (ops, db) = Operations(w);
 
-        await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), default);
+        await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), Actor(w.Admin), default);
 
         Assert.Empty(w.AllLeaves());
         Assert.Equal([today.AddDays(-3), today.AddDays(-2), today.AddDays(-1)], w.Summaries.Rebuilt);
