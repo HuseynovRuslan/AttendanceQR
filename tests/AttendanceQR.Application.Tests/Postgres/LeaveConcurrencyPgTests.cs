@@ -175,11 +175,14 @@ public class LeaveConcurrencyPgTests
     }
 
     [PgFact]
-    public async Task Two_people_filed_for_the_same_past_days_at_once_both_keep_their_leave_when_the_day_notes_collide()
+    public async Task Two_people_filed_for_the_same_past_days_at_once_both_keep_their_leave_and_the_second_reuses_the_first_ones_day_notes()
     {
-        // One rebuild note per company and day (a unique index). The second save meets the first one's notes — a 23505
-        // on the real schema — and must still save its leave (PlanRebuilds.SaveWithNotesAsync). The first request's
-        // rebuild is made to fail so its notes are still there when the second one saves.
+        // One rebuild note per company and day (a unique index). The first request runs whole while the second is paused
+        // right after its leave read — before it reads the notes — and the first one's rebuild is made to fail, so its
+        // notes are still there. The second request therefore FINDS them when it reads the notes, adds none of its own,
+        // and its save never meets the unique index: no 23505 happens here. What this pins is that both leaves are kept
+        // and the second request rebuilds every day. The 23505 path itself — a note written between the read and the
+        // save — is LeaveRecordAuditPgTests.A_save_retried_after_a_day_note_collision_writes_each_leave_and_its_row_once.
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var (from, to) = (w.Today.AddDays(-6), w.Today.AddDays(-4));
