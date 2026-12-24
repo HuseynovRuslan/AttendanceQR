@@ -12,6 +12,10 @@ namespace AttendanceQR.Application.Tests.Leaves;
 /// leave. Since 0D both desks refuse it with 400 «LeaveTypeInvalid» before anything is read, locked or written
 /// (LeaveRecordOperations). Rows stored before that are left exactly as they are — nothing changes or removes them on its
 /// own — and are still listed, still clash, still count as leave, and can still be removed by hand.
+///
+/// G3b: the same converter read a comma list of names as their combination. The request's type now has a converter of
+/// its own (SingleLeaveTypeConverter) that refuses a comma list and leaves everything else to the API's converter. The
+/// same requests over HTTP, with MVC's real answers, are LeaveTypeHttpTests.
 /// </summary>
 public class LeaveTypeValueTests
 {
@@ -30,6 +34,11 @@ public class LeaveTypeValueTests
     [Theory]
     [InlineData("\"Vacation\"", LeaveType.Vacation)]
     [InlineData("\"sick\"", LeaveType.Sick)]          // the name is read case-blind
+    [InlineData("\"SICK\"", LeaveType.Sick)]
+    [InlineData("\"bUsInEsStRiP\"", LeaveType.BusinessTrip)]
+    [InlineData("\" Sick \"", LeaveType.Sick)]        // spaces round one name
+    [InlineData("0", LeaveType.Vacation)]
+    [InlineData("5", LeaveType.BusinessTrip)]
     [InlineData("4", LeaveType.Rest)]                 // a defined number is a type
     [InlineData("\"4\"", LeaveType.Rest)]             // in quotes too
     [InlineData("99", (LeaveType)99)]                 // so is an undefined one: the converter does not check
@@ -45,6 +54,7 @@ public class LeaveTypeValueTests
     [InlineData("\"Holiday\"")]
     [InlineData("null")]
     [InlineData("\"\"")]
+    [InlineData("\"   \"")]
     [InlineData("4.0")]
     [InlineData("true")]
     public void An_unknown_name_or_no_type_does_not_bind(string type)
@@ -54,17 +64,50 @@ public class LeaveTypeValueTests
     }
 
     [Theory]
-    [Trait("Category", "KnownGap")]
-    [InlineData("\"Sick, Rest\"", LeaveType.BusinessTrip)]   // 1 | 4 = 5: a type nobody named
-    [InlineData("\"Vacation,Sick\"", LeaveType.Sick)]        // 0 | 1 = 1
-    [InlineData("\"Unpaid, Rest\"", (LeaveType)6)]           // 2 | 4 = 6: undefined, and refused by the desks
-    public void G3b_a_comma_list_of_names_is_read_as_their_combination(string type, LeaveType expected)
+    [InlineData("\"Sick, Rest\"")]      // 1 | 4 = 5: was read as BusinessTrip, a type nobody named
+    [InlineData("\"Vacation, Sick\"")]  // 0 | 1 = 1: was read as Sick
+    [InlineData("\"Vacation,Sick\"")]
+    [InlineData("\"Sick,Sick\"")]       // 1 | 1 = 1: was read as Sick
+    [InlineData("\"Unpaid, Rest\"")]    // 2 | 4 = 6: was read as an undefined 6, which the desks refused
+    [InlineData("\"Sick\\u002C Rest\"")] // an escaped comma is a comma
+    [InlineData("\"1,4\"")]             // numbers in a list never were read
+    public void G3b_a_comma_list_of_names_does_not_bind(string type)
     {
-        // Found in 0D, not fixed: the converter reads a list of names as their bitwise OR, and when that is one of the six
-        // the desks cannot tell it from a type sent as itself — "Sick, Rest" is filed as BusinessTrip. Only a caller
-        // writing the request by hand can send it (the screens send one name), and it stores a defined type. Refusing it
-        // needs a converter on this field or a change to the global one; the owner decides whether it is worth one.
-        Assert.Equal(expected, Read(Body(type)).Type);
+        // The request's own converter refuses it, so MVC answers it as it answers an unknown name.
+        Assert.ThrowsAny<JsonException>(() => Read(Body(type)));
+    }
+
+    [Fact]
+    public void The_type_is_read_by_its_own_converter_whatever_the_global_settings_hold()
+    {
+        // Without the enum converter Program.cs adds, a plain enum is a number only; this field still reads names, still
+        // refuses a list, and still leaves an undefined number to the desks.
+        var plain = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        LeaveRecordRequest ReadPlain(string type) => JsonSerializer.Deserialize<LeaveRecordRequest>(Body(type), plain)!;
+
+        Assert.Equal(LeaveType.Rest, ReadPlain("\"rest\"").Type);
+        Assert.Equal(LeaveType.Rest, ReadPlain("\"4\"").Type);
+        Assert.Equal((LeaveType)99, ReadPlain("99").Type);
+        Assert.ThrowsAny<JsonException>(() => ReadPlain("\"Sick, Rest\""));
+    }
+
+    [Fact]
+    public void The_type_is_written_as_its_name_as_before()
+    {
+        var request = LeaveWorld.Request([Guid.Empty], D, D, LeaveType.BusinessTrip);
+
+        Assert.Contains("\"type\":\"BusinessTrip\"", JsonSerializer.Serialize(request, Http.Mvc), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "KnownGap")]
+    public void G3c_a_request_with_no_type_at_all_is_read_as_vacation()
+    {
+        // Found in 0D, not fixed: a converter never runs for a field that is not there, so a request without "type" gets
+        // the field's default, 0 — Vacation — and both desks file it (LeaveTypeHttpTests). No screen sends one.
+        var json = $$"""{"employeeId":"{{Guid.Empty}}","fromDate":"2031-03-10","toDate":"2031-03-10","note":null}""";
+
+        Assert.Equal(LeaveType.Vacation, Read(json).Type);
     }
 
     // ─── what the desks do with it ───────────────────────────────────────────────────────────────────
@@ -118,7 +161,6 @@ public class LeaveTypeValueTests
     [InlineData("\"99\"", 400)]
     [InlineData("\"6\"", 400)]
     [InlineData("\"-1\"", 400)]
-    [InlineData("\"Unpaid, Rest\"", 400)]
     public async Task Both_desks_take_every_defined_type_in_either_form_and_refuse_every_other_number(string type, int expected)
     {
         using var w = new LeaveWorld();
