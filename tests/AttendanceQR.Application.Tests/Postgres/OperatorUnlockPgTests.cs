@@ -177,7 +177,7 @@ public class OperatorUnlockPgTests
         await using var rig = await Rig.CreateAsync();
         rig.Lock();
         var (row, code) = await rig.IssueAsync();
-        rig.Hasher.DelayMs = 300;   // both take their attempt before either PIN check is done
+        rig.Hasher.Rendezvous = 2;   // both take their attempt before either PIN check is done — waited for, not slept on
 
         var answers = await Task.WhenAll(Task.Run(() => rig.SignInAsync(Pin, code)), Task.Run(() => rig.SignInAsync(Pin, code)));
 
