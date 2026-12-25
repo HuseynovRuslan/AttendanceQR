@@ -211,6 +211,11 @@ public enum AuditEventType
     // module).
     LeaveRecordDeleted = 57,
 
+    // An employee answered whether their selfies may be compared by the face service: agreed, refused, or changed their
+    // mind. Written against them, in the same save as the answer; the reason names the answer, the version of the text
+    // they were shown and the app they gave it in. The latest answer is on the employee; this is the history.
+    FaceConsentAnswered = 58,
+
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
     // and AuditEventTypeTests pin every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in

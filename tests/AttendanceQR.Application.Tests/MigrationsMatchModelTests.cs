@@ -9,8 +9,9 @@ namespace AttendanceQR.Application.Tests;
 /// The migrations of the security phase 0 met in one branch (integration/security-phase-0): #93 added
 /// <c>OfflineScanTimes</c> and #95 <c>AddEmploymentDates</c>, each on a model snapshot that lacked the other's change; the
 /// integration then added <c>AttendanceReview</c> (the owner's items 1 and 3) and, on a branch of its own, B1.1's
-/// <c>OperatorUnlockCodes</c>, and last the kept scans of the owner's second round (<c>KeptScans</c>). git merged the
-/// snapshot each time — which proves nothing about it. These check what matters:
+/// <c>OperatorUnlockCodes</c>, and the kept scans of the owner's second round (<c>KeptScans</c>). Then the iPhone app's
+/// consent to face comparison met them: <c>FaceConsent</c>, the same migration as on its own branch, and
+/// <c>KeptScanPhotoNotCompared</c>, which carries it to a kept scan's selfie. git merged the snapshot each time — which proves nothing about it. These check what matters:
 /// the snapshot the next migration will be diffed against is exactly the model the code runs (nothing missing, nothing left
 /// over), the migrations form one ordered, duplicate-free chain, and each of this phase's migrations only adds.
 /// </summary>
@@ -47,12 +48,13 @@ public class MigrationsMatchModelTests
         Assert.Contains("20261207134714_AddEmploymentDates", ids);   // #95, DAT-002/003
         Assert.Contains("20261208124957_AttendanceReview", ids);     // integration, 08.12.2026 — items 1 and 3
         // B1.1 part 2 (the operator's break-glass code) comes after all of them; the kept scans (08.12.2026, round 2) after
-        // it, and are the last one.
+        // it; the consent to face comparison (25.12.2026) after them, its mark on a kept scan last.
         Assert.True(ids.IndexOf("20261207123615_OfflineScanTimes") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
         Assert.True(ids.IndexOf("20261207134714_AddEmploymentDates") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
         Assert.True(ids.IndexOf("20261208124957_AttendanceReview") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
         Assert.True(ids.IndexOf("20261208160000_OperatorUnlockCodes") < ids.IndexOf("20261208170000_KeptScans"));
-        Assert.Equal("20261208170000_KeptScans", ids[^1]);
+        Assert.True(ids.IndexOf("20261208170000_KeptScans") < ids.IndexOf("20261225080835_FaceConsent"));
+        Assert.Equal("20261225103821_KeptScanPhotoNotCompared", ids[^1]);
     }
 
     /// <summary>
@@ -67,6 +69,8 @@ public class MigrationsMatchModelTests
     [InlineData("20261208124957_AttendanceReview", new[] { "AddColumn", "CreateIndex" })]
     [InlineData("20261208160000_OperatorUnlockCodes", new[] { "CreateIndex", "CreateTable" })]
     [InlineData("20261208170000_KeptScans", new[] { "CreateIndex", "CreateTable" })]
+    [InlineData("20261225080835_FaceConsent", new[] { "AddColumn" })]
+    [InlineData("20261225103821_KeptScanPhotoNotCompared", new[] { "AddColumn" })]
     public void The_migrations_of_this_phase_only_add(string migration, string[] expected)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -83,6 +83,10 @@ public class KeptScan : ITenantScoped
     /// </summary>
     public byte[]? Photo { get; set; }
 
+    /// <summary>That selfie came without the person's agreement to compare it (the API's FaceConsent) — from the iPhone app,
+    /// not answered yet, or refused. Goes with it to a stretch made from this scan: kept for the manager, not compared.</summary>
+    public bool PhotoNotCompared { get; set; }
+
     /// <summary>When a person decided it. Only a person does: the scan path never settles a kept scan by itself.</summary>
     public DateTime? ResolvedAtUtc { get; set; }
 

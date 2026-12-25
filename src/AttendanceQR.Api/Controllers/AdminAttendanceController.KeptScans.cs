@@ -429,10 +429,14 @@ public partial class AdminAttendanceController
         ArrivalFrom(record, kept);
         _db.AttendanceRecords.Add(record);
         if (kept.Photo is { Length: > 0 } photo)
+        {
             _db.PendingPhotoUploads.Add(new PendingPhotoUpload
             {
                 RecordId = record.Id, EmployeeId = record.EmployeeId, Bytes = photo, NextAttemptUtc = DateTime.UtcNow,
             });
+            if (kept.PhotoNotCompared)
+                record.FaceMatchStatus = FaceMatchStatus.Skipped;
+        }
         return record;
     }
 

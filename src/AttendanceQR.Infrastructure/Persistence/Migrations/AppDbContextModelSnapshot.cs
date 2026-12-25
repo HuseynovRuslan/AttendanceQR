@@ -1070,6 +1070,15 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool?>("FaceConsentAgreed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("FaceConsentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("FaceConsentTextVersion")
+                        .HasColumnType("integer");
+
                     b.Property<string>("FatherName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -1616,6 +1625,9 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
 
                     b.Property<byte[]>("Photo")
                         .HasColumnType("bytea");
+
+                    b.Property<bool>("PhotoNotCompared")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("Qrless")
                         .HasColumnType("boolean");

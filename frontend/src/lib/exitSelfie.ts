@@ -90,6 +90,11 @@ export function exitCheckView(
       return { tone: 'flag', text: 'Üz yoxdur', title: 'Çıxış şəklində üz tapılmadı', canOpen: open }
     case 'NoReference':
       return { tone: 'muted', text: 'Referans yox', title: 'Çıxış şəkli müqayisə olunmadı: işçinin referans şəkli yoxdur', canOpen: open }
+    case 'Skipped':
+      return {
+        tone: 'muted', text: 'Müqayisəsiz',
+        title: 'Çıxış şəkli müqayisə olunmayıb: işçi buna razılıq verməyib — şəklə özünüz baxın', canOpen: open,
+      }
     case 'Error':
       return { tone: 'muted', text: 'Yoxlanmadı', title: 'Çıxış şəkli: üz yoxlaması alınmadı — xidmət cavab vermədi', canOpen: open }
     default:

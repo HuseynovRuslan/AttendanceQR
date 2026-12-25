@@ -1331,7 +1331,9 @@ public partial class AdminAttendanceController : ControllerBase
         if (!rekognition.Value.BulkRecheckEnabled)
             return Conflict(new { error = "BulkRecheckOff" });
         var ids = await _db.AttendanceRecords
-            .Where(r => r.CheckInPhotoKey != null)
+            // Never the ones taken without an agreement to compare: those are left alone on purpose. (Of somebody who has
+            // refused since, FaceMatchWorker sends nothing either.)
+            .Where(r => r.CheckInPhotoKey != null && r.FaceMatchStatus != FaceMatchStatus.Skipped)
             .Select(r => r.Id)
             .ToListAsync(HttpContext.RequestAborted);
         foreach (var id in ids)

@@ -51,12 +51,16 @@ public static class ReferencePhotoAudit
             "POST /api/admin/employees/{id}/reset-reference-photo · Admin paneli › İşçilər › Referansı sıfırla";
         public const string AdminResetAll =
             "POST /api/admin/employees/reset-all-reference-photos · Admin paneli › İşçilər › Referansları sıfırla";
+
+        /// <summary>Not an admin: the person's own refusal to have their photos compared (FaceConsent).</summary>
+        public const string FaceConsentRefused = "POST /api/attendance/me/face-consent · Tətbiq › Menyu › Üz müqayisəsi";
     }
 
     public static class Actions
     {
         public const string Reset = "reset";
         public const string ResetAll = "reset-all";
+        public const string Refused = "refused";
     }
 
     /// <summary>What the reset did to the account.</summary>

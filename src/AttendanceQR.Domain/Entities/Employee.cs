@@ -277,6 +277,20 @@ public class Employee : ITenantScoped, IHasWorkCycle
     /// </summary>
     public DateTime? ConsentAcceptedAtUtc { get; set; }
 
+    /// <summary>
+    /// May this person's selfies be compared with their reference photo by the face service (AWS Rekognition)? Their own
+    /// answer, given in the app and changeable there: true — agreed, false — refused, null — not asked or not answered.
+    /// NOT the same as <see cref="ConsentAcceptedAtUtc"/>, whose text never named the comparison or the service.
+    /// What each answer means is one rule, in the API's FaceConsent.
+    /// </summary>
+    public bool? FaceConsentAgreed { get; set; }
+
+    /// <summary>When that answer was given. Every answer, this one and the earlier, is also in the audit log.</summary>
+    public DateTime? FaceConsentAtUtc { get; set; }
+
+    /// <summary>Which version of the text was on the screen. An agreement counts only for the text it was given to.</summary>
+    public int? FaceConsentTextVersion { get; set; }
+
     // One binding per browser storage context (Safari, the installed PWA, a spare phone). Empty
     // until the employee activates. Capped and least-recently-used-evicted — see DeviceBindingRules.
     public ICollection<DeviceBinding> DeviceBindings { get; set; } = new List<DeviceBinding>();

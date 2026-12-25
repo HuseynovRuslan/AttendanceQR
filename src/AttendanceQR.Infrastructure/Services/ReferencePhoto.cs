@@ -36,6 +36,9 @@ public enum ReferencePhotoVerdict
 /// so with one fixed object per person the loser's bytes could land on top of the winner's after the winner had
 /// claimed the slot — the database would name one face and the bucket hold another. A loser's object is deleted
 /// again; an object is never overwritten.
+///
+/// Nor is one ever set for somebody who refused to have their photos compared (Employee.FaceConsentAgreed): a reference
+/// exists only for that. It is part of the same UPDATE, so a refusal given while a photo is on its way here wins.
 /// </summary>
 public static class ReferencePhoto
 {
@@ -67,9 +70,9 @@ public static class ReferencePhoto
     }
 
     /// <summary>
-    /// Stores <paramref name="bytes"/> as <paramref name="employee"/>'s reference if, and only if, they have none at
-    /// the moment of writing. True when this call set it; false when somebody else's reference got there first —
-    /// then the copy uploaded here is removed again and nothing about the account changes.
+    /// Stores <paramref name="bytes"/> as <paramref name="employee"/>'s reference if, and only if, they have none and have
+    /// not refused comparison at the moment of writing. True when this call set it; false when somebody else's reference,
+    /// or a refusal, got there first — then the copy uploaded here is removed again and nothing about the account changes.
     ///
     /// On PostgreSQL the claim is one conditional UPDATE and does not touch anything else pending on
     /// <paramref name="db"/>. The in-memory store used by unit tests has no statements; there the row is read as
@@ -136,7 +139,8 @@ public static class ReferencePhoto
             // configured — none is: a retry of an UPDATE that committed but lost its answer would match 0 rows and
             // report «lost», and the caller would then delete the picture the row names.
             var claimed = await db.Employees
-                .Where(e => e.Id == employee.Id && (e.ReferencePhotoKey == null || e.ReferencePhotoKey == ""))
+                .Where(e => e.Id == employee.Id && (e.ReferencePhotoKey == null || e.ReferencePhotoKey == "")
+                            && e.FaceConsentAgreed != false)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(e => e.ReferencePhotoKey, key)
                     .SetProperty(e => e.ReferencePhotoTakenAtUtc, (DateTime?)takenAtUtc), ct);
@@ -145,9 +149,9 @@ public static class ReferencePhoto
 
         var current = await db.Employees.AsNoTracking()
             .Where(e => e.Id == employee.Id)
-            .Select(e => e.ReferencePhotoKey)
+            .Select(e => new { e.ReferencePhotoKey, e.FaceConsentAgreed })
             .FirstOrDefaultAsync(ct);
-        if (!string.IsNullOrEmpty(current))
+        if (!string.IsNullOrEmpty(current?.ReferencePhotoKey) || current?.FaceConsentAgreed == false)
             return false;
         employee.ReferencePhotoKey = key;
         employee.ReferencePhotoTakenAtUtc = takenAtUtc;

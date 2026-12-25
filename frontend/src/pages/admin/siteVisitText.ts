@@ -28,6 +28,7 @@ export function faceReason(v: Pick<SiteVisit, 'faceStatus' | 'faceScore'>): stri
     case 'NoFace': return 'Şəkildə üz görünmür'
     case 'MultiFace': return 'Şəkildə bir neçə üz var'
     case 'NoReference': return 'İşçinin etalon şəkli yoxdur — üz müqayisə olunmayıb'
+    case 'Skipped': return 'İşçi üz müqayisəsinə razılıq verməyib — şəklə özünüz baxın'
     case 'Unverifiable': return 'Üz yoxlanıla bilmədi (xidmət cavab vermədi və ya şəkil artıq silinib)'
     case 'Pending': return 'Üz hələ yoxlanılmayıb'
     default: return null

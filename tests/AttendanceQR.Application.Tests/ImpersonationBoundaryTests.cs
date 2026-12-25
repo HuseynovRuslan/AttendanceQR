@@ -60,6 +60,7 @@ public class ImpersonationBoundaryTests
     [InlineData("/api/attendance/me/reference-photo")]
     [InlineData("/api/attendance/me/photo-check")]
     [InlineData("/api/attendance/me/consent")]
+    [InlineData("/api/attendance/me/face-consent")]
     [InlineData("/api/attendance/reason")]
     [InlineData("/api/attendance/missed-checkout")]
     [InlineData("/api/vote")]

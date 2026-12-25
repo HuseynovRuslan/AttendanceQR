@@ -66,6 +66,7 @@ public class AuditEventTypeNumbersTests
         ["ScanKeptForReview"] = 55,          // integration, 08.12.2026 round 2 — a scan the path could not decide, kept (KeptScan) (50 before #98)
         ["LeaveRecordCreated"] = 56,         // HR Faza 0C — a day leave filed (LeaveRecordAudit); highest on every branch was 55
         ["LeaveRecordDeleted"] = 57,         // HR Faza 0C — a day leave removed
+        ["FaceConsentAnswered"] = 58,        // iPhone app — the employee's own answer on face comparison (56 on its branch before HR Faza 0C met it)
     };
 
     private static readonly (int From, int To) StoreVisitsReserved = (28, 38);
