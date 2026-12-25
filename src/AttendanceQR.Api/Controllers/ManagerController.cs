@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using AttendanceQR.Api.Approvals;
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Leaves;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Access;
@@ -37,8 +38,6 @@ namespace AttendanceQR.Api.Controllers;
 [Route("api/manager")]
 public class ManagerController : ControllerBase
 {
-    private const int MaxLeaveRangeDays = 366;
-
     private readonly AppDbContext _db;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IDailySummaryService _dailySummaryService;
@@ -311,6 +310,67 @@ public class ManagerController : ControllerBase
         if (_operatorIds.Contains(target.Id))
             return (null, StatusCode(StatusCodes.Status403Forbidden, new { error = "CannotManageOperator" }));
         return (target, null);
+    }
+
+    /// <summary>
+    /// <see cref="LeaveSubjectAsync"/> asked again once the people's locks are held (HR Faza 0D; ILeaveSubjects
+    /// .StillAllowedAsync): of <paramref name="ids"/>, whom this manager may file a leave for, or remove one of, now. The
+    /// gate answered before the request waited at the locks — as long as another request about the same person ran — and
+    /// a person moved to another branch or company, a branch taken off this manager, or this manager demoted or switched
+    /// off in that wait is not acted on with the reach of before.
+    ///
+    /// Everything is read afresh and untracked: the company's mode, this manager's row and branches or assignments, each
+    /// person's branch. Nothing comes from what the gate loaded or the permission model cached (its mode for 30 s, its
+    /// assignments and people's branches for the request). Read-only: Shadow recorded its comparison at the gate, and
+    /// nothing is written inside the transaction from here. Only ever narrows the gate's answer: it is asked about the
+    /// people the gate let through, and nobody else.
+    ///
+    /// The gate's rule, mode by mode. Legacy and Shadow: still a Manager, active, in an active company — the facts the
+    /// token was checked against when the request began, a role change bumping its version — and the person is this
+    /// manager or at one of their branches and not an operator (<see cref="LeaveSubjects"/>). Enforced: active, in an
+    /// active company, and the permission model's LeaveSubject over the live assignments, the answer
+    /// <see cref="DecideAsync"/> lets decide there. Without the model's observer the desk decides by today's rule
+    /// whatever the company's mode, as <see cref="DecideAsync"/> does.
+    /// </summary>
+    private async Task<IReadOnlySet<Guid>> LeaveSubjectsNowAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
+    {
+        var self = M15();
+        var caller = await _db.Employees.AsNoTracking()
+            .Where(e => e.Id == self)
+            .Select(e => new
+            {
+                e.Role,
+                e.IsActive,
+                CompanyActive = _db.Tenants.Any(t => t.Id == e.TenantId && t.IsActive),
+                Mode = _db.Tenants.Where(t => t.Id == e.TenantId).Select(t => t.AuthzMode).FirstOrDefault(),
+            })
+            .FirstOrDefaultAsync(ct);
+        if (caller is not { IsActive: true, CompanyActive: true })
+            return new HashSet<Guid>();
+
+        if (_db.AuthzObserver is { } observer && caller.Mode == AuthzMode.Enforced)
+        {
+            var graph = await AccessGraph.LoadAsync(_db, ct);
+            var homes = await _db.Employees.AsNoTracking()
+                .Where(e => ids.Contains(e.Id) || e.Id == self)
+                .Select(e => new { e.Id, e.LocationId })
+                .ToDictionaryAsync(e => e.Id, e => e.LocationId, ct);
+            Guid? callerHome = homes.TryGetValue(self, out var own) ? own : null;
+            return ids.Where(id => homes.TryGetValue(id, out var home)
+                    && ShadowRules.Decide(ShadowRules.LeaveSubject, graph.For(self), id, home, graph.For(id),
+                        observer.OperatorIds.Contains(id), callerHome))
+                .ToHashSet();
+        }
+
+        if (caller.Role != EmployeeRole.Manager)
+            return new HashSet<Guid>();
+        var managed = await _db.ManagedLocations.AsNoTracking()
+            .Where(m => m.EmployeeId == self)
+            .Select(m => m.LocationId)
+            .ToListAsync(ct);
+        return (await LeaveSubjects(_db.Employees.AsNoTracking().Where(e => ids.Contains(e.Id)), managed, self, _operatorIds)
+            .Select(e => e.Id)
+            .ToListAsync(ct)).ToHashSet();
     }
 
     /// <summary>Everyone this manager may file a leave for — the predicate behind both the picker and
@@ -1159,92 +1219,24 @@ public class ManagerController : ControllerBase
     [HttpPost("leaves")]
     public async Task<IActionResult> CreateLeave([FromBody] LeaveRecordRequest request)
     {
-        var ct = HttpContext.RequestAborted;
-        if (request.ToDate < request.FromDate)
-            return BadRequest(new { error = "DateRangeInvalid" });
-        if (request.ToDate.DayNumber - request.FromDate.DayNumber + 1 > MaxLeaveRangeDays)
-            return BadRequest(new { error = "DateRangeTooLong" });
+        // Each person goes through the same central rule as a single one does (LeaveSubjectAsync): a manager cannot
+        // file (and so cannot alter the paid attendance of) somebody beyond their reach. Filing for several people at
+        // once must not become a way around it.
+        var result = await LeaveOperations().CreateAsync(request, LeaveDesk(),
+            LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerCreate), HttpContext.RequestAborted);
+        if (result.Error is { } error)
+            return BadRequest(LeaveResponses.Refusal(error));
 
-        var subjects = request.Subjects;
-        if (subjects.Count == 0)
-            return BadRequest(new { error = "EmployeeNotFound" });
-
-        var existing = await _db.LeaveRecords
-            .Where(l => subjects.Contains(l.EmployeeId)
-                        && l.FromDate <= request.ToDate && l.ToDate >= request.FromDate)
-            .ToListAsync(ct);
-
-        var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
-        // The column holds 500, and the same note goes onto every row of the batch (see LeaveNote).
-        if (note is { Length: > LeaveNote.MaxLength })
-            return BadRequest(new { error = LeaveNote.TooLong, max = LeaveNote.MaxLength });
-        var created = new List<object>();
-        var skipped = new List<object>();
-
-        foreach (var employeeId in subjects)
+        if (result.Created.Count == 0)
         {
-            // Each row goes through the same central rule as a single one did: a manager cannot file
-            // (and so cannot alter the paid attendance of) an admin's or a peer's days. Filing for
-            // several people at once must not become a way around it.
-            var (target, denied) = await LeaveSubjectAsync(employeeId, null);
-            if (target is null)
-            {
-                skipped.Add(new { employeeId, fullName = "", reason = "EmployeeNotManaged" });
-                continue;
-            }
-
-            var clash = existing.FirstOrDefault(l =>
-                l.EmployeeId == employeeId && LeaveOverlapRule.Overlaps(l, request.FromDate, request.ToDate));
-            if (clash is not null)
-            {
-                skipped.Add(new
-                {
-                    employeeId,
-                    fullName = target.FullName,
-                    reason = "Overlaps",
-                    conflictType = clash.Type.ToString(),
-                    conflictFrom = clash.FromDate,
-                    conflictTo = clash.ToDate,
-                });
-                continue;
-            }
-
-            var leave = new LeaveRecord
-            {
-                EmployeeId = employeeId,
-                FromDate = request.FromDate,
-                ToDate = request.ToDate,
-                Type = request.Type,
-                Note = note,
-                CreatedByEmployeeId = M15(),
-            };
-            _db.LeaveRecords.Add(leave);
-            created.Add(new { id = leave.Id, employeeId, fullName = target.FullName });
-        }
-
-        if (created.Count == 0)
-        {
-            var onlyScope = skipped.Count > 0 && skipped.All(x =>
-                x.GetType().GetProperty("reason")?.GetValue(x)?.ToString() == "EmployeeNotManaged");
+            var onlyScope = result.Skipped.Count > 0
+                            && result.Skipped.All(s => s.Reason == LeaveSkipReason.EmployeeNotManaged);
             return onlyScope
                 ? StatusCode(StatusCodes.Status403Forbidden, new { error = "EmployeeNotManaged" })
-                : Conflict(new { error = "AllOverlap", skipped });
+                : Conflict(new { error = "AllOverlap", skipped = LeaveResponses.Skipped(result) });
         }
 
-        // The past days are noted in the same save as the leave, so an abandoned request cannot leave them reading
-        // Qayıb — see PlanRebuilds.
-        var stale = PastLeaveDays(request.FromDate, request.ToDate);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, ct);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, null);
-
-        return Ok(new
-        {
-            created,
-            skipped,
-            fromDate = request.FromDate,
-            toDate = request.ToDate,
-            type = request.Type.ToString(),
-        });
+        return Ok(LeaveResponses.Batch(result, request));
     }
 
     // DELETE /api/manager/leaves/{id} — remove a leave of the manager's own staff, or their own.
@@ -1264,21 +1256,24 @@ public class ManagerController : ControllerBase
         if (target is null)
             return denied!;
 
-        var stale = PastLeaveDays(leave.FromDate, leave.ToDate);
-        _db.LeaveRecords.Remove(leave);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, ct);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, null);
-
+        // Gone by the time its person's lock was held — another removal of it committed first (G2) — or its person out
+        // of this manager's reach by then (LeaveSubjectsNowAsync): either way not theirs to remove, answered as above.
+        if (await LeaveOperations().RemoveAsync(leave, LeaveDesk(),
+                LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct) != LeaveRemoval.Removed)
+            return NotFound(new { error = "NotFound" });
         return Ok(new { deleted = id });
     }
+
+    private LeaveRecordOperations LeaveOperations() => new(_db, _dailySummaryService, _zone, null);
+
+    /// <summary>Whom this desk files for: its gate before the locks, the same rule read afresh under them.</summary>
+    private ManagedLeaveSubjects LeaveDesk() =>
+        new(async id => (await LeaveSubjectAsync(id, null)).Employee, LeaveSubjectsNowAsync);
 
     // --- helpers ----------------------------------------------------------------
 
     private Task RegisterPositionAsync(string? position, CancellationToken ct) =>
         NewEmployee.RegisterPositionAsync(_db, position, ct);
-
-    private List<DateOnly> PastLeaveDays(DateOnly from, DateOnly to) =>
-        PlanRebuilds.PastDays(from, to, ScheduleRevisions.Today(_zone));
 
     private static TimeOnly? ParseTimeOrNull(string? value) =>
         TimeOnly.TryParse(value, out var t) ? t : null;

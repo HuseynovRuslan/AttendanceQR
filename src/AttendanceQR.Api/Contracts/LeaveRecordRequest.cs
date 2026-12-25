@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AttendanceQR.Domain.Enums;
 
 namespace AttendanceQR.Api.Contracts;
@@ -7,7 +8,10 @@ public record LeaveRecordRequest(
     Guid EmployeeId,
     DateOnly FromDate,
     DateOnly ToDate,
-    LeaveType Type,
+    // One type, not a comma list of them (SingleLeaveTypeConverter), and never left out (G3c: a body without "type" was
+    // read as 0, Vacation, and filed as one — no screen sends such a body). Serializer attributes, not validation ones:
+    // MVC validates nothing here, so this is not the record-attribute trap described on LeaveNote below.
+    [property: JsonRequired, JsonConverter(typeof(SingleLeaveTypeConverter))] LeaveType Type,
     string? Note,
     /// <summary>
     /// Several people on the same dates and the same type — the shape the work actually has. Two

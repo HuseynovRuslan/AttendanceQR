@@ -1,8 +1,8 @@
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.Leaves;
 using AttendanceQR.Application.Common;
 using AttendanceQR.Application.Reporting;
 using AttendanceQR.Domain.Access;
-using AttendanceQR.Domain.Entities;
 using AttendanceQR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -20,11 +20,6 @@ namespace AttendanceQR.Api.Controllers;
 [Route("api/admin/leaves")]
 public class AdminLeaveController : ControllerBase
 {
-    // A year comfortably covers any real vacation/sick/permission range; beyond that it's almost
-    // certainly a typo, and recomputing DailySummary for every employee on every date in the
-    // range is O(days), so an unbounded range is a real cost, not just a data-quality issue.
-    private const int MaxRangeDays = 366;
-
     private readonly AppDbContext _db;
     private readonly IDailySummaryService _dailySummaryService;
     private readonly TimeZoneInfo _zone;
@@ -70,116 +65,36 @@ public class AdminLeaveController : ControllerBase
         }));
     }
 
+    // Anyone in the company may be filed for here (CompanyLeaveSubjects); a batch where nobody could be filed is 409.
     [Permission(AccessPermissions.LeavesManage, AtCompany = true)]
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] LeaveRecordRequest request)
     {
-        if (request.ToDate < request.FromDate)
-            return BadRequest(new { error = "DateRangeInvalid" });
-        if (request.ToDate.DayNumber - request.FromDate.DayNumber + 1 > MaxRangeDays)
-            return BadRequest(new { error = "DateRangeTooLong" });
-        var subjects = request.Subjects;
-        if (subjects.Count == 0)
-            return BadRequest(new { error = "EmployeeNotFound" });
-
-        var ct = HttpContext.RequestAborted;
-        var people = await _db.Employees
-            .Where(e => subjects.Contains(e.Id))
-            .Select(e => new { e.Id, e.FullName })
-            .ToDictionaryAsync(e => e.Id, e => e.FullName, ct);
-        if (people.Count == 0)
-            return BadRequest(new { error = "EmployeeNotFound" });
-
-        // Everything these people already have that touches the range, in one read rather than one
-        // per person — a crew of forty would otherwise be forty round trips for a rest day.
-        var existing = await _db.LeaveRecords
-            .Where(l => subjects.Contains(l.EmployeeId)
-                        && l.FromDate <= request.ToDate && l.ToDate >= request.FromDate)
-            .ToListAsync(ct);
-
-        var requesterId = User.EmployeeId();
-        var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
-        // The column holds 500 (LeaveRecords.Note). Checked here because the same note goes onto every row of the
-        // batch: one pasted doctor's note over the limit used to fail the whole crew's save with a 500 and no reason.
-        if (note is { Length: > LeaveNote.MaxLength })
-            return BadRequest(new { error = LeaveNote.TooLong, max = LeaveNote.MaxLength });
-        var created = new List<object>();
-        var skipped = new List<object>();
-
-        foreach (var employeeId in subjects)
-        {
-            if (!people.TryGetValue(employeeId, out var fullName))
-            {
-                skipped.Add(new { employeeId, fullName = "", reason = "EmployeeNotFound" });
-                continue;
-            }
-
-            // Already off over these days. Skipped rather than failing the whole batch: one person in
-            // a crew who is already on holiday must not stop the other thirty-nine being marked.
-            var clash = existing.FirstOrDefault(l =>
-                l.EmployeeId == employeeId && LeaveOverlapRule.Overlaps(l, request.FromDate, request.ToDate));
-            if (clash is not null)
-            {
-                skipped.Add(new
-                {
-                    employeeId,
-                    fullName,
-                    reason = "Overlaps",
-                    conflictType = clash.Type.ToString(),
-                    conflictFrom = clash.FromDate,
-                    conflictTo = clash.ToDate,
-                });
-                continue;
-            }
-
-            var leave = new LeaveRecord
-            {
-                EmployeeId = employeeId,
-                FromDate = request.FromDate,
-                ToDate = request.ToDate,
-                Type = request.Type,
-                Note = note,
-                CreatedByEmployeeId = requesterId,
-            };
-            _db.LeaveRecords.Add(leave);
-            created.Add(new { id = leave.Id, employeeId, fullName });
-        }
-
-        if (created.Count == 0)
-            return Conflict(new { error = "AllOverlap", skipped });
-
-        // One recompute for the whole batch — the range is the same for everybody in it. The past days are noted in
-        // the same save as the leave, so an abandoned request cannot leave them reading Qayıb (PlanRebuilds).
-        var stale = PastDays(request.FromDate, request.ToDate);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, ct);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, _logger);
-
-        return Ok(new
-        {
-            created,
-            skipped,
-            fromDate = request.FromDate,
-            toDate = request.ToDate,
-            type = request.Type.ToString(),
-        });
+        var result = await Operations().CreateAsync(request, new CompanyLeaveSubjects(_db),
+            LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminCreate), HttpContext.RequestAborted);
+        if (result.Error is { } error)
+            return BadRequest(LeaveResponses.Refusal(error));
+        if (result.Created.Count == 0)
+            return Conflict(new { error = "AllOverlap", skipped = LeaveResponses.Skipped(result) });
+        return Ok(LeaveResponses.Batch(result, request));
     }
 
     [Permission(AccessPermissions.LeavesManage, AtCompany = true)]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id)
     {
+        // Any leave in the company: the tenant filter is the only boundary on this desk.
         var leave = await _db.LeaveRecords.FirstOrDefaultAsync(l => l.Id == id);
         if (leave is null)
             return NotFound(new { error = "NotFound" });
 
-        var stale = PastDays(leave.FromDate, leave.ToDate);
-        _db.LeaveRecords.Remove(leave);
-        await PlanRebuilds.SaveWithNotesAsync(_db, stale, HttpContext.RequestAborted);
-        await PlanRebuilds.FinishAsync(_db, _dailySummaryService, stale, _logger);
-
+        // Gone by the time its person's lock was held: another removal of it committed first (G2). The company desk is
+        // never refused under the lock (CompanyLeaveSubjects.StillAllowedAsync).
+        if (await Operations().RemoveAsync(leave, new CompanyLeaveSubjects(_db),
+                LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.AdminDelete), HttpContext.RequestAborted) != LeaveRemoval.Removed)
+            return NotFound(new { error = "NotFound" });
         return Ok(new { deleted = id });
     }
 
-    private List<DateOnly> PastDays(DateOnly from, DateOnly to) =>
-        PlanRebuilds.PastDays(from, to, ScheduleRevisions.Today(_zone));
+    private LeaveRecordOperations Operations() => new(_db, _dailySummaryService, _zone, _logger);
 }
