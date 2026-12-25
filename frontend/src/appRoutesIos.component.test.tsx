@@ -170,6 +170,44 @@ describe('the same addresses on the web — the control', () => {
   })
 })
 
+describe('the AI helper, whose chat goes to OpenAI', () => {
+  const HELPER = 'Süni intellekt köməkçisi'
+  // The menu asks the server for the profile, the totals and the device: here it is told that it has none.
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({}, { status: 404 })))
+    HTMLElement.prototype.scrollIntoView = vi.fn() // jsdom has none, and the chat scrolls to its last line
+  })
+  afterEach(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView') })
+
+  it('is nowhere in the iPhone app: no row in the menu, and its address leads to the employee home', async () => {
+    for (const role of ['Employee', 'Admin'] as const) {
+      world.role = role
+      await open('/menu')
+      expect(screen.getByText('Məlumatlarınız / məxfilik')).toBeTruthy() // the menu itself is up
+      expect(screen.queryByText(HELPER)).toBeNull()
+      expect(document.querySelector('a[href="/help"]')).toBeNull()
+      cleanup()
+      for (const path of ['/help', '/HELP', '/%68elp', '/help/']) {
+        await open(path)
+        expect(at, path).toBe('/home')
+        expect(screen.getByText('employee-home')).toBeTruthy()
+        cleanup()
+      }
+    }
+  })
+
+  it('stays on the website, in the menu and at its address', async () => {
+    world.platform = 'web'
+    world.role = 'Employee'
+    await open('/menu')
+    expect(screen.getByText(HELPER).closest('a')?.getAttribute('href')).toBe('/help')
+    cleanup()
+    await open('/help')
+    expect(at).toBe('/help')
+    expect(screen.getByText(HELPER)).toBeTruthy()
+  })
+})
+
 describe('the question on face comparison stands before every screen that takes a selfie', () => {
   const none = { faceConsent: 'none' as const, faceConsentText: FACE_CONSENT_TEXT, photoRequired: true }
 

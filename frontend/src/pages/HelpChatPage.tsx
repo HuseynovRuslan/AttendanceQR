@@ -41,6 +41,7 @@ const voiceSupported =
 const MAX_VOICE_MS = 30_000
 
 export function HelpChatPage() {
+  // The iPhone app does not open this page at all for now (App.tsx, /help); without the microphone if it ever does.
   const textOnly = isIosApp()
   const navigate = useNavigate()
   const [messages, setMessages] = useState<Bubble[]>([])

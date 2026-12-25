@@ -68,13 +68,15 @@ export function PrivacyPage() {
           <p className="mt-2">
             Bundan əlavə, tətbiqin işləməsi üçün bir neçə texniki xidmət məlumatı emal edir — şəkillər{' '}
             <b>Cloudflare R2</b>-də saxlanılır,{' '}
+            {/* The iPhone app has neither push (lib/push.ts) nor the assistant (App.tsx, /help). */}
             {ios
               ? <>üz müqayisəsi <b>yalnız razılığınızla</b> aparılır və bunun üçün şəkillər <b>Amazon</b>-un{' '}
-                  <b>Rekognition</b> xidmətinə göndərilir (razı deyilsinizsə, göndərilmir),</>
-              : <>üz müqayisəsi <b>AWS Rekognition</b> ilə aparılır,</>}{' '}
-            bildirişlər <b>Web Push</b> ilə göndərilir, «Süni intellekt köməkçisi» çatının cavabları <b>OpenAI</b>{' '}
-            vasitəsilə hazırlanır (çata yalnız yazdığınız mesaj və davamiyyət göstəriciləriniz gedir —
-            şəkilləriniz getmir). Onlar məlumatı yalnız QRLog adından emal edir.
+                  <b>Rekognition</b> xidmətinə göndərilir (razı deyilsinizsə, göndərilmir).</>
+              : <>üz müqayisəsi <b>AWS Rekognition</b> ilə aparılır,{' '}
+                  bildirişlər <b>Web Push</b> ilə göndərilir, «Süni intellekt köməkçisi» çatının cavabları{' '}
+                  <b>OpenAI</b> vasitəsilə hazırlanır (çata yalnız yazdığınız mesaj və davamiyyət göstəriciləriniz
+                  gedir — şəkilləriniz getmir).</>}{' '}
+            Onlar məlumatı yalnız QRLog adından emal edir.
           </p>
           {ios && (
             <p className="mt-2">

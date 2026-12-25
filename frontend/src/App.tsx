@@ -268,14 +268,16 @@ function AppRoutes() {
       />
 
       {/* AI Köməkçi — the support chat. Own header (no tab bar): a conversation wants the whole
-          screen, and the fixed composer would fight the bottom tabs for the same edge. */}
+          screen, and the fixed composer would fight the bottom tabs for the same edge.
+          Not in the iPhone app (decided 2026-12-25): what is typed there goes to OpenAI, and Apple wants a consent
+          of its own for that. The row in the menu and the link on a refused scan are gone there too. */}
       <Route
         path="/help"
-        element={
+        element={isIosApp() ? <Navigate to="/home" replace /> : (
           <ProtectedRoute>
             <HelpChatPage />
           </ProtectedRoute>
-        }
+        )}
       />
 
       {/* Full-screen scanner (no bottom bar) — reached from the center Scan button. */}

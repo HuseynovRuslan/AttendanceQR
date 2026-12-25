@@ -283,8 +283,9 @@ export function MenuPage() {
         {/* This device's push and, for whoever may see others' attendance, which check-ins, check-outs and late
             arrivals they hear about — a page of its own, no longer a faint line under the menu. */}
         <MenuRow to="/menu/notifications" Icon={IconBell} label="Bildiriş ayarları" />
-        {/* Per-tenant flag: a company that switches the assistant off must not even see the row. */}
-        {assistantOn && <MenuRow to="/help" Icon={IconSend} label="Süni intellekt köməkçisi" />}
+        {/* Per-tenant flag: a company that switches the assistant off must not even see the row. The iPhone app has no
+            assistant (App.tsx, /help). */}
+        {assistantOn && !isIosApp() && <MenuRow to="/help" Icon={IconSend} label="Süni intellekt köməkçisi" />}
         {/* Ayın işçisi modulu hələlik deaktivdir. */}
         {false && hasBallot && <MenuRow to="/vote" Icon={IconCheck} label="Ayın işçisi — səsvermə" />}
         {/* Their answer on face comparison. The iPhone app asks for one, so there it is always here; elsewhere only for

@@ -2846,8 +2846,8 @@ function ResultCard({ card, onRetry, onClose }: { card: Card; onRetry: () => voi
 
       {/* A rejected scan is the moment support is needed — hand them the assistant right here, with
           the rejection already in the audit log for it to read. Red results only: a success needs no
-          help, and one more button on it would just invite a second scan. */}
-      {card.tone === 'red' && (
+          help, and one more button on it would just invite a second scan. The iPhone app has no assistant (App.tsx, /help). */}
+      {card.tone === 'red' && !isIosApp() && (
         <Link to="/help" className="mt-3 block w-full py-2 text-sm font-semibold underline opacity-80">
           💬 Kömək al
         </Link>

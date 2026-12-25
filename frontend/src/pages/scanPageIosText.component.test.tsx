@@ -180,6 +180,8 @@ describe('the card of a scan the server refused as too far, taken with an approx
     const text = cardNote()?.textContent ?? ''
     expect(text).toBe(`Telefonda «dəqiq məkan» söndürülüb: ${IOS_PATH} Açıq havada gözləmək kömək etmir.`)
     expect(text).not.toMatch(BROWSER_WORDS)
+    // The AI helper is not in the iPhone app, so a refused scan does not offer it either (App.tsx, /help).
+    expect(document.querySelector('a[href="/help"]')).toBeNull()
   })
 
   it('keeps the Chrome path on the web, word for word', async () => {
@@ -189,6 +191,7 @@ describe('the card of a scan the server refused as too far, taken with an approx
     expect(cardNote()?.textContent).toBe(
       `Telefonda «dəqiq məkan» söndürülüb: ${CHROME_PATH} → «Dəqiq məkandan istifadə». Açıq havada gözləmək kömək etmir.`,
     )
+    expect(screen.getByRole('link', { name: '💬 Kömək al' }).getAttribute('href')).toBe('/help')
   })
 })
 

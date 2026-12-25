@@ -22,6 +22,10 @@ CAP = {'appId': BUNDLE, 'appName': NAME, 'webDir': 'dist', 'packageClassList': [
 SKY = b'red="0.4666666666666667" green="0.7411764705882353" blue="1" alpha="1"'
 PAPER = b'red="0.9725490196078431" green="0.9803921568627451" blue="0.9882352941176471" alpha="1"'
 
+# The ordinary QRLog logo, 1024 px, RGB, square: Apple rounds the corners. The checkout keeps QRLog Test's winter icon.
+STORE_ICON = Path('../brand/qrlog-app-store-icon.png')
+STORE_ICON_SHA = '2481923dbdd539a8ce16d5ccc62cd87552cbcb4171cc270d582b7e6b92757a66'
+
 
 def validate_job(env):
     expected = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push',
@@ -54,6 +58,13 @@ def release_plist(data):
 def release_launch(data):
     require(data.count(SKY) == 1, 'Unexpected launch screen colour')
     return data.replace(SKY, PAPER)
+
+
+def release_icon():
+    data = regular(STORE_ICON)
+    require(data[16:26] == bytes.fromhex('00000400 00000400 08 02') and digest(data) == STORE_ICON_SHA,
+            'Invalid or unreviewed App Store icon')
+    return data
 
 
 def staged_lock(data, folder):
@@ -112,6 +123,8 @@ def stage(temp, reviewed, files):
             data = release_plist(data)
         elif path == ci.IOS / ci.LAUNCH:
             data = release_launch(data)
+        elif path == ci.IOS / ci.ICON:
+            data = release_icon()
         elif path == gate.LOCK:
             data = staged_lock(data, temp)
         elif path in (ci.IOS / ci.INTRO, ci.IOS / 'winter-start.js', ci.IOS / '.gitignore'):
@@ -182,8 +195,6 @@ def main():
         stage(temp, before, files)
         compile_preview(temp, files)
     require(ci.reviewed_source() == before, 'Tracked test sources changed')
-    if digest(regular(ci.IOS / ci.ICON)) == ci.ICON_SHA:
-        print('::warning::The app icon is still the winter icon of QRLog Test. Choose the App Store icon')
     print('Unsigned QRLog preview verified for az.qrlog.app and api.qrlog.az. No launch or upload.')
 
 

@@ -135,6 +135,15 @@ class StorePreview(unittest.TestCase):
         with self.assertRaises(SystemExit):
             preview.release_launch(preview.release_launch(raw))
 
+    def test_store_icon_is_reviewed(self):
+        icon = preview.release_icon()
+        self.assertEqual(icon[:8], b'\x89PNG\r\n\x1a\n')
+        self.assertNotEqual(gate.digest(icon), ci.ICON_SHA)  # not the winter icon of QRLog Test
+        for bad in (icon + b' ', icon.replace(b'\x08\x02', b'\x08\x06', 1), (ci.IOS / ci.ICON).read_bytes()):
+            with patch.object(preview, 'regular', return_value=bad), \
+                    self.assertRaisesRegex(SystemExit, 'App Store icon'):
+                preview.release_icon()
+
     def test_lock_follows_the_folder(self):
         # The reviewed hash is the one of the checkout folder on the GitHub runner, and of nothing else.
         checkout = Path('/Users/runner/work/AttendanceQR/AttendanceQR/frontend')
@@ -204,7 +213,8 @@ class Compilation(unittest.TestCase):
             root = Path(command[command.index('-project') + 1]).parents[2]
             source = root / ci.TARGET
             self.staged = {'root': root, 'lock': (root / gate.LOCK).read_bytes(),
-                           'launch': (root / ci.IOS / ci.LAUNCH).read_bytes()}
+                           'launch': (root / ci.IOS / ci.LAUNCH).read_bytes(),
+                           'icon': (root / ci.IOS / ci.ICON).read_bytes()}
             app = self.built / 'App.app'
             shutil.copytree(source / 'public', app / 'public')
             for name in ('config.xml', 'capacitor.config.json', 'PrivacyInfo.xcprivacy'):
@@ -236,14 +246,14 @@ class Compilation(unittest.TestCase):
     def test_release_app(self):
         log = self.check()
         self.assertIn('Unsigned QRLog preview verified for az.qrlog.app', log)
-        self.assertIn('::warning::The app icon is still the winter icon', log)
         sync, *xcode = self.commands
         self.assertEqual((sync[1][2:], sync[2]['env']['QRLOG_IOS_PROFILE']), (('sync', 'ios'), 'release'))
         self.assertEqual(len(xcode), 3)
         for _, command, _ in xcode:
             self.assertIn('CODE_SIGNING_ALLOWED=NO', command)
             self.assertFalse({'archive', '-exportArchive', '-allowProvisioningUpdates'} & set(command))
-        # What Xcode was given: the launch screen of the release and the lock for this very folder.
+        # What Xcode was given: the launch screen and the icon of the release and the lock for this very folder.
+        self.assertEqual(self.staged['icon'], preview.STORE_ICON.read_bytes())
         self.assertEqual(self.staged['launch'], preview.release_launch((ci.IOS / ci.LAUNCH).read_bytes()))
         self.assertEqual(self.staged['lock'], preview.staged_lock(gate.LOCK.read_bytes(), self.staged['root']))
         self.assertFalse(list(self.temp.glob('appstore-preview-*')))

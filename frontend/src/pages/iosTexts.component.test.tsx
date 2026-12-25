@@ -97,12 +97,17 @@ describe('the data notice and the device card', () => {
     expect(text()).toContain('üz müqayisəsi yalnız razılığınızla aparılır və bunun üçün şəkillər Amazon-un Rekognition xidmətinə göndərilir')
     expect(text().match(/yalnız razı olmusunuzsa müqayisə olunur/gi)).toHaveLength(3) // the arrival, the exit and a visit
     expect(screen.getByRole('link', { name: '«Üz müqayisəsi»' }).getAttribute('href')).toBe('/menu/face-consent')
+    // Neither the AI helper nor push is in the iPhone app, so the notice names no service behind them.
+    expect(text()).toContain('(razı deyilsinizsə, göndərilmir). Onlar məlumatı yalnız QRLog adından emal edir.')
+    expect(text()).not.toMatch(/OpenAI|köməkçi|Web Push/i)
     cleanup()
 
     for (const platform of ['web', 'android'] as const) {
       device.platform = platform
       render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
-      expect(text()).toContain('üz müqayisəsi AWS Rekognition ilə aparılır, bildirişlər')
+      expect(text()).toContain('üz müqayisəsi AWS Rekognition ilə aparılır, bildirişlər Web Push ilə göndərilir, '
+        + '«Süni intellekt köməkçisi» çatının cavabları OpenAI vasitəsilə hazırlanır (çata yalnız yazdığınız mesaj və '
+        + 'davamiyyət göstəriciləriniz gedir — şəkilləriniz getmir). Onlar məlumatı yalnız QRLog adından emal edir.')
       expect(text().match(/etalon şəklinizlə müqayisə olunur/g)).toHaveLength(2)
       expect(text()).not.toContain('razı olmusunuzsa')
       expect(screen.queryByRole('link', { name: '«Üz müqayisəsi»' })).toBeNull()
