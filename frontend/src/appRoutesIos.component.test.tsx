@@ -19,6 +19,8 @@ vi.mock('@capacitor/core', async (original) => ({
 vi.mock('./auth/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true, ...world, employeeId: 'synthetic', profiles: [] }),
 }))
+vi.mock('./pages/ScanPage', () => ({ ScanPage: () => <p>scan-camera</p> }))
+vi.mock('./pages/SiteVisitPage', () => ({ SiteVisitPage: () => <p>visit-camera</p> }))
 vi.mock('./pages/HomePage', () => ({ HomePage: () => <p>employee-home</p> }))
 vi.mock('./pages/EmployeeLayout', () => ({ EmployeeLayout: () => <Outlet /> }))
 vi.mock('./pages/admin/AdminLayout', () => ({ AdminLayout: () => <p>admin-panel</p> }))
@@ -38,6 +40,7 @@ vi.mock('./lib/siteVisits', async (original) => ({
 
 import App from './App'
 import { AccountSwitcherSheet } from './components/AccountSwitcherSheet'
+import { FACE_CONSENT_TEXT, rememberFaceConsent } from './lib/faceConsent'
 
 let at = ''
 function Where() {
@@ -164,5 +167,36 @@ describe('the same addresses on the web — the control', () => {
     localStorage.setItem('attendanceqr.impersonation', JSON.stringify({ tenantName: 'T', adminName: 'O' }))
     await open('/home')
     expect(at.startsWith('/admin')).toBe(true)
+  })
+})
+
+describe('the question on face comparison stands before every screen that takes a selfie', () => {
+  const none = { faceConsent: 'none' as const, faceConsentText: FACE_CONSENT_TEXT, photoRequired: true }
+
+  for (const [path, camera] of [['/scan', 'scan-camera'], ['/site-visits', 'visit-camera']] as const) {
+    it(`${path}: in the iPhone app no camera screen exists until it is answered, and either answer leads to it`, async () => {
+      for (const button of ['Razıyam', 'Razı deyiləm']) {
+        rememberFaceConsent('synthetic', none)
+        await open(path)
+        expect(screen.queryByText(camera)).toBeNull()
+        // The answer cannot be sent (no network here): the scan goes on all the same.
+        fireEvent.click(screen.getByRole('button', { name: button }))
+        expect(await screen.findByText(camera)).toBeTruthy()
+        cleanup()
+      }
+    })
+
+    it(`${path}: on the website nothing is asked`, async () => {
+      world.platform = 'web'
+      rememberFaceConsent('synthetic', none)
+      await open(path)
+      expect(await screen.findByText(camera)).toBeTruthy()
+    })
+  }
+
+  it('the answer can be seen and changed under the profile', async () => {
+    await open('/menu/face-consent')
+    expect(at).toBe('/menu/face-consent')
+    expect(await screen.findByRole('heading', { name: 'Üz müqayisəsi' })).toBeTruthy()
   })
 })

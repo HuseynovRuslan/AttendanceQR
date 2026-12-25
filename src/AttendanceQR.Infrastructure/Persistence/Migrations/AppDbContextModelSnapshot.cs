@@ -1027,6 +1027,15 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool?>("FaceConsentAgreed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("FaceConsentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("FaceConsentTextVersion")
+                        .HasColumnType("integer");
+
                     b.Property<string>("FatherName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");

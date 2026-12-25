@@ -14,6 +14,9 @@ public sealed class MinioPhotoStorageService : IPhotoStorageService
     /// <summary>Prefix for enrollment reference selfies — never pruned by the retention job.</summary>
     public const string ReferencePrefix = "reference/";
 
+    /// <summary>Where one person's reference selfie is kept: always the same place, overwritten by the next one.</summary>
+    public static string ReferenceKey(Guid employeeId) => $"{ReferencePrefix}{employeeId}.jpg";
+
     /// <summary>Prefix for daily check-in selfies — pruned by PhotoCleanupJob after RetentionDays.</summary>
     public const string CheckInPrefix = "checkins/";
 
@@ -60,7 +63,7 @@ public sealed class MinioPhotoStorageService : IPhotoStorageService
 
     public async Task<string> UploadReferencePhotoAsync(Guid employeeId, byte[] webpBytes, CancellationToken ct = default)
     {
-        var key = $"{ReferencePrefix}{employeeId}.jpg";
+        var key = ReferenceKey(employeeId);
         await PutAsync(key, webpBytes, ct);
         return key;
     }

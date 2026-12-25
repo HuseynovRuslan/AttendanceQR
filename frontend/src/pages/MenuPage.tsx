@@ -16,6 +16,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useFeatureEnabled } from '../branding/BrandingContext'
 import { COMPANY_FEATURE, useCompanyFeature } from '../lib/companyFeatures'
 import { getDeviceFingerprint } from '../lib/device'
+import type { FaceConsentAnswer } from '../lib/faceConsent'
 import { isIosApp } from '../lib/host'
 import { avatarIsStale, dropAvatar, putAvatar } from '../lib/avatar'
 import { fmtDayMonth } from '../lib/format'
@@ -45,6 +46,10 @@ import {
 // in the Play listing and another at the bottom of the menu has no way to tell which build they are
 // actually running, which is the one thing this line exists to answer.
 const APP_VERSION = '1.0'
+
+const FACE_CONSENT_LABEL: Record<FaceConsentAnswer, string> = {
+  agreed: 'razısınız', refused: 'razı deyilsiniz', none: 'cavab yoxdur',
+}
 
 /** First day of the current month and today, as the summary endpoint wants them. */
 function thisMonth(): { from: string; to: string } {
@@ -282,6 +287,11 @@ export function MenuPage() {
         {assistantOn && <MenuRow to="/help" Icon={IconSend} label="Süni intellekt köməkçisi" />}
         {/* Ayın işçisi modulu hələlik deaktivdir. */}
         {false && hasBallot && <MenuRow to="/vote" Icon={IconCheck} label="Ayın işçisi — səsvermə" />}
+        {/* Their answer on face comparison. The iPhone app asks for one, so there it is always here; elsewhere only for
+            somebody who has given one — nobody else has been asked anything. */}
+        {profile?.faceConsent && (profile.faceConsent !== 'none' || (isIosApp() && profile.photoRequired !== false)) && (
+          <MenuRow to="/menu/face-consent" Icon={IconCamera} label={`Üz müqayisəsi — ${FACE_CONSENT_LABEL[profile.faceConsent]}`} />
+        )}
         {/* The app photographs their face and reads their position; where that goes has to be
             reachable from inside the app, not only from the website they never visit. */}
         <MenuRow to="/privacy" Icon={IconShield} label="Məlumatlarınız / məxfilik" />

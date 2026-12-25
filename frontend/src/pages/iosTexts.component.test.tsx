@@ -91,6 +91,25 @@ describe('the data notice and the device card', () => {
     expect(screen.getByText(/Telefonunuzun brauzer identifikatoru/)).toBeTruthy()
   })
 
+  it('the iPhone app says «only if you agreed», who compares and where to change it; the website reads as before', () => {
+    asIphoneApp()
+    render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+    expect(text()).toContain('üz müqayisəsi yalnız razılığınızla aparılır və bunun üçün şəkillər Amazon-un Rekognition xidmətinə göndərilir')
+    expect(text().match(/yalnız razı olmusunuzsa müqayisə olunur/gi)).toHaveLength(3) // the arrival, the exit and a visit
+    expect(screen.getByRole('link', { name: '«Üz müqayisəsi»' }).getAttribute('href')).toBe('/menu/face-consent')
+    cleanup()
+
+    for (const platform of ['web', 'android'] as const) {
+      device.platform = platform
+      render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+      expect(text()).toContain('üz müqayisəsi AWS Rekognition ilə aparılır, bildirişlər')
+      expect(text().match(/etalon şəklinizlə müqayisə olunur/g)).toHaveLength(2)
+      expect(text()).not.toContain('razı olmusunuzsa')
+      expect(screen.queryByRole('link', { name: '«Üz müqayisəsi»' })).toBeNull()
+      cleanup()
+    }
+  })
+
   it('a phone that kept coming back as new: no private-tab advice in the app, the old words on the web', () => {
     asIphoneApp()
     const app = deviceRefusalCopy('DeviceMismatch', 'DeviceBindLimit')

@@ -168,5 +168,12 @@ public enum AuditEventType
     // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
     // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
     // the attempt. No photo is kept.
-    SiteVisitRefused = 53
+    SiteVisitRefused = 53,
+
+    // 54 and 55 are taken on the staging branch (CheckOutDeferred, ScanKeptForReview).
+
+    // An employee answered whether their selfies may be compared by the face service: agreed, refused, or changed their
+    // mind. Written against them, in the same save as the answer; the reason names the answer, the version of the text
+    // they were shown and the app they gave it in. The latest answer is on the employee; this is the history.
+    FaceConsentAnswered = 56
 }

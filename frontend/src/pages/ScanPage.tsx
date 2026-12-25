@@ -2887,7 +2887,7 @@ interface ScanResponse {
    *  does not say «Sabaha qədər!». */
   flexible?: boolean
   /** QR-less check-in only: the face verdict decided before this reply
-   *  (Ok · Mismatch · NoFace · MultiFace · NoReference · Error). Absent on a poster scan. */
+   *  (Ok · Mismatch · NoFace · MultiFace · NoReference · Error · Skipped). Absent on a poster scan. */
   faceMatch?: string
   faceScore?: number | null
   /** «Çıxış selfisi», on a CheckOut: null/absent where the company does not have it (or the person is exempt); true
@@ -3023,6 +3023,8 @@ function faceLine(verdict: string | undefined): { tick?: string; warn?: string }
     case 'NoReference': return { tick: 'İlk şəkliniz nümunə kimi yadda saxlanıldı' }
     // The verdict ran out of its budget inside the request; the worker writes it moments later.
     case 'Pending': return { tick: 'Üz sonra yoxlanacaq' }
+    // Not agreed to (FaceConsentGate, the server's FaceConsent): kept for the manager and not compared, now or later.
+    case 'Skipped': return { tick: 'Şəkil rəhbər üçün saxlanıldı' }
     // Nothing to compare — the photo was refused, or the face service is off.
     case 'NotChecked': return { tick: 'Üz yoxlanılmadı' }
     default: return {}

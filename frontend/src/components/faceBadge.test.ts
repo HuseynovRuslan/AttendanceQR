@@ -29,6 +29,15 @@ describe('faceBadge', () => {
     expect(faceBadge('NotChecked')).toBeNull()
   })
 
+  it('says out loud, on the board too, that the person did not agree to a comparison and who has to look', () => {
+    for (const compact of [false, true]) {
+      const badge = faceBadge('Skipped', null, compact)
+      expect(badge?.text).toBe('Müqayisəsiz')
+      expect(badge?.title).toContain('razılıq verməyib — şəklə özünüz baxın')
+      expect(badge?.title).not.toMatch(/uyğun/i)
+    }
+  })
+
   it('drops a score the backend did not compute, rather than printing null%', () => {
     expect(faceBadge('Ok', null)?.text).toBe('Uyğun')
     expect(faceBadge('NoReference', 90)?.text).toBe('Referans yox')

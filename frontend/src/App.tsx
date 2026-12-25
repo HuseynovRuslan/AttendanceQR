@@ -21,6 +21,7 @@ import { ActivatePage } from './pages/ActivatePage'
 import { ForgotPinPage } from './pages/ForgotPinPage'
 import { ScanPage } from './pages/ScanPage'
 import { HistoryPage } from './pages/HistoryPage'
+import { FaceConsentGate } from './components/FaceConsentGate'
 import { ProfilesPage } from './pages/ProfilesPage'
 import { DeviceChangeRequestPage } from './pages/DeviceChangeRequestPage'
 import { EmployeeLayout } from './pages/EmployeeLayout'
@@ -99,6 +100,7 @@ const FieldVisitsAdminPage = lazyRoute(() => import('./pages/admin/FieldVisitsAd
 const FieldVisitsPage = lazyRoute(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
 const HourlyLeavePage = lazyRoute(() => import('./pages/HourlyLeavePage').then(m => ({ default: m.HourlyLeavePage })))
 const HourlyLeavesAdminPage = lazyRoute(() => import('./pages/admin/HourlyLeavesAdminPage').then(m => ({ default: m.HourlyLeavesAdminPage })))
+const FaceConsentPage = lazyRoute(() => import('./pages/FaceConsentPage').then(m => ({ default: m.FaceConsentPage })))
 const SiteVisitPage = lazyRoute(() => import('./pages/SiteVisitPage').then(m => ({ default: m.SiteVisitPage })))
 const SiteVisitsAdminPage = lazyRoute(() => import('./pages/admin/SiteVisitsAdminPage').then(m => ({ default: m.SiteVisitsAdminPage })))
 // Şirkət qeydiyyatını yeni müştəri açır, işçi yox — ona görə işçinin telefonuna yüklənən əsas paketə düşmür.
@@ -242,6 +244,17 @@ function AppRoutes() {
         <Route path="/menu/notifications" element={<NotificationSettingsPage />} />
       </Route>
 
+      {/* The employee's own answer on face comparison: to see it and to change it. Under /menu, so a support session is
+          kept out of it with the rest (ProtectedRoute). */}
+      <Route
+        path="/menu/face-consent"
+        element={
+          <ProtectedRoute>
+            <FaceConsentPage />
+          </ProtectedRoute>
+        }
+      />
+
       {/* What this app takes off your phone. Its own header, so it renders outside the tab shell —
           and it was written, then never routed, so the consent screen's "Ətraflı məlumat" link had
           nowhere to go. */}
@@ -270,7 +283,9 @@ function AppRoutes() {
         path="/scan"
         element={
           <ProtectedRoute>
-            <ScanPage />
+            <FaceConsentGate>
+              <ScanPage />
+            </FaceConsentGate>
           </ProtectedRoute>
         }
       />
@@ -296,7 +311,9 @@ function AppRoutes() {
         path="/site-visits"
         element={
           <ProtectedRoute>
-            <SiteVisitPage />
+            <FaceConsentGate>
+              <SiteVisitPage />
+            </FaceConsentGate>
           </ProtectedRoute>
         }
       />

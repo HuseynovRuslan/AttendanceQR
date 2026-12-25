@@ -3,13 +3,19 @@ export function faceIsFlagged(status?: string | null): boolean {
   return status === 'Mismatch' || status === 'MultiFace' || status === 'NoFace'
 }
 
-const META: Record<string, { label: string; cls: string; icon: string }> = {
+const META: Record<string, { label: string; cls: string; icon: string; title?: string }> = {
   Ok: { label: 'Uyğun', cls: 'bg-green-100 text-green-700', icon: '✓' },
   Mismatch: { label: 'Uyğunsuz', cls: 'bg-red-100 text-red-700', icon: '⚠' },
   MultiFace: { label: 'Çoxlu üz', cls: 'bg-amber-100 text-amber-700', icon: '👥' },
   NoFace: { label: 'Üz yoxdur', cls: 'bg-amber-100 text-amber-700', icon: '⚠' },
   NoReference: { label: 'Referans yox', cls: 'bg-slate-100 text-slate-500', icon: '–' },
   Error: { label: 'Xəta', cls: 'bg-slate-100 text-slate-500', icon: '–' },
+  // No agreement to compare — refused, or not answered yet in the iPhone app (the server's FaceConsent). Said in words on
+  // every row: it is the manager who has to look at this photo.
+  Skipped: {
+    label: 'Müqayisəsiz', cls: 'bg-slate-100 text-slate-600', icon: '👁',
+    title: 'İşçi üz müqayisəsinə razılıq verməyib — şəklə özünüz baxın',
+  },
   NotChecked: { label: 'Yoxlanmayıb', cls: 'bg-slate-100 text-slate-400', icon: '–' },
 }
 
@@ -38,7 +44,7 @@ export function faceBadge(
   return {
     icon: m.icon,
     text: quiet ? pct : (pct ? `${m.label} ${pct}` : m.label),
-    title: m.label + (showScore ? ` — ${pct}` : ''),
+    title: m.title ?? m.label + (showScore ? ` — ${pct}` : ''),
     cls: m.cls,
   }
 }

@@ -21,10 +21,15 @@ vi.mock('../api/auth', async (original) => ({
   ...(await original<typeof import('../api/auth')>()),
   login: async () => { calls.login++; return { status: 200, data: { token: ADMIN_TOKEN } } },
   appLogin: async () => { calls.appLogin++; return { status: 200, data: { token: ADMIN_TOKEN } } },
+  // An older server, which does not know the iPhone app and asks for the photo.
+  setInitialPin: async () => ({ status: 200, data: { token: ADMIN_TOKEN, needsReferencePhoto: true } }),
 }))
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ saveToken: () => {}, switchProfile: () => {} }) }))
+vi.mock('../auth/AuthContext', () => ({
+  useAuth: () => ({ saveToken: () => {}, switchProfile: () => {}, mustChangePin: true, role: 'Employee' }),
+}))
 
 import { LoginPage } from './LoginPage'
+import { SetPinPage } from './SetPinPage'
 
 beforeEach(() => {
   device.platform = 'web'
@@ -60,5 +65,33 @@ describe('signing in', () => {
     signInAsAdmin()
     expect(await screen.findByText('admin panel')).toBeTruthy()
     expect(calls).toEqual({ login: 1, appLogin: 0 })
+  })
+})
+
+describe('choosing the first PIN', () => {
+  function choosePin() {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/set-pin']}>
+        <Routes>
+          <Route path="/set-pin" element={<SetPinPage />} />
+          <Route path="/home" element={<p>employee home</p>} />
+          <Route path="/scan" element={<p>employee home</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    container.querySelectorAll('input').forEach((input) => fireEvent.change(input, { target: { value: '8471' } }))
+    fireEvent.submit(container.querySelector('form')!)
+  }
+
+  it('in the iPhone app: straight home, with no «reference photo» — whether to compare a face is asked later', async () => {
+    device.platform = 'ios'
+    choosePin()
+    expect(await screen.findByText('employee home')).toBeTruthy()
+    expect(screen.queryByText('Referans şəkli çəkin')).toBeNull()
+  })
+
+  it('on the website the photo step comes, as before', async () => {
+    choosePin()
+    expect(await screen.findByText('Referans şəkli çəkin')).toBeTruthy()
   })
 })

@@ -25,5 +25,12 @@ public enum FaceMatchStatus
     NoReference = 5,
 
     /// <summary>Comparison failed (bad reference, service error) — retry via re-check.</summary>
-    Error = 6
+    Error = 6,
+
+    /// <summary>
+    /// Deliberately not compared, now or later: the person has not agreed to it — refused, or not answered yet in the
+    /// iPhone app (the API's FaceConsent). A state of its own and not <see cref="NotChecked"/>, which everything downstream reads as «still to do»
+    /// — the recovery sweep queues those again ten minutes later. The photo is there for a manager to look at.
+    /// </summary>
+    Skipped = 7
 }

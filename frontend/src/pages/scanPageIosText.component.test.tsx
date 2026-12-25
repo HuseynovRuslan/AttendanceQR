@@ -26,6 +26,8 @@ const world = vi.hoisted(() => ({
   qrless: false,
   /** The accuracy of each position the phone gives, in the order it is asked; the last one repeats. */
   accuracies: [] as number[],
+  /** What the server answers a scan; by default it refuses it as too far away. */
+  answer: null as { status: number; data: unknown } | null,
 }))
 
 vi.mock('../api/client', async (original) => ({
@@ -33,7 +35,7 @@ vi.mock('../api/client', async (original) => ({
   getToken: () => JWT,
   apiRequest: vi.fn(async (path: string) =>
     path === '/api/attendance/scan'
-      ? { status: 400, data: { error: 'OutsideRadius', distanceMeters: 1800 } }
+      ? world.answer ?? { status: 400, data: { error: 'OutsideRadius', distanceMeters: 1800 } }
       : { status: 202, data: {} }),
 }))
 vi.mock('../api/attendance', async (original) => ({
@@ -98,7 +100,7 @@ function frontCamera() {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-03T12:26:00Z'))
-  Object.assign(world, { ios: false, qrless: false, accuracies: [ROUGH] })
+  Object.assign(world, { ios: false, qrless: false, accuracies: [ROUGH], answer: null })
   asked = 0
   try { window.localStorage.clear() } catch { /* ignore */ }
   localStorage.setItem('attendanceqr.device', 'd1')
@@ -187,5 +189,38 @@ describe('the card of a scan the server refused as too far, taken with an approx
     expect(cardNote()?.textContent).toBe(
       `Telefonda «dəqiq məkan» söndürülüb: ${CHROME_PATH} → «Dəqiq məkandan istifadə». Açıq havada gözləmək kömək etmir.`,
     )
+  })
+})
+
+describe('the card of a check-in made with a selfie: what it says about the face', () => {
+  /** The server's answer to a check-in; faceMatch left out is a server that did not get to say. */
+  async function checkIn(faceMatch?: string) {
+    world.qrless = true
+    world.accuracies = [15]
+    world.answer = { status: 200, data: { action: 'CheckIn', checkInAtUtc: '2026-12-03T12:26:00Z', faceMatch } }
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await seconds(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Giriş et' }))
+    await seconds(REFINE_MS / 1000 + 5)
+    expect(screen.getByText('Giriş qeydə alındı')).toBeTruthy()
+    return screen.getByText(/^Saat /).textContent ?? ''
+  }
+
+  it('without an agreement to compare: the photo is kept for the manager, and no check is promised — on any phone', async () => {
+    for (const ios of [true, false]) {
+      world.ios = ios
+      const line = await checkIn('Skipped')
+      expect(line).toContain('Şəkil rəhbər üçün saxlanıldı')
+      expect(line).not.toMatch(/üz/i)
+      cleanup()
+    }
+  })
+
+  it('a verdict that did not come yet is promised, in the iPhone app as on the web', async () => {
+    for (const ios of [true, false]) {
+      world.ios = ios
+      expect(await checkIn()).toContain('Üz sonra yoxlanacaq')
+      cleanup()
+    }
   })
 })

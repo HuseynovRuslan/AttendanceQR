@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { SubPageHeader } from '../components/SubPageHeader'
 import { isIosApp } from '../lib/host'
 
@@ -13,8 +14,13 @@ import { isIosApp } from '../lib/host'
  * privacy text is a second thing to keep true, and this one lost.
  *
  * So: everything here is either verifiable in this codebase or a link to the policy of record.
+ *
+ * The iPhone app has the photos compared only for somebody who agreed to it (FaceConsentGate, the server's FaceConsent),
+ * so there the notice says «if you agreed» and where to change that. In words that hold for either answer: this page
+ * must read right with no connection to ask which one it was.
  */
 export function PrivacyPage() {
+  const ios = isIosApp()
   return (
     <div className="min-h-screen bg-slate-50">
       <SubPageHeader title="Məlumatlarınız" />
@@ -27,12 +33,18 @@ export function PrivacyPage() {
           <List
             items={[
               ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
-              ['📸 Giriş şəkli', 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
+              ['📸 Giriş şəkli', ios
+                ? 'Skan anında çəkilən şəkil — girişi sizin etdiyinizi yoxlamaq üçün. Əvvəl saxlanılmış şəklinizlə yalnız razı olmusunuzsa müqayisə olunur; razı deyilsinizsə, ona rəhbəriniz baxır.'
+                : 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
               // A company switches the exit check on for itself — said with "if", for everyone, as the visits are.
-              ['📸 Çıxış şəkli', 'Yalnız şirkətiniz çıxışda üz yoxlamasından istifadə edirsə: çıxış skanı anında çəkilən şəkil. Çıxışı sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Kamera açılmasa belə çıxışınız qeydə alınır — şəklin niyə olmadığı rəhbərə göstərilir.'],
+              ['📸 Çıxış şəkli', ios
+                ? 'Yalnız şirkətiniz çıxış şəklindən istifadə edirsə: çıxış skanı anında çəkilən şəkil. Yalnız razı olmusunuzsa müqayisə olunur. Kamera açılmasa belə çıxışınız qeydə alınır — şəklin niyə olmadığı rəhbərə göstərilir.'
+                : 'Yalnız şirkətiniz çıxışda üz yoxlamasından istifadə edirsə: çıxış skanı anında çəkilən şəkil. Çıxışı sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Kamera açılmasa belə çıxışınız qeydə alınır — şəklin niyə olmadığı rəhbərə göstərilir.'],
               // A company switches visits on for itself, so the line says "if"; it is here for everyone because a
               // notice that changes with a company setting is one an employee cannot quote back.
-              ['🧭 Ziyarət qeydləri', 'Yalnız şirkətiniz «Ziyarət qeydləri»ndən istifadə edirsə və yalnız «Ziyarəti qeyd et» düyməsini basdığınız an: yeriniz, onun dəqiqliyi və həmin an çəkilən şəkil. Şəkil ziyarəti sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur. Saxta məkan proqramı aşkarlanarsa ziyarət qeyd olunmur. Ziyarətlər arasında yeriniz yığılmır.'],
+              ['🧭 Ziyarət qeydləri', 'Yalnız şirkətiniz «Ziyarət qeydləri»ndən istifadə edirsə və yalnız «Ziyarəti qeyd et» düyməsini basdığınız an: yeriniz, onun dəqiqliyi və həmin an çəkilən şəkil. '
+                + (ios ? 'Şəkil yalnız razı olmusunuzsa müqayisə olunur, razı deyilsinizsə, ona rəhbəriniz baxır.' : 'Şəkil ziyarəti sizin etdiyinizi yoxlamaq üçün etalon şəklinizlə müqayisə olunur.')
+                + ' Saxta məkan proqramı aşkarlanarsa ziyarət qeyd olunmur. Ziyarətlər arasında yeriniz yığılmır.'],
               // Listed separately from the check-in photo on purpose: this one is OPTIONAL, chosen by
               // the employee, and compared to nothing. Saying so is the difference between a notice
               // that describes the app and one that merely mentions photographs.
@@ -40,7 +52,7 @@ export function PrivacyPage() {
               ['🕒 İş vaxtı', 'Giriş-çıxış saatları, davamiyyət, icazə və məzuniyyət qeydləri, tətbiqi son açma vaxtınız.'],
               ['💼 İş məlumatları', 'Ad, vəzifə, filial, telefon, əməkhaqqı.'],
               // The iPhone app has no browser: the id is one the app keeps on the phone itself.
-              ['📱 Cihaz', `${isIosApp() ? 'Tətbiqin bu telefonda saxladığı identifikator' : 'Telefonunuzun brauzer identifikatoru'} — başqasının sizin yerinizə giriş etməsinin qarşısını almaq üçün.`],
+              ['📱 Cihaz', `${ios ? 'Tətbiqin bu telefonda saxladığı identifikator' : 'Telefonunuzun brauzer identifikatoru'} — başqasının sizin yerinizə giriş etməsinin qarşısını almaq üçün.`],
               ['🔑 PIN', 'Yalnız şifrələnmiş formada saxlanılır — açıq mətndə heç yerdə yoxdur.'],
               // Since 04.12.2026 (audit P1-5, owner's answer «Bəli, adsız»): the scan's timings and the app's errors.
               ['📊 Texniki ölçmə (adsız)', 'Skanın hər addımının müddəti, telefon modeli, internet növü və tətbiq xətaları — adınız, yeriniz və şəkliniz olmadan. Tətbiqi zəif telefonlarda sürətləndirmək üçün; 90 gün saxlanılır.'],
@@ -55,11 +67,22 @@ export function PrivacyPage() {
           </p>
           <p className="mt-2">
             Bundan əlavə, tətbiqin işləməsi üçün bir neçə texniki xidmət məlumatı emal edir — şəkillər{' '}
-            <b>Cloudflare R2</b>-də saxlanılır, üz müqayisəsi <b>AWS Rekognition</b> ilə aparılır,
+            <b>Cloudflare R2</b>-də saxlanılır,{' '}
+            {ios
+              ? <>üz müqayisəsi <b>yalnız razılığınızla</b> aparılır və bunun üçün şəkillər <b>Amazon</b>-un{' '}
+                  <b>Rekognition</b> xidmətinə göndərilir (razı deyilsinizsə, göndərilmir),</>
+              : <>üz müqayisəsi <b>AWS Rekognition</b> ilə aparılır,</>}{' '}
             bildirişlər <b>Web Push</b> ilə göndərilir, «Süni intellekt köməkçisi» çatının cavabları <b>OpenAI</b>{' '}
             vasitəsilə hazırlanır (çata yalnız yazdığınız mesaj və davamiyyət göstəriciləriniz gedir —
             şəkilləriniz getmir). Onlar məlumatı yalnız QRLog adından emal edir.
           </p>
+          {ios && (
+            <p className="mt-2">
+              Üz müqayisəsi ilə bağlı qərarınızı «Profil» →{' '}
+              <Link to="/menu/face-consent" className="font-semibold text-blue-600 underline underline-offset-2">«Üz müqayisəsi»</Link>{' '}
+              bölməsində istənilən vaxt dəyişə bilərsiniz.
+            </p>
+          )}
           <p className="mt-2">Məlumatlarınız reklam üçün istifadə olunmur və satılmır.</p>
         </Section>
 

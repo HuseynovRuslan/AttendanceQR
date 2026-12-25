@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { setInitialPin } from '../api/auth'
 import { setMyReferencePhoto } from '../api/attendance'
 import { useAuth } from '../auth/AuthContext'
+import { isIosApp } from '../lib/host'
 import { roleHome } from '../lib/jwt'
 
 /**
@@ -13,6 +14,8 @@ import { roleHome } from '../lib/jwt'
  * is skipped, as is an ADMIN, who is handed the panel rather than a camera (see AuthController).
  * When shown, the step is always skippable — the reference falls back to auto-seeding from the first
  * check-in selfie, so nothing about it is worth trapping somebody on this screen for.
+ * In the iPhone app the step does not exist: a reference photo is only for comparing, and there that question comes
+ * later, before the first selfie (FaceConsentGate) — which then becomes the reference of whoever agrees.
  */
 export function SetPinPage() {
   const { saveToken, mustChangePin, role } = useAuth()
@@ -65,7 +68,7 @@ export function SetPinPage() {
         // Only a brand-new account (no reference photo yet) enrols a selfie here. An existing employee
         // whose PIN was just reset already has one — sending them to re-shoot it would overwrite a good
         // baseline, so go straight home instead.
-        if (data.needsReferencePhoto) setPhase('photo')
+        if (data.needsReferencePhoto && !isIosApp()) setPhase('photo')
         else navigate(roleHome(role), { replace: true })
         return
       }

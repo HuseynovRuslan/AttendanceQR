@@ -1,5 +1,6 @@
-import { apiRequest } from './client'
+import { activeEmployeeId, apiRequest } from './client'
 import { rememberCompanyFeatures } from '../lib/companyFeatures'
+import { FACE_CONSENT_TEXT, rememberFaceConsent, type FaceConsentAnswer } from '../lib/faceConsent'
 import { type AttendanceReport } from './admin'
 
 /** POST /api/attendance/reason — attach a late-arrival ("late") or early-departure ("early") reason to
@@ -190,6 +191,10 @@ export interface MyProfile {
   avatarUpdatedAtUtc?: string | null
   /** True until the employee has accepted the data-processing notice — the app blocks until then. */
   consentRequired?: boolean
+  /** The employee's own answer on comparing their selfies by the face service, and the version of the text it has to be
+   *  given to (lib/faceConsent). Absent on an older server. */
+  faceConsent?: FaceConsentAnswer
+  faceConsentText?: number
   /** Check-ins this month whose photo showed no face — shown to the employee themselves. */
   unverifiedCheckIns?: number
   /** Whether the most recent check-in was one of them; the scan screen warns before the camera opens. */
@@ -212,6 +217,19 @@ export function acceptConsent() {
   })
 }
 
+/** The answer on face comparison, given or changed (POST /api/attendance/me/face-consent). Kept on the phone only once
+ *  the server has it. */
+export async function answerFaceConsent(agree: boolean, options: OwnerOption = {}) {
+  const owner = options.asOwner ?? activeEmployeeId()
+  const r = await apiRequest<{ faceConsent: FaceConsentAnswer } | { error: string }>('/api/attendance/me/face-consent', {
+    method: 'POST',
+    body: { agree, textVersion: FACE_CONSENT_TEXT },
+    ...asOwnerOf(options),
+  })
+  if (r.status === 200) rememberFaceConsent(owner, { faceConsent: agree ? 'agreed' : 'refused' })
+  return r
+}
+
 /** GET /api/attendance/me/profile — the caller's own name/location for the home greeting + menu. */
 export function getMyProfile(
   /** Ask about a SAVED PROFILE rather than the active session — used when adding one, whose name is
@@ -223,11 +241,14 @@ export function getMyProfile(
   const request = apiRequest<MyProfile>('/api/attendance/me/profile', token ? { token } : asOwnerOf(options))
   // The active session's answer is what the app shows from; a saved profile's (token given) is somebody else's.
   // Asked as an owner, the features are kept under that owner — the answer is theirs, whoever is active by then.
-  if (!token)
+  if (!token) {
+    const owner = options.asOwner ?? activeEmployeeId()
     void request.then((r) => {
+      if (r.status === 200 && r.data && 'fullName' in r.data) rememberFaceConsent(owner, r.data)
       if (r.status === 200 && r.data && Array.isArray(r.data.features))
         rememberCompanyFeatures(r.data.features, options.asOwner ?? undefined)
     }).catch(() => {})
+  }
   return request
 }
 
