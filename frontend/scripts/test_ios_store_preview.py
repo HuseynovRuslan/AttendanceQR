@@ -175,6 +175,8 @@ class Compilation(unittest.TestCase):
 
         def read(path):
             path = Path(path)
+            if path.is_relative_to('node_modules/@capacitor'):
+                return b'{"version": "8.4.2"}'  # CI runs these tests before it installs the packages.
             if not path.is_absolute() and path.is_relative_to(real_target / 'public') \
                     or path in (real_target / 'capacitor.config.json', real_target / 'config.xml'):
                 path = self.target / path.relative_to(real_target)
@@ -201,6 +203,8 @@ class Compilation(unittest.TestCase):
         if command[-1] == 'build':
             root = Path(command[command.index('-project') + 1]).parents[2]
             source = root / ci.TARGET
+            self.staged = {'root': root, 'lock': (root / gate.LOCK).read_bytes(),
+                           'launch': (root / ci.IOS / ci.LAUNCH).read_bytes()}
             app = self.built / 'App.app'
             shutil.copytree(source / 'public', app / 'public')
             for name in ('config.xml', 'capacitor.config.json', 'PrivacyInfo.xcprivacy'):
@@ -239,6 +243,9 @@ class Compilation(unittest.TestCase):
         for _, command, _ in xcode:
             self.assertIn('CODE_SIGNING_ALLOWED=NO', command)
             self.assertFalse({'archive', '-exportArchive', '-allowProvisioningUpdates'} & set(command))
+        # What Xcode was given: the launch screen of the release and the lock for this very folder.
+        self.assertEqual(self.staged['launch'], preview.release_launch((ci.IOS / ci.LAUNCH).read_bytes()))
+        self.assertEqual(self.staged['lock'], preview.staged_lock(gate.LOCK.read_bytes(), self.staged['root']))
         self.assertFalse(list(self.temp.glob('appstore-preview-*')))
 
     def test_wrong_products(self):
@@ -247,24 +254,27 @@ class Compilation(unittest.TestCase):
                 (app / name).parent.mkdir(parents=True, exist_ok=True)
                 (app / name).write_bytes(data)
             return edit
-        for name, info, edit in (
-                ('test identity', {'CFBundleIdentifier': ci.APP_ID}, None),
-                ('test name', {'CFBundleDisplayName': ci.APP_NAME}, None),
-                ('internal only', {'TFInternalTestingOnly': True}, None),
-                ('iPad orientation', {'UISupportedInterfaceOrientations~ipad': ci.PORTRAIT}, None),
-                ('microphone', {'NSMicrophoneUsageDescription': 'x'}, None),
-                ('background location', {'UIBackgroundModes': ['location']}, None),
-                ('encryption', {'ITSAppUsesNonExemptEncryption': True}, None),
-                ('signature', {}, write('_CodeSignature/CodeResources')),
-                ('profile', {}, write('embedded.mobileprovision')),
-                ('test server', {}, write('public/extra.txt', b'https://api-test.qrlog.az')),
-                ('winter start', {}, write('public/' + ci.INTRO)),
+        # The message is checked too: any other refusal would hide that a rule is missing.
+        for message, info, edit in (
+                ('built release identity', {'CFBundleIdentifier': ci.APP_ID}, None),
+                ('built release identity', {'CFBundleDisplayName': ci.APP_NAME}, None),
+                ('built release identity', {'TFInternalTestingOnly': True}, None),
+                ('portrait only', {'UISupportedInterfaceOrientations~ipad': ci.PORTRAIT}, None),
+                ('microphone or background', {'NSMicrophoneUsageDescription': 'x'}, None),
+                ('microphone or background', {'UIBackgroundModes': ['location']}, None),
+                ('permission or presentation', {'ITSAppUsesNonExemptEncryption': True}, None),
+                ('Signing output', {}, write('_CodeSignature/CodeResources')),
+                ('Signing output', {}, write('embedded.mobileprovision')),
+                ('test or private data', {}, write('public/extra.txt', b'https://api-test.qrlog.az')),
+                ('test or private data', {}, write('public/' + ci.INTRO)),
+                ('Release resources changed', {}, write('public/extra.txt')),
                 ('Cordova settings', {}, write('config.xml')),
-                ('no icon', {}, lambda app: (app / 'Assets.car').unlink()),
-                ('no SDK manifest', {}, lambda app: shutil.rmtree(app / 'Frameworks/Cordova.framework')),
+                ('Missing file: Assets.car', {}, lambda app: (app / 'Assets.car').unlink()),
+                ('launch screen', {}, lambda app: (app / 'Base.lproj/LaunchScreen.storyboardc').rmdir()),
+                ('Cordova SDK', {}, lambda app: shutil.rmtree(app / 'Frameworks/Cordova.framework')),
                 ('privacy manifest', {}, write('PrivacyInfo.xcprivacy', plistlib.dumps({})))):
             self.info, self.app_edit = info, edit
-            with self.subTest(name=name), self.assertRaises(SystemExit):
+            with self.subTest(message=message, info=info), self.assertRaisesRegex(SystemExit, message):
                 self.check()
 
     def test_a_changed_lock_is_refused(self):
