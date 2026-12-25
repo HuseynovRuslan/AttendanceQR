@@ -7,11 +7,12 @@ using Xunit;
 namespace AttendanceQR.Application.Tests.Leaves;
 
 /// <summary>
-/// HR Faza 0D, G3 and G3b over HTTP: the type of a leave request as a client sends it, through MVC's own JSON reading and
-/// [ApiController]'s 400, on both desks (<see cref="LeaveHttpHost"/>). One type is filed; a comma list of names is
-/// refused with the 400 an unknown name has always had (SingleLeaveTypeConverter); a number the enum does not name is
-/// refused by the desk with «LeaveTypeInvalid». Nothing refused writes a leave, an audit row or a rebuild note, or asks
-/// for a rebuild. The day is in the past on purpose: a request that got through would have left all four.
+/// HR Faza 0D, G3, G3b and G3c over HTTP: the type of a leave request as a client sends it, through MVC's own JSON
+/// reading and [ApiController]'s 400, on both desks (<see cref="LeaveHttpHost"/>). One type is filed; a comma list of
+/// names is refused with the 400 an unknown name has always had (SingleLeaveTypeConverter); a request with no type at all
+/// is refused with MVC's 400 too (the field is required); a number the enum does not name is refused by the desk with
+/// «LeaveTypeInvalid». Nothing refused writes a leave, an audit row or a rebuild note, or asks for a rebuild. The day is
+/// in the past on purpose: a request that got through would have left all four.
 /// </summary>
 public class LeaveTypeHttpTests
 {
@@ -167,21 +168,43 @@ public class LeaveTypeHttpTests
     }
 
     [Theory]
-    [Trait("Category", "KnownGap")]
     [InlineData("admin")]
     [InlineData("manager")]
-    public async Task G3c_a_request_with_no_type_at_all_is_filed_as_vacation(string desk)
+    public async Task G3c_a_request_with_no_type_at_all_is_refused_with_a_400_and_writes_nothing(string desk)
     {
-        // Found in 0D, not fixed: a request without "type" is read with the field's default, 0 — Vacation — and filed as
-        // one, on both desks. No screen sends such a request (frontend/src/api/leaves.ts always sends the type), and a
-        // converter never runs for a field that is not there; refusing it needs the field to be required or nullable.
+        // Was filed as Vacation (found in 0D): a field that is not there was read as its default, 0. The type is now
+        // required (LeaveRecordRequest), and MVC answers its absence as it answers any body it cannot read.
         using var w = new LeaveWorld();
 
         var answer = await FileAsync(w, desk, type: null);
 
+        Assert.Equal(400, answer.Status);
+        Assert.Equal("application/problem+json", answer.ContentType?.MediaType);
+        // MVC's answer for a body it cannot read; the error sits on "$" (the whole body), not on "$.type".
+        Assert.Equal(
+            """{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"$":["JSON deserialization for type 'AttendanceQR.Api.Contracts.LeaveRecordRequest' was missing required properties including: 'type'."],"request":["The request field is required."]},"traceId":"#"}""",
+            Shape(answer.Body));
+        AssertNothingWritten(w);
+    }
+
+    [Theory]
+    [InlineData("admin", "Type")]
+    [InlineData("admin", "TYPE")]
+    [InlineData("manager", "Type")]
+    [InlineData("manager", "TYPE")]
+    public async Task The_type_is_found_whatever_the_case_of_its_field_name_as_before(string desk, string field)
+    {
+        // Required means present under any spelling MVC has always matched (its JSON reads field names case-blind).
+        using var w = new LeaveWorld();
+        await using var host = await LeaveHttpHost.StartAsync(t => w.Context(t), w.Summaries, w.Options);
+        var body = Body(w, "\"Rest\"").Replace("\"type\":", $"\"{field}\":", StringComparison.Ordinal);
+
+        var answer = desk == "admin"
+            ? await host.PostAsync("/api/admin/leaves", body, w.Admin, EmployeeRole.Admin, LeaveWorld.TenantA)
+            : await host.PostAsync("/api/manager/leaves", body, w.Manager, EmployeeRole.Manager, LeaveWorld.TenantA);
+
         Assert.Equal(200, answer.Status);
-        Assert.Equal("Vacation", JsonDocument.Parse(answer.Body).RootElement.GetProperty("type").GetString());
-        Assert.Equal(LeaveType.Vacation, Assert.Single(w.AllLeaves()).Type);
+        Assert.Equal(LeaveType.Rest, Assert.Single(w.AllLeaves()).Type);
     }
 
     // ─── the host is the API ─────────────────────────────────────────────────────────────────────────

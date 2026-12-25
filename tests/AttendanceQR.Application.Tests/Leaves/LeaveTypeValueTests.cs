@@ -16,6 +16,8 @@ namespace AttendanceQR.Application.Tests.Leaves;
 /// G3b: the same converter read a comma list of names as their combination. The request's type now has a converter of
 /// its own (SingleLeaveTypeConverter) that refuses a comma list and leaves everything else to the API's converter. The
 /// same requests over HTTP, with MVC's real answers, are LeaveTypeHttpTests.
+///
+/// G3c: a request with no type at all was read as Vacation (0), the field's default. The field is now required.
 /// </summary>
 public class LeaveTypeValueTests
 {
@@ -100,14 +102,18 @@ public class LeaveTypeValueTests
     }
 
     [Fact]
-    [Trait("Category", "KnownGap")]
-    public void G3c_a_request_with_no_type_at_all_is_read_as_vacation()
+    public void G3c_a_request_with_no_type_at_all_does_not_bind()
     {
-        // Found in 0D, not fixed: a converter never runs for a field that is not there, so a request without "type" gets
-        // the field's default, 0 — Vacation — and both desks file it (LeaveTypeHttpTests). No screen sends one.
+        // Was read as the field's default, 0 — Vacation — and filed as one on both desks (found in 0D). A converter never
+        // runs for a field that is not there, so the field is required instead; MVC answers it as any body it cannot read
+        // (LeaveTypeHttpTests).
         var json = $$"""{"employeeId":"{{Guid.Empty}}","fromDate":"2031-03-10","toDate":"2031-03-10","note":null}""";
 
-        Assert.Equal(LeaveType.Vacation, Read(json).Type);
+        var refused = Assert.ThrowsAny<JsonException>(() => Read(json));
+        Assert.Contains("'type'", refused.Message, StringComparison.Ordinal);
+        // Required under its own settings too, whatever the global ones hold.
+        Assert.ThrowsAny<JsonException>(() =>
+            JsonSerializer.Deserialize<LeaveRecordRequest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 
     // ─── what the desks do with it ───────────────────────────────────────────────────────────────────

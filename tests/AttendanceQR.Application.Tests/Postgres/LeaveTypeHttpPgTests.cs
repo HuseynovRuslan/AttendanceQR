@@ -10,9 +10,10 @@ using Xunit;
 namespace AttendanceQR.Application.Tests.Postgres;
 
 /// <summary>
-/// HR Faza 0D, G3 and G3b end to end on the real schema: a leave request over HTTP (<see cref="LeaveHttpHost"/>) into
-/// PostgreSQL, on both desks. A comma list of names and an undefined number are refused with nothing in the leave table,
-/// the audit or the rebuild notes and no lock left held; one name, in any case, is filed once with one audit row.
+/// HR Faza 0D, G3, G3b and G3c end to end on the real schema: a leave request over HTTP (<see cref="LeaveHttpHost"/>) into
+/// PostgreSQL, on both desks. A comma list of names, an undefined number and a request with no type are refused with
+/// nothing in the leave table, the audit or the rebuild notes and no lock left held; one name, in any case, is filed once
+/// with one audit row.
 /// </summary>
 public class LeaveTypeHttpPgTests
 {
@@ -72,24 +73,27 @@ public class LeaveTypeHttpPgTests
     [PgTheory]
     [InlineData("admin")]
     [InlineData("manager")]
-    public async Task Over_http_a_comma_list_and_an_undefined_number_write_nothing_and_one_name_files_once(string desk)
+    public async Task Over_http_a_comma_list_an_undefined_number_and_no_type_write_nothing_and_one_name_files_once(string desk)
     {
         await using var pg = await PgDatabase.CreateAsync();
         var w = await SeedAsync(pg);
         var summaries = new RecordingSummaries();
         await using var host = await LeaveHttpHost.StartAsync(_ => Context(pg), summaries, new AppOptions { TimeZone = "Asia/Baku" });
         var day = LeaveWorld.Today.AddDays(-3).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        Task<LeaveHttpHost.Answer> File(string type) => desk == "admin"
+        Task<LeaveHttpHost.Answer> File(string? type) => desk == "admin"
             ? host.PostAsync("/api/admin/leaves", Body(type), w.Admin, EmployeeRole.Admin, TenantId)
             : host.PostAsync("/api/manager/leaves", Body(type), w.Manager, EmployeeRole.Manager, TenantId);
-        string Body(string type) =>
-            $$"""{"employeeId":"{{w.Staff}}","employeeIds":["{{w.Staff}}"],"fromDate":"{{day}}","toDate":"{{day}}","type":{{type}},"note":null}""";
+        string Body(string? type) =>
+            $$"""{"employeeId":"{{w.Staff}}","employeeIds":["{{w.Staff}}"],"fromDate":"{{day}}","toDate":"{{day}}"{{(type is null ? "" : $",\"type\":{type}")}},"note":null}""";
 
         var list = await File("\"Sick, Rest\"");
         var undefined = await File("\"99\"");
+        var none = await File(null); // G3c: was filed as Vacation
 
         Assert.Equal((400, "application/problem+json"), (list.Status, list.ContentType?.MediaType));
         Assert.Equal((400, """{"error":"LeaveTypeInvalid"}"""), (undefined.Status, undefined.Body));
+        Assert.Equal((400, "application/problem+json"), (none.Status, none.ContentType?.MediaType));
+        Assert.Contains("missing required properties including: 'type'", none.Body, StringComparison.Ordinal);
         var refused = await StateAsync(pg);
         Assert.Empty(refused.Leaves);
         Assert.Empty(refused.Audit);
