@@ -22,6 +22,9 @@ const IDENTIFIER_ID = 'forgot-pin-identifier'
  * can't verify (different phone, camera off, face doesn't match), it falls back to filing a request in
  * the admin queue — so nobody is left stuck either way.
  *
+ * The iPhone app has no face step (owner's decision, 23.12.2026): it files the request straight away. Nobody has
+ * signed in yet at this point, so there is no one whose agreement to a face comparison could be on record.
+ *
  * The rule this screen lives by: EVERY state must offer a way forward. It is reached only by people who
  * are already locked out, usually on a building site with one bar of signal, and it runs as an installed
  * PWA — there is no browser back button. A spinner with no buttons, a button whose failure is invisible,
@@ -35,8 +38,6 @@ type Phase = 'ask' | 'camera' | 'checking' | 'success' | 'failed' | 'unreachable
  * never «tənzimləmələr» — that is the admin panel's own nav label, not a menu on anybody's phone.
  */
 function cameraPermissionPath(): string {
-  // The iPhone app: no address bar and no Safari — the permission is the app's own.
-  if (isIosApp()) return 'Ayarlar → QRLog → «Kamera»nı açın, sonra tətbiqə qayıdın.'
   switch (platform()) {
     case 'ios':
       return 'Ünvan sətrindəki «ᴀA» işarəsinə basın → «Vebsayt Ayarları» → «Kamera» → «İcazə ver». Alınmasa: Ayarlar → Safari → Kamera → «İcazə ver».'
@@ -53,6 +54,7 @@ export function ForgotPinPage() {
   const prefilled = (location.state as { identifier?: string } | null)?.identifier ?? ''
   const prefilledIsEmail = prefilled.includes('@')
 
+  const requestOnly = isIosApp()
   const [phase, setPhase] = useState<Phase>('ask')
   // Server (forgot-pin, check, verify) hesabı login kimi telefon VƏ YA e-poçtla tapır, ona görə hər ikisi
   // mümkündür. Dəyərlər ayrı saxlanılır ki, seçim dəyişəndə yazılan itməsin.
@@ -167,14 +169,14 @@ export function ForgotPinPage() {
         )
         return
       }
-      // Anything else — a server hiccup, a rate limit — is not a reason to block a locked-out person:
-      // carry on to the camera, where a real account still verifies.
-      setPhase('camera')
     } catch {
-      setPhase('camera')
+      // Not a reason to block a locked-out person, and neither is a server hiccup or a rate limit: carry on to
+      // the next step, where a real account still gets through.
     } finally {
       setBusy(false)
     }
+    if (requestOnly) await sendAdminRequest()
+    else setPhase('camera')
   }
 
   function retryPhoto() {
@@ -281,7 +283,9 @@ export function ForgotPinPage() {
             PIN-i unutdum
           </h1>
           <p className="auth-sub auth-rise" style={riseOrder(3)}>
-            Telefon nömrənizi yazın, sonra üzünüzü təsdiqləyin — yeni PIN dərhal veriləcək.
+            {requestOnly
+              ? 'Telefon nömrənizi yazın. PIN-inizi sıfırlamaq üçün rəhbərinizə sorğu göndəriləcək.'
+              : 'Telefon nömrənizi yazın, sonra üzünüzü təsdiqləyin — yeni PIN dərhal veriləcək.'}
           </p>
           <form
             noValidate
@@ -319,7 +323,9 @@ export function ForgotPinPage() {
               {errorNote}
               <button type="submit" disabled={busy} className="btn btn-primary btn-bl btn-lg">
                 {busy && <span className="auth-spinner" aria-hidden="true" />}
-                {busy ? 'Yoxlanılır…' : 'Davam et'}
+                {requestOnly
+                  ? busy ? 'Göndərilir…' : 'Rəhbərə sorğu göndər'
+                  : busy ? 'Yoxlanılır…' : 'Davam et'}
               </button>
             </div>
           </form>
@@ -440,9 +446,8 @@ export function ForgotPinPage() {
             <div role="alert" className="fb fp-warn fp-gap">
               <div>
                 <p>
-                  {isIosApp()
-                    ? 'Kameraya icazə verilməyib. Aşağıdakı ayarı açın, sonra tətbiqə qayıdıb yenidən cəhd edin.'
-                    : 'Kameraya icazə verilməyib. Brauzerin ünvan sətrindəki kamera ikonuna basıb icazə verin, sonra səhifəni yeniləyin.'}
+                  Kameraya icazə verilməyib. Brauzerin ünvan sətrindəki kamera ikonuna basıb icazə verin, sonra
+                  səhifəni yeniləyin.
                 </p>
                 {platform() !== 'other' && <p className="fp-warn__path">{cameraPermissionPath()}</p>}
               </div>

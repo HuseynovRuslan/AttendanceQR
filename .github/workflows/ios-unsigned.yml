@@ -59,7 +59,8 @@ jobs:
           node -e "
             import('vitest/node').then(async ({startVitest}) => {
               const tests = ['scripts/', 'src/lib/iosApp.test.ts', 'src/appRoutesIos.component.test.tsx',
-                             'src/pages/iosLogin.component.test.tsx', 'src/pages/helpChatIos.component.test.tsx']
+                             'src/pages/iosLogin.component.test.tsx', 'src/pages/helpChatIos.component.test.tsx',
+                             'src/pages/forgotPinIos.component.test.tsx']
               const ctx = await startVitest('test', tests, {run: true, watch: false, maxWorkers: 1}, {envDir: false})
               await ctx.close()
             })
