@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -53,11 +54,14 @@ public class ScanHandlerTests
         public SummaryRebuildQueue Rebuilds { get; } = new();
         private readonly IQrTokenService _qr;
 
+        /// <param name="nowUtc">The instant the scan reads as the server's now. Null: the real clock, as every caller but
+        /// the hour-pinned ones has.</param>
         public Harness(
             TimeOnly? shiftStart = null,
             TimeOnly? shiftEnd = null,
             IFaceMatchService? face = null,
-            bool exemptExpiredPoster = false)
+            bool exemptExpiredPoster = false,
+            DateTime? nowUtc = null)
         {
             var tenant = new TenantContext();
             tenant.Resolve(TenantId);
@@ -93,7 +97,7 @@ public class ScanHandlerTests
                 LocationId = LocationId,
                 Role = EmployeeRole.Employee,
                 IsActive = true,
-                ActivatedAtUtc = DateTime.UtcNow,
+                ActivatedAtUtc = nowUtc ?? DateTime.UtcNow,
                 PasswordHash = "x",
             });
             Db.SaveChanges();
@@ -120,7 +124,8 @@ public class ScanHandlerTests
                 new AppOptions { TimeZone = "Asia/Baku" },
                 new MemoryCache(new MemoryCacheOptions()),
                 NullLogger<AttendanceController>.Instance,
-                Rebuilds)
+                Rebuilds,
+                clock: nowUtc is DateTime pinned ? new FixedClock(pinned) : null)
             {
                 ControllerContext = new ControllerContext { HttpContext = HttpContextFor(EmployeeId) },
             };
@@ -149,6 +154,11 @@ public class ScanHandlerTests
         }
 
         public void Dispose() => Db.Dispose();
+    }
+
+    private sealed class FixedClock(DateTime utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
     }
 
     // --- the checks anti-fraud depends on -----------------------------------
@@ -502,23 +512,32 @@ public class ScanHandlerTests
 
     // --- offline clock trust window -----------------------------------------
 
-    [Fact]
-    public async Task An_offline_scan_from_last_week_is_recorded_on_its_own_day_and_the_day_rebuilt()
+    [Theory]
+    // When the phone TOOK the scan, and the company day that moment belongs to. Synced a week later. From 00:00 to 04:00
+    // Baku the UTC calendar is still on the day before — the hours this used to fail in, when it expected the UTC date.
+    [InlineData("2026-12-10T19:59:00Z", "2026-12-10")] // 23:59 Baku
+    [InlineData("2026-12-10T20:00:00Z", "2026-12-11")] // 00:00 Baku — UTC still 10.12
+    [InlineData("2026-12-10T23:59:00Z", "2026-12-11")] // 03:59 Baku — UTC still 10.12
+    [InlineData("2026-12-11T00:00:00Z", "2026-12-11")] // 04:00 Baku — the calendars agree again
+    [InlineData("2026-12-11T08:00:00Z", "2026-12-11")] // 12:00 Baku
+    public async Task An_offline_scan_from_last_week_is_recorded_on_its_own_day_and_the_day_rebuilt(string takenUtc, string companyDay)
     {
         // The owner, 2026-09-18: an offline scan is never lost. It used to be refused past eighteen
         // hours — a phone off for the weekend lost Friday. Now it lands on the day it was TAKEN, never
         // today, and that day's stored summary is rebuilt so the tabel and payroll see it.
-        using var h = new Harness();
-        var lastWeek = DateTime.UtcNow.AddDays(-7);
+        var taken = DateTime.Parse(takenUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        var expected = DateOnly.ParseExact(companyDay, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        using var h = new Harness(nowUtc: taken.AddDays(7));
 
-        var result = await h.Controller.Scan(h.Scan(offline: true, clientScanId: Guid.NewGuid(), clientTs: lastWeek));
+        var result = await h.Controller.Scan(h.Scan(offline: true, clientScanId: Guid.NewGuid(), clientTs: taken));
 
         Assert.Null(Error(result));
         var day = await h.Db.AttendanceRecords.SingleAsync();
-        Assert.Equal(DateOnly.FromDateTime(lastWeek), day.AttendanceDate);
+        Assert.Equal(expected, day.AttendanceDate);
+        Assert.Equal(taken, day.CheckInAtUtc);
         Assert.True(day.WasOffline);
         Assert.Contains(h.Rebuilds.TakeSettled(TimeSpan.Zero, DateTime.UtcNow.AddSeconds(1)),
-            r => r.Date == day.AttendanceDate);
+            r => r.Date == expected);
     }
 
     [Fact]

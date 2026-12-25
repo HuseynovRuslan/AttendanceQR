@@ -68,8 +68,9 @@ public partial class AdminAttendanceController : ControllerBase
     public async Task<IActionResult> Open()
     {
         // The company day — the same one the scan stamps onto AttendanceDate. It was the UTC day on
-        // both sides until 02.10.2026; see AttendanceController.Scan for the night that changed it.
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _timeZone));
+        // both sides until 02.10.2026; see AttendanceController.Scan for the night that changed it. Read from _clock
+        // (TimeProvider.System in production, the same instant) so a test can pin the hour the two calendars differ.
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(_clock.GetUtcNow().UtcDateTime, _timeZone));
 
         // A manager sees their own branches; an admin sees the company. Without this the list was
         // tenant-wide for whoever could reach it, and the 500-row cap would have quietly hidden a

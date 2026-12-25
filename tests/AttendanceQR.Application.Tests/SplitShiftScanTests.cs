@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Threading.Channels;
 using AttendanceQR.Api.Contracts;
@@ -50,6 +51,10 @@ public class SplitShiftScanTests
         public Guid LocationId { get; } = Guid.NewGuid();
         private readonly IQrTokenService _qr;
 
+        /// <summary>The instant the harness builds the day around — the pinned one, or the real clock's when the
+        /// harness was made. The seeds and the endpoint read the same one.</summary>
+        public DateTime Now { get; }
+
         /// <summary>
         /// A clock the test pins. TimeProvider.System is what production gets, so pinning changes
         /// nothing about the endpoint — it only stops the RESULT depending on the hour the suite
@@ -68,6 +73,7 @@ public class SplitShiftScanTests
         /// every existing caller behaves exactly as before.</param>
         public Harness(bool secondWindow, DateTime? nowUtc = null)
         {
+            Now = nowUtc ?? DateTime.UtcNow;
             var tenant = new TenantContext();
             tenant.Resolve(TenantId);
             Db = new AppDbContext(
@@ -92,7 +98,7 @@ public class SplitShiftScanTests
                 // Anchored on the clock the endpoint will read, so the test says the same thing at
                 // nine in the morning as at midnight.
                 var nowLocal = TimeOnly.FromDateTime(
-                    TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Asia/Baku")));
+                    TimeZoneInfo.ConvertTimeFromUtc(Now, TimeZoneInfo.FindSystemTimeZoneById("Asia/Baku")));
                 scheduleId = Guid.NewGuid();
                 Db.Schedules.Add(new Schedule
                 {
@@ -110,7 +116,7 @@ public class SplitShiftScanTests
                 Id = EmployeeId, TenantId = TenantId, FullName = "Əlavə Qüvvə",
                 Email = "eq@baki.local", LocationId = LocationId, ScheduleId = scheduleId,
                 Role = EmployeeRole.Employee, IsActive = true,
-                ActivatedAtUtc = DateTime.UtcNow, PasswordHash = "x",
+                ActivatedAtUtc = Now, PasswordHash = "x",
             });
             Db.SaveChanges();
 
@@ -146,11 +152,11 @@ public class SplitShiftScanTests
         {
             await Controller.Scan(Scan());
             var first = await Db.AttendanceRecords.FirstAsync();
-            first.CheckInAtUtc = DateTime.UtcNow.AddHours(-9);
+            first.CheckInAtUtc = Now.AddHours(-9);
             await Db.SaveChangesAsync();
             await Controller.Scan(Scan());
             var closed = await Db.AttendanceRecords.FirstAsync();
-            closed.CheckOutAtUtc = DateTime.UtcNow.AddHours(-5);   // long enough ago to be no double-tap
+            closed.CheckOutAtUtc = Now.AddHours(-5);   // long enough ago to be no double-tap
             await Db.SaveChangesAsync();
         }
 
@@ -354,21 +360,21 @@ public class SplitShiftScanTests
     // The server could already reopen a day a field visit closed, and in a month nobody reached it: the
     // phone read «checked out» as «finished» and hid the button. These pin the answer it now asks for.
 
-    /// <summary>/me/today files by the Baku date, Scan by the UTC one; for four hours after midnight
-    /// they differ and the endpoint deliberately answers false. A run in that window says nothing.</summary>
-    private static bool DatesAgree()
-    {
-        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Asia/Baku"));
-        return DateOnly.FromDateTime(local) == DateOnly.FromDateTime(DateTime.UtcNow);
-    }
+    // These three used to return early for the four hours after Baku midnight, when the UTC date differed: /me/today
+    // filed by the Baku date and Scan by the UTC one. Scan files by the Baku date too since 02.10.2026, so they run
+    // whatever the hour — pinned to one where the calendars differ and one where they agree.
+
+    private static DateTime Utc(string instant) =>
+        DateTime.Parse(instant, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
     private static AttendanceRecordDto? Today(IActionResult r) => (r as OkObjectResult)?.Value as AttendanceRecordDto;
 
-    [Fact]
-    public async Task Today_tells_the_phone_a_field_closed_day_takes_another_scan()
+    [Theory]
+    [InlineData("2026-12-17T23:59:00Z")] // 03:59 Baku, 18.12 — UTC still 17.12
+    [InlineData("2026-12-18T08:00:00Z")] // 12:00 Baku
+    public async Task Today_tells_the_phone_a_field_closed_day_takes_another_scan(string nowUtc)
     {
-        if (!DatesAgree()) return;
-        using var h = new Harness(secondWindow: false);
+        using var h = new Harness(secondWindow: false, nowUtc: Utc(nowUtc));
         await h.CompleteFirstBlockAsync();
         var morning = await h.Db.AttendanceRecords.FirstAsync();
         morning.ClosedByFieldVisitId = Guid.NewGuid();
@@ -392,23 +398,25 @@ public class SplitShiftScanTests
         Assert.False(today!.MayScanAgain);
     }
 
-    [Fact]
-    public async Task Today_offers_the_split_shift_its_second_window()
+    [Theory]
+    [InlineData("2026-12-17T23:59:00Z")] // 03:59 Baku, 18.12 — UTC still 17.12
+    [InlineData("2026-12-18T08:00:00Z")] // 12:00 Baku
+    public async Task Today_offers_the_split_shift_its_second_window(string nowUtc)
     {
-        if (!DatesAgree()) return;
-        using var h = new Harness(secondWindow: true);
+        using var h = new Harness(secondWindow: true, nowUtc: Utc(nowUtc));
         await h.CompleteFirstBlockAsync();
 
         Assert.True(Today(await h.Controller.MyToday())!.MayScanAgain);
     }
 
-    [Fact]
-    public async Task Today_returns_the_open_stretch_not_the_closed_morning()
+    [Theory]
+    [InlineData("2026-12-17T23:59:00Z")] // 03:59 Baku, 18.12 — UTC still 17.12
+    [InlineData("2026-12-18T08:00:00Z")] // 12:00 Baku
+    public async Task Today_returns_the_open_stretch_not_the_closed_morning(string nowUtc)
     {
         // Two rows on one date. Unordered, the lookup could hand back the closed morning while the
         // afternoon was open, and the phone showed a finished day to somebody still at work.
-        if (!DatesAgree()) return;
-        using var h = new Harness(secondWindow: false);
+        using var h = new Harness(secondWindow: false, nowUtc: Utc(nowUtc));
         await h.CompleteFirstBlockAsync();
         var morning = await h.Db.AttendanceRecords.FirstAsync();
         morning.ClosedByFieldVisitId = Guid.NewGuid();
