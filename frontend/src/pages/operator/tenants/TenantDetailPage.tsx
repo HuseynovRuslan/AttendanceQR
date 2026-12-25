@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
+  NON_PAYING_PLAN,
   getSuperTenantDetail,
   getTenantEmployees,
   getTenantLocations,
@@ -526,7 +527,7 @@ function SettingsTab({ t, actions, onFeaturesChanged }: { t: SuperTenantDetail; 
           <div><span>Plan</span><span>{t.plan ?? '—'}</span></div>
           <div><span>Maks. işçi</span><span>{t.maxEmployees ?? 'limitsiz'}</span></div>
           <div><span>Maks. filial</span><span>{t.maxLocations ?? 'limitsiz'}</span></div>
-          <div><span>Aylıq qiymət</span><span>{t.monthlyPriceOverride != null ? formatMoney(t.monthlyPriceOverride) : 'Pilləli tarif'}</span></div>
+          <div><span>Aylıq qiymət</span><span>{t.monthlyPriceOverride != null ? formatMoney(t.monthlyPriceOverride) : t.plan === NON_PAYING_PLAN ? 'Hələ ödəniş etmir' : 'Pilləli tarif'}</span></div>
           <div><span>Demo</span><span>{t.trialEndsAtUtc ? `${fmtDate(t.trialEndsAtUtc.slice(0, 10))} tarixinədək` : '—'}</span></div>
           <div><span>Bağlı funksiyalar</span><span>{t.disabledFeatures.length === 0 ? 'Yoxdur' : t.disabledFeatures.join(', ')}</span></div>
         </div>

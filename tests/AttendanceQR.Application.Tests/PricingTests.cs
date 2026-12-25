@@ -74,10 +74,10 @@ public class PricingTests
     // --- A package the operator chose (Tenant.Plan) ---------------------------------------------------------
 
     [Fact]
-    public void The_packages_are_qrlog_az_s_four_and_the_special_offer()
+    public void The_packages_are_qrlog_az_s_four_the_special_offer_and_not_paying_yet()
     {
         Assert.Equal(
-            new[] { "Start:4.0:True", "Biznes:3.5:True", "Korporativ:3.0:True", "Enterprise:3.0:True", "Xüsusi:0.99:False" },
+            new[] { "Start:4.0:True", "Biznes:3.5:True", "Korporativ:3.0:True", "Enterprise:3.0:True", "Xüsusi:0.99:False", "Ödənişsiz:0:False" },
             Pricing.Packages.Select(p => FormattableString.Invariant($"{p.Name}:{p.RatePerEmployee}:{p.ChargesLocations}")));
     }
 
@@ -117,6 +117,19 @@ public class PricingTests
         Assert.Equal("Xüsusi", Pricing.FindPackage("xüsusi")?.Name);
         Assert.Equal("Biznes", Pricing.FindPackage(" BIZNES ")?.Name);
         Assert.Null(Pricing.FindPackage("Gold"));
+    }
+
+    [Theory]
+    [InlineData("Ödənişsiz", null, true)]
+    [InlineData(" ödənişsiz ", null, true)]
+    [InlineData("Ödənişsiz", 300, false)]   // a fixed price beats every package
+    [InlineData("Ödənişsiz", 0, false)]     // a price of 0 typed by hand is still a price
+    [InlineData("Start", null, false)]
+    [InlineData(null, null, false)]
+    public void Only_the_package_without_a_fixed_price_means_not_paying_yet(string? plan, int? price, bool nonPaying)
+    {
+        Assert.Equal(nonPaying, Pricing.IsNonPaying(plan, price));
+        Assert.Equal(0m, Pricing.MonthlyAmount(Pricing.NonPayingPackage, 40, 6));
     }
 
     [Fact]

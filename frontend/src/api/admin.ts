@@ -1815,13 +1815,18 @@ export interface BillingRow {
   note: string | null
   /** true once the period has an invoice row (amount snapshotted); false = priced live. */
   settled: boolean
+  /** Does not pay yet and did not pay this month: shown, but in none of the totals (amount is 0). */
+  exempt: boolean
 }
 
 export interface BillingResponse {
   year: number
   month: number
-  totals: { billed: number; collected: number; outstanding: number; paidCount: number; totalCount: number }
-  /** The packages a company can be put on (qrlog.az's four + «Xüsusi»), straight from the backend's Pricing. */
+  /** totalCount = the companies that owe this month; exemptCount = the ones that do not pay yet, counted apart. */
+  totals: {
+    billed: number; collected: number; outstanding: number; paidCount: number; totalCount: number; exemptCount: number
+  }
+  /** The packages a company can be put on (qrlog.az's four, «Xüsusi», «Ödənişsiz»), straight from the backend's Pricing. */
   packages: BillingPackage[]
   rows: BillingRow[]
 }
@@ -1831,7 +1836,12 @@ export interface BillingPackage {
   ratePerEmployee: number
   /** AZN per active branch per month — 0 on a package that charges none. */
   locationFee: number
+  /** «Ödənişsiz»: the company does not pay yet and is left out of the totals. */
+  nonPaying: boolean
 }
+
+/** Pricing.NonPayingPackage — the plan of a company that does not pay yet. */
+export const NON_PAYING_PLAN = 'Ödənişsiz'
 
 /**
  * How a company is priced. `{ plan }` — a package by name, or null for «Avtomatik» (the head-count's package);
@@ -1850,6 +1860,25 @@ export function setBillingPackage(id: string, choice: BillingPricingChoice) {
 /** GET /api/super/billing — every active company's bill for a month + totals. */
 export function getBilling(year: number, month: number) {
   return apiRequest<BillingResponse | { error: string }>(`/api/super/billing?year=${year}&month=${month}`)
+}
+
+/** GET /api/super/billing/export — the month on the screen as .xlsx (every company, or just `ids`). Saves the file. */
+export async function downloadBillingExport(year: number, month: number, ids?: string[]): Promise<boolean> {
+  const only = ids && ids.length > 0 ? `&ids=${encodeURIComponent(ids.join(','))}` : ''
+  const token = getToken()
+  const res = await fetch(`${API_BASE_URL}/api/super/billing/export?year=${year}&month=${month}${only}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) return false
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `odenisler_${year}-${String(month).padStart(2, '0')}.xlsx`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return true
 }
 
 export interface BillingMarkInput {

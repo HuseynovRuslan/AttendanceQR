@@ -54,7 +54,8 @@ public partial class SuperAdminController
         tenant.MaxEmployees = request.MaxEmployees is int me and > 0 ? me : null;
         tenant.MaxLocations = request.MaxLocations is int ml and > 0 ? ml : null;
         // >= 0 sets it (0 = a comped/free tenant); null or negative clears → billing uses the formula.
-        tenant.MonthlyPriceOverride = request.MonthlyPriceOverride is decimal p and >= 0m
+        // «Ödənişsiz» has no price to negotiate: one left behind would beat the package and bill the company.
+        tenant.MonthlyPriceOverride = plan != Pricing.NonPayingPackage && request.MonthlyPriceOverride is decimal p and >= 0m
             ? FieldLimits.RoundToColumn<Tenant>(_db, nameof(Tenant.MonthlyPriceOverride), p)
             : null;
         tenant.DisabledFeatures = TenantFeatures.ToCsv(request.DisabledFeatures ?? Array.Empty<string>());

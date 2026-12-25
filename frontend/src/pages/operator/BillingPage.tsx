@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
+  NON_PAYING_PLAN, downloadBillingExport, getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
 } from '../../api/admin'
 import { ConsoleToolbar, EmptyState, TableSkeleton, TenantAvatar, matches, useTableSort } from './console'
 import { parseMoney, formatMoney as money, moneyInputFilter, MONEY_MAX } from '../../lib/money'
 import { limitErrorText } from '../../lib/limitErrors'
 import { useCan } from './OperatorContext'
+import { Icon } from './ui'
 
 const MONTHS_AZ = [
   'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun',
@@ -17,6 +18,7 @@ const FIXED = '__fixed'
 
 /** «Start — 4 ₼/işçi», «Xüsusi — 0.99 ₼/işçi, filial pulsuz». */
 function packageLabel(p: BillingPackage) {
+  if (p.nonPaying) return 'Hələ ödəniş etmir — cəmə daxil deyil'
   return `${p.name} — ${p.ratePerEmployee} ₼/işçi${p.locationFee === 0 ? ', filial pulsuz' : ''}`
 }
 
@@ -41,6 +43,7 @@ export function BillingPage() {
   // The «Fərdi qiymət» amount being typed for one company — typed in its row, saved with «Saxla».
   const [fixedEdit, setFixedEdit] = useState<{ id: string; value: string } | null>(null)
   const canBill = useCan('Billing')
+  const [exporting, setExporting] = useState(false)
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState('all')
   // Biggest invoice first: the money is what this page is read for.
@@ -107,19 +110,24 @@ export function BillingPage() {
   async function choosePackage(r: BillingRow, value: string) {
     if (value === FIXED) {
       setError(null)
-      setFixedEdit({ id: r.tenantId, value: String(r.priceOverride ?? r.liveAmount) })
+      // A company that does not pay yet has no amount to start from — «0» would be saved as its price.
+      setFixedEdit({ id: r.tenantId, value: r.exempt ? '' : String(r.priceOverride ?? r.liveAmount) })
       return
     }
     setFixedEdit(null)
     const next = data?.packages.find((p) => p.name === value)
     const what = next ? `«${packageLabel(next)}»` : `avtomatik (işçi sayına görə — indi ${r.autoPackage})`
     const dropsFixed = r.priceOverride != null
-      ? `\n\nFərdi qiymət (${money(r.priceOverride)}) silinəcək — məbləğ paketə görə hesablanacaq.`
+      ? `\n\nFərdi qiymət (${money(r.priceOverride)}) silinəcək${next?.nonPaying ? '' : ' — məbləğ paketə görə hesablanacaq'}.`
       : ''
-    const settled = r.settled
+    const totals = next?.nonPaying
+      ? '\n\nSiyahıda qalacaq, amma məbləği «Gözlənilən» və «Gözləyir» cəmlərinə düşməyəcək.'
+      : ''
+    // Only a paid month stands whatever is chosen; an unpaid one leaves the totals with «Hələ ödəniş etmir».
+    const settled = r.settled && !r.exempt && (r.isPaid || !next?.nonPaying)
       ? `\n\n${MONTHS_AZ[month - 1]} artıq qeyd olunub (${money(r.amount)}) — o dəyişmir, yeni qiymət növbəti aydan.`
       : ''
-    if (!window.confirm(`«${r.displayName}» üçün paket: ${what}.${dropsFixed}${settled}`)) return
+    if (!window.confirm(`«${r.displayName}» üçün paket: ${what}.${totals}${dropsFixed}${settled}`)) return
     setBusyId(r.tenantId); setError(null)
     const { status } = await setBillingPackage(r.tenantId, { plan: value || null })
     setBusyId(null)
@@ -142,16 +150,36 @@ export function BillingPage() {
 
   const shown = useMemo(() => {
     const rows = (data?.rows ?? []).filter(
-      (r) => only === 'all' || (only === 'paid' ? r.isPaid : !r.isPaid),
+      (r) => only === 'all'
+        || (only === 'paid' ? r.isPaid : only === 'exempt' ? r.exempt : !r.isPaid && !r.exempt),
     )
     return sort(rows.filter((r) => matches(query, r.displayName)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, query, only, sortKey, sortDir])
 
+  // One press, no questions: the month on the screen. When the list is narrowed (a search, «Gözləyir»), the file is
+  // the same narrowed list — and says so in its own second line.
+  const narrowed = only !== 'all' || query.trim() !== ''
+  async function exportMonth() {
+    setExporting(true); setError(null)
+    try {
+      const ok = await downloadBillingExport(year, month, narrowed ? shown.map((r) => r.tenantId) : undefined)
+      if (!ok) setError('Hesabat hazırlanmadı')
+    } catch {
+      setError('Hesabat hazırlanmadı — internet bağlantısını yoxlayın')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const FILTERS = [
-    { key: 'all', label: 'Hamısı', count: t?.totalCount ?? 0 },
+    { key: 'all', label: 'Hamısı', count: data?.rows.length ?? 0 },
     { key: 'unpaid', label: 'Gözləyir', count: (t?.totalCount ?? 0) - (t?.paidCount ?? 0) },
     { key: 'paid', label: 'Ödənilib', count: t?.paidCount ?? 0 },
+    // Only while there is such a company (or its list is the one open).
+    ...(t?.exemptCount || only === 'exempt'
+      ? [{ key: 'exempt', label: 'Ödəniş etmir', count: t?.exemptCount ?? 0 }]
+      : []),
   ]
 
   return (
@@ -183,7 +211,20 @@ export function BillingPage() {
           filters={FILTERS}
           activeFilter={only}
           onFilter={setOnly}
-        />
+        >
+          <button
+            type="button"
+            className="opx-btn icon-left"
+            disabled={exporting || loading || shown.length === 0}
+            onClick={() => void exportMonth()}
+            title={narrowed
+              ? 'Siyahıda görünən şirkətlərin hesabatını Excel faylı kimi yüklə'
+              : `${MONTHS_AZ[month - 1]} ${year} hesabatını Excel faylı kimi yüklə`}
+          >
+            <Icon name="download" />
+            {exporting ? 'Hazırlanır…' : 'Hesabatı çıxar'}
+          </button>
+        </ConsoleToolbar>
         <table className="tbl">
           <thead>
             <tr>
@@ -282,10 +323,13 @@ export function BillingPage() {
                 </td>
                 <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>{r.employeeCount}</td>
                 <td className="num" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  <div style={{ fontWeight: 700 }}>{money(r.amount)}</div>
+                  <div style={{ fontWeight: 700 }}>{r.exempt ? '—' : money(r.amount)}</div>
+                  {r.exempt && (
+                    <div className="muted" style={{ fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' }}>cəmə daxil deyil</div>
+                  )}
                   {/* Why this amount: only for a month still priced live on the package. A marked month shows the
                       amount it was marked with, and a negotiated price is not a per-employee sum. */}
-                  {!r.settled && r.priceOverride == null && r.employeeCount > 0 && (
+                  {!r.settled && !r.exempt && r.priceOverride == null && r.employeeCount > 0 && (
                     <div className="muted" style={{ fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' }}>
                       {r.employeeCount} × {r.ratePerEmployee} ₼
                       {r.locationFee > 0 && r.locationCount > 0 && <> + {r.locationCount} filial × {r.locationFee} ₼</>}
@@ -296,14 +340,18 @@ export function BillingPage() {
                   )}
                   {/* A marked month keeps its amount; when the package or price has changed since, say what the
                       next month will cost so the change does not look like it did nothing. */}
-                  {r.settled && r.liveAmount !== r.amount && (
+                  {r.settled && !r.exempt && r.liveAmount !== r.amount && (
                     <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--c400)', whiteSpace: 'nowrap' }}>
-                      növbəti aydan: {money(r.liveAmount)}
+                      növbəti aydan: {r.plan === NON_PAYING_PLAN && r.priceOverride == null ? 'ödəniş etmir' : money(r.liveAmount)}
                     </div>
                   )}
                 </td>
                 <td>
-                  {r.isPaid ? (
+                  {r.exempt ? (
+                    <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--amber-fg)', whiteSpace: 'nowrap' }}>
+                      Ödəniş etmir
+                    </span>
+                  ) : r.isPaid ? (
                     <span className="tag" style={{ background: 'var(--leaf-bg)', color: 'var(--leaf-d)' }}>
                       ✓ Ödənilib
                     </span>
@@ -314,7 +362,8 @@ export function BillingPage() {
                   )}
                 </td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                  {canBill && (
+                  {/* Nothing to mark for a company that does not pay yet: the day it does, its package is chosen first. */}
+                  {canBill && !r.exempt && (
                     <button
                       className={`btn btn-sm${r.isPaid ? '' : ' btn-primary'}`}
                       disabled={busyId === r.tenantId}
@@ -334,7 +383,7 @@ export function BillingPage() {
         Məbləğ: «Fərdi qiymət» seçilibsə, əllə yazılan məbləğ; əks halda seçilmiş paketin tarifi × işçi sayı + hər
         aktiv filial 5₼/ay («Xüsusi» paketdə filial pulsuzdur). «Avtomatik»də paketi işçi sayı seçir: 1–10 → Start 4₼,
         11–50 → Biznes 3.5₼, 51+ → 3₼. Paket seçəndə fərdi qiymət silinir. Artıq «Ödənildi» qeyd olunmuş ay dəyişmir —
-        yeni qiymət növbəti aydan. «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
+        yeni qiymət növbəti aydan. «Hələ ödəniş etmir» seçilən şirkət siyahıda qalır, amma heç bir cəmə düşmür. «Ödənildi» qeyd edərkən məbləği dəyişə bilərsiniz.
       </div>
     </div>
   )
