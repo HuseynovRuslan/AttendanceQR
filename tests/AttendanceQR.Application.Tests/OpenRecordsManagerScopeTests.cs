@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Security.Claims;
 using System.Threading.Channels;
@@ -41,8 +42,16 @@ public class OpenRecordsManagerScopeTests
 {
     private static readonly Guid TenantId = Guid.Parse("00000000-0000-0000-0000-0000000000e8");
 
-    /// <summary>The UTC day — the same one Open() compares AttendanceDate against.</summary>
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private static readonly TimeZoneInfo Baku = TimeZoneInfo.FindSystemTimeZoneById("Asia/Baku");
+
+    /// <summary>The company day — the same one Open() compares AttendanceDate against (the Baku date since 02.10.2026;
+    /// the UTC one before). Read once from the real clock; a test that turns on the hour pins its own (Fixture).</summary>
+    private static readonly DateOnly Today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Baku));
+
+    private sealed class FixedClock(DateTime utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
+    }
 
     private static DateTime At(DateOnly date, int hour) =>
         DateTime.SpecifyKind(date.ToDateTime(new TimeOnly(hour, 0)), DateTimeKind.Utc);
@@ -77,6 +86,16 @@ public class OpenRecordsManagerScopeTests
         /// <summary>Open, but dated today: somebody still at work, not a forgotten scan.</summary>
         public Guid OpenTodayMineId { get; } = Guid.NewGuid();
 
+        /// <summary>Open and dated the day before <see cref="TodayDate"/> — seeded only with a pinned clock, where it is
+        /// the forgotten scan the list must still offer.</summary>
+        public Guid OpenYesterdayMineId { get; } = Guid.NewGuid();
+
+        /// <summary>The clock the controller reads: the real one, or the instant a test pins.</summary>
+        public TimeProvider Clock { get; }
+
+        /// <summary>The company's today the seeds use: <see cref="Today"/>, or the date a test pins with its clock.</summary>
+        public DateOnly TodayDate { get; }
+
         // Closed days, for the undo-a-check-out action.
         public Guid ClosedMineId { get; } = Guid.NewGuid();
         public Guid ClosedTheirsId { get; } = Guid.NewGuid();
@@ -85,8 +104,13 @@ public class OpenRecordsManagerScopeTests
         public static readonly DateOnly OpenDate = Today.AddDays(-3);
         public static readonly DateOnly ClosedDate = Today.AddDays(-5);
 
-        public Fixture()
+        /// <param name="nowUtc">The instant Open() reads. Null: the real clock.</param>
+        /// <param name="companyToday">The company's today at <paramref name="nowUtc"/>, given by the test rather than
+        /// worked out here.</param>
+        public Fixture(DateTime? nowUtc = null, DateOnly? companyToday = null)
         {
+            Clock = nowUtc is DateTime pinned ? new FixedClock(pinned) : TimeProvider.System;
+            TodayDate = companyToday ?? Today;
             var tenant = new TenantContext();
             tenant.Resolve(TenantId);
             Db = new AppDbContext(
@@ -119,7 +143,9 @@ public class OpenRecordsManagerScopeTests
             Db.AttendanceRecords.Add(Record(OpenAdminId, SameBranchAdminId, ManagedBranch, OpenDate, closed: false));
             Db.AttendanceRecords.Add(Record(OpenPeerId, PeerManagerId, ManagedBranch, OpenDate, closed: false));
             Db.AttendanceRecords.Add(Record(OpenSelfId, ManagerId, ManagedBranch, OpenDate, closed: false));
-            Db.AttendanceRecords.Add(Record(OpenTodayMineId, MyWorkerId, ManagedBranch, Today, closed: false));
+            Db.AttendanceRecords.Add(Record(OpenTodayMineId, MyWorkerId, ManagedBranch, TodayDate, closed: false));
+            if (nowUtc is not null)
+                Db.AttendanceRecords.Add(Record(OpenYesterdayMineId, MyWorkerId, ManagedBranch, TodayDate.AddDays(-1), closed: false));
             Db.AttendanceRecords.Add(Record(ClosedMineId, MyWorkerId, ManagedBranch, ClosedDate, closed: true));
             Db.AttendanceRecords.Add(Record(ClosedTheirsId, TheirWorkerId, OtherBranch, ClosedDate, closed: true));
             Db.AttendanceRecords.Add(Record(ClosedAdminId, SameBranchAdminId, ManagedBranch, ClosedDate, closed: true));
@@ -155,7 +181,7 @@ public class OpenRecordsManagerScopeTests
             // anything this file exercises. See RecordDeleteScopeTests for the ones that do.
             new(Db, new StubSummary(), new StubQueue(), new NoPhotos(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<AdminAttendanceController>.Instance,
-                new AppOptions { TimeZone = "Asia/Baku" })
+                new AppOptions { TimeZone = "Asia/Baku" }, Clock)
             {
                 ControllerContext = new ControllerContext
                 {
@@ -259,15 +285,29 @@ public class OpenRecordsManagerScopeTests
         Assert.Contains(f.OpenAdminId, ids);
     }
 
-    [Fact]
-    public async Task Todays_open_day_is_offered_to_nobody()
+    [Theory]
+    // The instant Open() reads, and the company's today then. From 00:00 to 04:00 Baku the UTC calendar is still on
+    // the day before — the hours this used to fail in, when the seeds dated «today» by the UTC calendar.
+    [InlineData("2026-12-17T19:59:00Z", "2026-12-17")] // 23:59 Baku — the same date in UTC
+    [InlineData("2026-12-17T20:00:00Z", "2026-12-18")] // 00:00 Baku — UTC still 17.12
+    [InlineData("2026-12-17T23:59:00Z", "2026-12-18")] // 03:59 Baku — UTC still 17.12
+    [InlineData("2026-12-18T00:00:00Z", "2026-12-18")] // 04:00 Baku — the calendars agree again
+    [InlineData("2026-12-18T08:00:00Z", "2026-12-18")] // 12:00 Baku
+    public async Task Todays_open_day_is_offered_to_nobody(string nowUtc, string companyToday)
     {
         // An open record dated today is somebody still at work. Listing it invites a manager to "close"
-        // a shift that has not finished, stamping a departure time the employee never had.
-        using var f = new Fixture();
+        // a shift that has not finished, stamping a departure time the employee never had. Yesterday's is
+        // a forgotten scan, and stays on the list — which is what makes «not today» mean today.
+        var now = DateTime.Parse(nowUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        using var f = new Fixture(now, DateOnly.ParseExact(companyToday, "yyyy-MM-dd", CultureInfo.InvariantCulture));
 
-        Assert.DoesNotContain(f.OpenTodayMineId, ListedRecordIds(await f.AsManager().Open()));
-        Assert.DoesNotContain(f.OpenTodayMineId, ListedRecordIds(await f.AsAdmin().Open()));
+        var asManager = ListedRecordIds(await f.AsManager().Open());
+        var asAdmin = ListedRecordIds(await f.AsAdmin().Open());
+
+        Assert.DoesNotContain(f.OpenTodayMineId, asManager);
+        Assert.DoesNotContain(f.OpenTodayMineId, asAdmin);
+        Assert.Contains(f.OpenYesterdayMineId, asManager);
+        Assert.Contains(f.OpenYesterdayMineId, asAdmin);
     }
 
     [Fact]

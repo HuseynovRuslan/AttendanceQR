@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using AttendanceQR.Api.Contracts;
 using AttendanceQR.Api.Controllers;
@@ -38,6 +39,8 @@ public class ExitFaceCheckTests
 {
     /// <summary>09:00 in Baku, 16.09.2026 — the anchor the scan-place tests use.</summary>
     private static readonly DateTime Anchor = new(2026, 9, 16, 5, 0, 0, DateTimeKind.Utc);
+
+    private static readonly TimeZoneInfo Baku = TimeZoneInfo.FindSystemTimeZoneById("Asia/Baku");
 
     private static readonly byte[] SelfieBytes = [0xFF, 0xD8, 0xFF, .. Enumerable.Repeat((byte)0x5A, 4000), 0xFF, 0xD9];
     private static readonly string Selfie = "data:image/jpeg;base64," + Convert.ToBase64String(SelfieBytes);
@@ -472,18 +475,31 @@ public class ExitFaceCheckTests
 
     // ---- a check-out changed by hand --------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task A_check_out_typed_or_cleared_by_hand_drops_the_exit_verdict_and_the_selfie_still_waiting()
+    [Theory]
+    // The scenario's «now». The days are seeded a day and two days before it, each checked in eight hours before its
+    // check-out — so between 04:00 and 08:00 Baku the check-in falls before the Baku midnight of the check-out's UTC date,
+    // the day the seeds used to file it under (the run of 25.12.2026 at 07:58 failed; at 08:05 it passed).
+    [InlineData("2026-12-25T03:58:00Z")] // 07:58 Baku
+    [InlineData("2026-12-25T03:59:00Z")] // 07:59 Baku
+    [InlineData("2026-12-25T04:00:00Z")] // 08:00 Baku
+    [InlineData("2026-12-25T04:05:00Z")] // 08:05 Baku
+    [InlineData("2026-12-24T08:00:00Z")] // 12:00 Baku
+    public async Task A_check_out_typed_or_cleared_by_hand_drops_the_exit_verdict_and_the_selfie_still_waiting(string nowUtc)
     {
         // The verdict was about the moment the selfie was taken. A time somebody typed is not that moment — so the
         // verdict goes (null: «the check did not apply», as on any hand-made check-out), the photograph no longer opens
         // as evidence against it, and a selfie still in the queue cannot land on the typed time later.
         using var w = new AccessWorld();
         var photos = new SiteVisitTests.MemoryPhotos();
-        var now = DateTime.UtcNow;
+        var now = DateTime.Parse(nowUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
         var judged = SeedExit(w, AccessWorld.TenantA, w.E1, photos, now.AddDays(-2), stored: true,
             verdict: FaceMatchStatus.Mismatch, score: 41);
         var waiting = SeedExit(w, AccessWorld.TenantA, w.E2, photos, now.AddDays(-1));
+        // Each seeded day is one a scan could have written: its check-in on its own Baku date — what clearing the
+        // check-out (leaving the day open) asks of it.
+        using (var seeded = w.Context(AccessWorld.TenantA))
+            foreach (var r in seeded.AttendanceRecords.AsNoTracking().Where(r => r.Id == judged || r.Id == waiting).ToList())
+                Assert.True(ManualTimeRules.CheckInBelongsTo(r.AttendanceDate, r.CheckInAtUtc!.Value, Baku, staysOpen: true));
         SwitchOn(w);
         var admin = Corrector(w, w.Admin1, photos);
 
@@ -723,7 +739,9 @@ public class ExitFaceCheckTests
         var record = new AttendanceRecord
         {
             TenantId = tenant, EmployeeId = employee, LocationId = location,
-            AttendanceDate = date ?? DateOnly.FromDateTime(outAtUtc),
+            // The day the scan files it under: the Baku date of its check-in — not the UTC date of its check-out, which
+            // between 04:00 and 08:00 Baku is the day after the check-in's.
+            AttendanceDate = date ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(outAtUtc.AddHours(-8), Baku)),
             CheckInAtUtc = outAtUtc.AddHours(-8), CheckOutAtUtc = outAtUtc, Status = AttendanceStatus.OnTime,
             CheckOutFaceMatchStatus = verdict, CheckOutFaceMatchScore = score, CheckOutPhotoMissing = missingReason,
         };
