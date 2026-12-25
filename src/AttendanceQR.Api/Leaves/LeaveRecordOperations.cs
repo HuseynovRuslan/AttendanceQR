@@ -18,7 +18,9 @@ namespace AttendanceQR.Api.Leaves;
 /// A change to a person's leave holds that person's lock (<see cref="LeaveRecordLocks"/>) from before it reads their
 /// leave until it commits, so two requests about the same person are decided one after the other — the clash rule
 /// against what is really there, a removal against a leave that is really still there. The leave, its audit row and the
-/// days' rebuild notes are one transaction; the rebuild itself runs after the commit.
+/// days' rebuild notes are one transaction; the rebuild itself runs after the commit. Once the locks are held the desk
+/// is asked again whom it may act on (<see cref="ILeaveSubjects.StillAllowedAsync"/>): its gate answered before the
+/// request waited, and a person moved out of its reach in that wait is not changed with the reach it had before.
 ///
 /// Knows nothing of HTTP: it takes the request's body, who is acting (<see cref="LeaveActor"/>, plain values) and the
 /// request's token. A desk builds one per
@@ -82,6 +84,10 @@ public sealed class LeaveRecordOperations(
         // and stays so until this request's leave is written beside it (G1).
         await using var held = await LeaveRecordLocks.HoldAsync(db, filable, ct);
 
+        // And whom the desk may still file for, now that the wait is over: somebody moved out of its reach while this
+        // request waited is skipped as the gate would skip them now.
+        var allowed = await desk.StillAllowedAsync(filable, ct);
+
         // Everything these people already have that touches the range, in one read rather than one per person — a crew
         // of forty would otherwise be forty round trips for a rest day.
         var existing = await db.LeaveRecords
@@ -92,7 +98,7 @@ public sealed class LeaveRecordOperations(
         var batch = Guid.NewGuid();
         foreach (var (employeeId, fullName) in people)
         {
-            if (fullName is null)
+            if (fullName is null || !allowed.Contains(employeeId))
             {
                 skipped.Add(new LeaveSkip(employeeId, "", desk.NotFiled));
                 continue;
@@ -135,11 +141,12 @@ public sealed class LeaveRecordOperations(
     }
 
     /// <summary>
-    /// Removes a leave the desk has already found and authorised, audited as <paramref name="actor"/>'s, and rebuilds the
-    /// past days it covered. False when the leave is no longer there once its person's lock is held — another removal
-    /// of it committed first (G2) — and then nothing is written.
+    /// Removes a leave <paramref name="desk"/> has already found and authorised, audited as <paramref name="actor"/>'s,
+    /// and rebuilds the past days it covered. Nothing is written when, once its person's lock is held, the leave is no
+    /// longer there (<see cref="LeaveRemoval.Gone"/>: another removal of it committed first, G2) or the desk may no
+    /// longer act on its person (<see cref="LeaveRemoval.NotAllowed"/>).
     /// </summary>
-    public async Task<bool> RemoveAsync(LeaveRecord leave, LeaveActor actor, CancellationToken ct)
+    public async Task<LeaveRemoval> RemoveAsync(LeaveRecord leave, ILeaveSubjects desk, LeaveActor actor, CancellationToken ct)
     {
         await using var held = await LeaveRecordLocks.HoldAsync(db, [leave.EmployeeId], ct);
         // Read again under the lock. Every removal through here takes this lock, so one that found the leave while
@@ -147,13 +154,16 @@ public sealed class LeaveRecordOperations(
         // that goes some other way between this read and the save — a person deleted for good takes theirs with them
         // (G7) — still fails the save with a concurrency error: that is not this race, and it is not passed off as a 404.
         if (!await db.LeaveRecords.AnyAsync(l => l.Id == leave.Id, ct))
-            return false;
+            return LeaveRemoval.Gone;
+        // And whether the desk may still remove it, as CreateAsync asks: its gate answered before this request waited.
+        if (!(await desk.StillAllowedAsync([leave.EmployeeId], ct)).Contains(leave.EmployeeId))
+            return LeaveRemoval.NotAllowed;
 
         var stale = PastDays(leave.FromDate, leave.ToDate);
         LeaveRecordAudit.Removed(db, actor, leave);
         db.LeaveRecords.Remove(leave);
         await SaveCommitAndRebuildAsync(held, stale, ct);
-        return true;
+        return LeaveRemoval.Removed;
     }
 
     /// <summary>The change with its notes in one save (the 23505 retry included), the commit, then the rebuild —

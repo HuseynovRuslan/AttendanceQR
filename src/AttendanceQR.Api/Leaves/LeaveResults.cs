@@ -29,6 +29,19 @@ public enum LeaveSkipReason
     Overlaps,
 }
 
+/// <summary>What <see cref="LeaveRecordOperations.RemoveAsync"/> did. Anything but <see cref="Removed"/> wrote nothing.</summary>
+public enum LeaveRemoval
+{
+    Removed,
+
+    /// <summary>Not there once its person's lock was held: another removal of it committed first (G2).</summary>
+    Gone,
+
+    /// <summary>Still there, but the desk may no longer act on its person — asked again under the lock
+    /// (<see cref="ILeaveSubjects.StillAllowedAsync"/>).</summary>
+    NotAllowed,
+}
+
 /// <summary>A leave written by this request.</summary>
 public sealed record LeaveFiled(Guid Id, Guid EmployeeId, string FullName);
 

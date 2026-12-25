@@ -312,6 +312,67 @@ public class ManagerController : ControllerBase
         return (target, null);
     }
 
+    /// <summary>
+    /// <see cref="LeaveSubjectAsync"/> asked again once the people's locks are held (HR Faza 0D; ILeaveSubjects
+    /// .StillAllowedAsync): of <paramref name="ids"/>, whom this manager may file a leave for, or remove one of, now. The
+    /// gate answered before the request waited at the locks — as long as another request about the same person ran — and
+    /// a person moved to another branch or company, a branch taken off this manager, or this manager demoted or switched
+    /// off in that wait is not acted on with the reach of before.
+    ///
+    /// Everything is read afresh and untracked: the company's mode, this manager's row and branches or assignments, each
+    /// person's branch. Nothing comes from what the gate loaded or the permission model cached (its mode for 30 s, its
+    /// assignments and people's branches for the request). Read-only: Shadow recorded its comparison at the gate, and
+    /// nothing is written inside the transaction from here. Only ever narrows the gate's answer: it is asked about the
+    /// people the gate let through, and nobody else.
+    ///
+    /// The gate's rule, mode by mode. Legacy and Shadow: still a Manager, active, in an active company — the facts the
+    /// token was checked against when the request began, a role change bumping its version — and the person is this
+    /// manager or at one of their branches and not an operator (<see cref="LeaveSubjects"/>). Enforced: active, in an
+    /// active company, and the permission model's LeaveSubject over the live assignments, the answer
+    /// <see cref="DecideAsync"/> lets decide there. Without the model's observer the desk decides by today's rule
+    /// whatever the company's mode, as <see cref="DecideAsync"/> does.
+    /// </summary>
+    private async Task<IReadOnlySet<Guid>> LeaveSubjectsNowAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
+    {
+        var self = M15();
+        var caller = await _db.Employees.AsNoTracking()
+            .Where(e => e.Id == self)
+            .Select(e => new
+            {
+                e.Role,
+                e.IsActive,
+                CompanyActive = _db.Tenants.Any(t => t.Id == e.TenantId && t.IsActive),
+                Mode = _db.Tenants.Where(t => t.Id == e.TenantId).Select(t => t.AuthzMode).FirstOrDefault(),
+            })
+            .FirstOrDefaultAsync(ct);
+        if (caller is not { IsActive: true, CompanyActive: true })
+            return new HashSet<Guid>();
+
+        if (_db.AuthzObserver is { } observer && caller.Mode == AuthzMode.Enforced)
+        {
+            var graph = await AccessGraph.LoadAsync(_db, ct);
+            var homes = await _db.Employees.AsNoTracking()
+                .Where(e => ids.Contains(e.Id) || e.Id == self)
+                .Select(e => new { e.Id, e.LocationId })
+                .ToDictionaryAsync(e => e.Id, e => e.LocationId, ct);
+            Guid? callerHome = homes.TryGetValue(self, out var own) ? own : null;
+            return ids.Where(id => homes.TryGetValue(id, out var home)
+                    && ShadowRules.Decide(ShadowRules.LeaveSubject, graph.For(self), id, home, graph.For(id),
+                        observer.OperatorIds.Contains(id), callerHome))
+                .ToHashSet();
+        }
+
+        if (caller.Role != EmployeeRole.Manager)
+            return new HashSet<Guid>();
+        var managed = await _db.ManagedLocations.AsNoTracking()
+            .Where(m => m.EmployeeId == self)
+            .Select(m => m.LocationId)
+            .ToListAsync(ct);
+        return (await LeaveSubjects(_db.Employees.AsNoTracking().Where(e => ids.Contains(e.Id)), managed, self, _operatorIds)
+            .Select(e => e.Id)
+            .ToListAsync(ct)).ToHashSet();
+    }
+
     /// <summary>Everyone this manager may file a leave for — the predicate behind both the picker and
     /// the list, kept in one place so the three surfaces cannot drift apart (a name that can be filed
     /// against but not listed reads as a bug, and a row listed but not deletable reads as a worse one).</summary>
@@ -1161,8 +1222,7 @@ public class ManagerController : ControllerBase
         // Each person goes through the same central rule as a single one does (LeaveSubjectAsync): a manager cannot
         // file (and so cannot alter the paid attendance of) somebody beyond their reach. Filing for several people at
         // once must not become a way around it.
-        var subjects = new ManagedLeaveSubjects(async id => (await LeaveSubjectAsync(id, null)).Employee);
-        var result = await LeaveOperations().CreateAsync(request, subjects,
+        var result = await LeaveOperations().CreateAsync(request, LeaveDesk(),
             LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerCreate), HttpContext.RequestAborted);
         if (result.Error is { } error)
             return BadRequest(LeaveResponses.Refusal(error));
@@ -1196,13 +1256,19 @@ public class ManagerController : ControllerBase
         if (target is null)
             return denied!;
 
-        // Gone by the time its person's lock was held: another removal of it committed first (G2).
-        if (!await LeaveOperations().RemoveAsync(leave, LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct))
+        // Gone by the time its person's lock was held — another removal of it committed first (G2) — or its person out
+        // of this manager's reach by then (LeaveSubjectsNowAsync): either way not theirs to remove, answered as above.
+        if (await LeaveOperations().RemoveAsync(leave, LeaveDesk(),
+                LeaveActor.Of(HttpContext, LeaveRecordAudit.Via.ManagerDelete), ct) != LeaveRemoval.Removed)
             return NotFound(new { error = "NotFound" });
         return Ok(new { deleted = id });
     }
 
     private LeaveRecordOperations LeaveOperations() => new(_db, _dailySummaryService, _zone, null);
+
+    /// <summary>Whom this desk files for: its gate before the locks, the same rule read afresh under them.</summary>
+    private ManagedLeaveSubjects LeaveDesk() =>
+        new(async id => (await LeaveSubjectAsync(id, null)).Employee, LeaveSubjectsNowAsync);
 
     // --- helpers ----------------------------------------------------------------
 

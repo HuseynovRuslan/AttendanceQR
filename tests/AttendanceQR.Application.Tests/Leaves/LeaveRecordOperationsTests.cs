@@ -18,11 +18,14 @@ public class LeaveRecordOperationsTests
 {
     private static readonly TimeZoneInfo Baku = ScheduleRevisions.Zone("Asia/Baku");
 
-    /// <summary>A desk that answers from a fixed list and writes down what it was asked, in order.</summary>
-    private sealed class FakeDesk(LeaveSkipReason notFiled, IReadOnlyDictionary<Guid, string> allowed, bool precheck = true)
+    /// <summary>A desk that answers from a fixed list and writes down what it was asked, in order. Asked again under the
+    /// lock it lets through whom it let through before, but for <paramref name="revoked"/>.</summary>
+    private sealed class FakeDesk(
+        LeaveSkipReason notFiled, IReadOnlyDictionary<Guid, string> allowed, bool precheck = true, params Guid[] revoked)
         : ILeaveSubjects
     {
         public List<string> Calls { get; } = [];
+        public List<IReadOnlyList<Guid>> AskedAgain { get; } = [];
         public LeaveSkipReason NotFiled => notFiled;
 
         public Task<bool> PrecheckAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
@@ -35,6 +38,13 @@ public class LeaveRecordOperationsTests
         {
             Calls.Add("resolve");
             return Task.FromResult(allowed.TryGetValue(id, out var name) ? name : null);
+        }
+
+        public Task<IReadOnlySet<Guid>> StillAllowedAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
+        {
+            Calls.Add("again");
+            AskedAgain.Add(ids.ToList());
+            return Task.FromResult<IReadOnlySet<Guid>>(ids.Except(revoked).ToHashSet());
         }
     }
 
@@ -108,7 +118,9 @@ public class LeaveRecordOperationsTests
         var found = db.LeaveRecords.Single(l => l.Id == seeded.Id);
         w.Update(other => other.LeaveRecords.Remove(other.LeaveRecords.Single(l => l.Id == seeded.Id)));
 
-        Assert.False(await ops.RemoveAsync(found, Actor(w.Admin), default));
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow());
+        Assert.Equal(LeaveRemoval.Gone, await ops.RemoveAsync(found, desk, Actor(w.Admin), default));
+        Assert.Empty(desk.Calls); // gone is gone: nobody to ask about
 
         Assert.Empty(w.AllNotes());
         Assert.Empty(w.Summaries.Rebuilt);
@@ -128,7 +140,9 @@ public class LeaveRecordOperationsTests
             desk, Actor(w.Manager), default);
 
         Assert.Null(result.Error);
-        Assert.Equal("precheck,resolve,resolve", string.Join(",", desk.Calls));
+        // Asked again once, under the lock, about the one it let through.
+        Assert.Equal("precheck,resolve,resolve,again", string.Join(",", desk.Calls));
+        Assert.Equal([[w.Staff1]], desk.AskedAgain);
         Assert.Equal(new LeaveSkip(w.Staff2, "", LeaveSkipReason.EmployeeNotManaged), Assert.Single(result.Skipped));
         var filed = Assert.Single(result.Created);
         var row = Assert.Single(w.AllLeaves());
@@ -194,7 +208,10 @@ public class LeaveRecordOperationsTests
         var seeded = w.Seed(w.Staff1, today.AddDays(-3), today.AddDays(2));
         var (ops, db) = Operations(w);
 
-        Assert.True(await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), Actor(w.Admin), default));
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotFound, Allow());
+        Assert.Equal(LeaveRemoval.Removed,
+            await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), desk, Actor(w.Admin), default));
+        Assert.Equal([[w.Staff1]], desk.AskedAgain);
 
         Assert.Empty(w.AllLeaves());
         Assert.Equal([today.AddDays(-3), today.AddDays(-2), today.AddDays(-1)], w.Summaries.Rebuilt);
@@ -213,6 +230,8 @@ public class LeaveRecordOperationsTests
         Assert.Equal("Birinci İşçi", await desk.ResolveAsync(w.Staff1, default));
         Assert.Equal("Deaktiv İşçi", await desk.ResolveAsync(w.Inactive, default));
         Assert.Null(await desk.ResolveAsync(w.StaffB, default));
+        // Never narrowed under the lock: the company is this desk's reach (left as it was in 0D).
+        Assert.True((await desk.StillAllowedAsync([w.Staff1, w.Operator], default)).SetEquals([w.Staff1, w.Operator]));
     }
 
     [Fact]
@@ -220,10 +239,15 @@ public class LeaveRecordOperationsTests
     {
         using var w = new LeaveWorld();
         var asked = new List<Guid>();
+        var askedAgain = new List<IReadOnlyList<Guid>>();
         var desk = new ManagedLeaveSubjects(id =>
         {
             asked.Add(id);
             return Task.FromResult(id == w.Staff1 ? new Employee { Id = id, FullName = "Birinci İşçi" } : null);
+        }, (ids, _) =>
+        {
+            askedAgain.Add(ids);
+            return Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid> { w.Staff2 });
         });
 
         Assert.Equal(LeaveSkipReason.EmployeeNotManaged, desk.NotFiled);
@@ -232,6 +256,67 @@ public class LeaveRecordOperationsTests
         Assert.Equal("Birinci İşçi", await desk.ResolveAsync(w.Staff1, default));
         Assert.Null(await desk.ResolveAsync(w.StaffA2, default));
         Assert.Equal([w.Staff1, w.StaffA2], asked);
+        // Asked again, it answers with what its second function reads — not with the gate's answer.
+        Assert.Equal([w.Staff2], await desk.StillAllowedAsync([w.Staff1, w.Staff2], default));
+        Assert.Equal([[w.Staff1, w.Staff2]], askedAgain);
+    }
+
+    [Fact]
+    public async Task A_person_the_desk_no_longer_allows_once_the_lock_is_held_is_skipped_with_its_reason_and_the_rest_are_filed()
+    {
+        // HR Faza 0D: the gate let both through; asked again under the lock, the desk refuses Staff1 — moved out of its
+        // reach while the request waited. Staff1 is skipped as the gate skips, and gets no leave and no audit row.
+        using var w = new LeaveWorld();
+        var (ops, _) = Operations(w);
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotManaged,
+            Allow((w.Staff1, "Birinci İşçi"), (w.Staff2, "İkinci İşçi")), revoked: w.Staff1);
+
+        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1, w.Staff2], LeaveWorld.Future, LeaveWorld.Future),
+            desk, Actor(w.Manager), default);
+
+        Assert.Null(result.Error);
+        Assert.Equal([w.Staff2], result.Created.Select(c => c.EmployeeId));
+        Assert.Equal([(w.Staff1, LeaveSkipReason.EmployeeNotManaged)], result.Skipped.Select(s => (s.EmployeeId, s.Reason)));
+        Assert.Equal([w.Staff2], w.AllLeaves().Select(l => l.EmployeeId));
+        using var check = w.Context(LeaveWorld.TenantA);
+        Assert.Equal([w.Staff2], check.AuditLogs.AsEnumerable().Select(a => a.EmployeeId));
+    }
+
+    [Fact]
+    public async Task A_batch_whose_every_person_is_refused_once_the_lock_is_held_writes_nothing()
+    {
+        using var w = new LeaveWorld();
+        var (ops, _) = Operations(w);
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotManaged, Allow((w.Staff1, "Birinci İşçi")), revoked: w.Staff1);
+
+        var result = await ops.CreateAsync(LeaveWorld.Request([w.Staff1], LeaveWorld.Today.AddDays(-3), LeaveWorld.Today.AddDays(-3)),
+            desk, Actor(w.Manager), default);
+
+        Assert.Empty(result.Created);
+        Assert.Equal([LeaveSkipReason.EmployeeNotManaged], result.Skipped.Select(s => s.Reason));
+        Assert.Empty(w.AllLeaves());
+        Assert.Empty(w.AllNotes());
+        Assert.Empty(w.Summaries.Rebuilt);
+        using var check = w.Context(LeaveWorld.TenantA);
+        Assert.Empty(check.AuditLogs.ToList());
+    }
+
+    [Fact]
+    public async Task A_removal_the_desk_no_longer_allows_once_the_lock_is_held_keeps_the_leave_and_writes_nothing()
+    {
+        using var w = new LeaveWorld();
+        var seeded = w.Seed(w.Staff1, LeaveWorld.Today.AddDays(-3), LeaveWorld.Today.AddDays(-2));
+        var (ops, db) = Operations(w);
+        var desk = new FakeDesk(LeaveSkipReason.EmployeeNotManaged, Allow(), revoked: w.Staff1);
+
+        Assert.Equal(LeaveRemoval.NotAllowed,
+            await ops.RemoveAsync(db.LeaveRecords.Single(l => l.Id == seeded.Id), desk, Actor(w.Manager), default));
+
+        Assert.Equal([seeded.Id], w.AllLeaves().Select(l => l.Id));
+        Assert.Empty(w.AllNotes());
+        Assert.Empty(w.Summaries.Rebuilt);
+        using var check = w.Context(LeaveWorld.TenantA);
+        Assert.Empty(check.AuditLogs.ToList());
     }
 
     [Fact]
