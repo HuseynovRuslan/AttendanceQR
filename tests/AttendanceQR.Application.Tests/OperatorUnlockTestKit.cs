@@ -93,14 +93,32 @@ internal sealed class ListLogger<T> : ILogger<T>
 internal sealed class CountingPinChecker : IPasswordHasher
 {
     private int _checks;
+    private int _arrived;
+    private readonly ManualResetEventSlim _allArrived = new(false);
     public int Checks => _checks;
     public int DelayMs { get; set; }
+
+    /// <summary>
+    /// When set, no PIN check finishes until this many have begun (or <see cref="RendezvousTimeout"/> has passed). A sleep
+    /// only hopes the requests overlap: under load a request was seen to reach the database 316 ms after its twin, past a
+    /// 300 ms sleep, and the test failed with the product right. A rendezvous makes the overlap a fact; a request that
+    /// never arrives still fails the test, only ten seconds later.
+    /// </summary>
+    public int Rendezvous { get; set; }
+    public static readonly TimeSpan RendezvousTimeout = TimeSpan.FromSeconds(10);
+
     public string Hash(string password) => "hashed:" + password;
 
     public bool Verify(string hash, string password)
     {
         if (hash.StartsWith("hashed:", StringComparison.Ordinal))
             Interlocked.Increment(ref _checks);
+        if (Rendezvous > 0)
+        {
+            if (Interlocked.Increment(ref _arrived) >= Rendezvous)
+                _allArrived.Set();
+            _allArrived.Wait(RendezvousTimeout);
+        }
         if (DelayMs > 0)
             Thread.Sleep(DelayMs);
         return hash == "hashed:" + password;
