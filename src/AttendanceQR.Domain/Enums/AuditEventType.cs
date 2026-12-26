@@ -168,5 +168,14 @@ public enum AuditEventType
     // A site visit was refused at the door: the phone reported a fake GPS, or the selfie did not match the person's
     // reference photo, or showed no face or several. Nothing was recorded as a visit, so this row is the only trace of
     // the attempt. No photo is kept.
-    SiteVisitRefused = 53
+    SiteVisitRefused = 53,
+
+    // 54 to 58 are taken on branches not merged here yet (staging: CheckOutDeferred, ScanKeptForReview,
+    // LeaveRecordCreated, LeaveRecordDeleted, FaceConsentAnswered). Left free so they land without renumbering.
+
+    // How one person proves they are at work changed: «Sahə girişi icazəsi», the per-person «QR posteri» and «GPS
+    // divarı», «Giriş şəkli tələb olunmasın» or «Ortaq telefon» — from the employee form, a bulk button, or set on a
+    // new account. Written against the person, in the same save as the change. Reason is JSON: who did it (and the
+    // operator behind a support session), the route and screen, and each setting from → to. See CheckInSettingsAudit.
+    CheckInSettingsChanged = 59
 }

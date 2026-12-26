@@ -533,6 +533,8 @@ public class AdminController : ControllerBase
         await RegisterPositionsAsync();
         ApprovalGate.RecordDirect(_db, approval, User.EmployeeId(), employee!, DateTime.UtcNow);
         AuditCreatedWithRole(employee!, RoleChangeAudit.Via.AdminInvite);
+        CheckInSettingsAudit.AddIfCreatedWithAny(_db, User, ClientIp(), _db.CurrentTenantId, employee!,
+            CheckInSettingsAudit.Via.AdminInvite);
         await _db.SaveChangesAsync();
         // A new Admin or Manager holds their role in the permission model from the first request.
         await AccessSeeder.ReconcileAfterWriteAsync(_db, employee!.TenantId, _logger, HttpContext.RequestAborted);
@@ -1291,6 +1293,8 @@ public class AdminController : ControllerBase
         // The role and branches as they stand, for the audit row below (RoleChangeAudit).
         var roleBefore = employee.Role;
         var wasActive = employee.IsActive;
+        // And how the person checks in, for CheckInSettingsAudit.
+        var checkInBefore = CheckInSettingsAudit.Settings.Of(employee);
         var branchesBefore = await _db.ManagedLocations
             .Where(m => m.EmployeeId == employee.Id)
             .Select(m => m.LocationId)
@@ -1347,6 +1351,9 @@ public class AdminController : ControllerBase
         // And who switched the account off or back on — the same save again.
         ActivationAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee.Id, wasActive, employee.IsActive,
             ActivationAudit.Via.AdminEmployeeEdit);
+        // And who changed how the person checks in — «Sahə girişi», QR posteri, GPS divarı, photo, shared phone.
+        CheckInSettingsAudit.AddIfChanged(_db, User, ClientIp(), employee.TenantId, employee, checkInBefore,
+            CheckInSettingsAudit.Via.AdminEmployeeEdit);
 
         await _db.SaveChangesAsync();
         // A changed role or set of managed branches reaches the permission model now, not at the next start.
@@ -1758,7 +1765,12 @@ public class AdminController : ControllerBase
         var employees = (await _db.Employees.Where(e => ids.Contains(e.Id)).ToListAsync(ct))
             .Where(e => scope.Covers(e.LocationId))
             .ToList();
+        var before = employees.ToDictionary(e => e.Id, CheckInSettingsAudit.Settings.Of);
         var changed = ApplyPermission(employees, which, request.Allowed);
+        // One row per person who actually moved, in the same save (CheckInSettingsAudit).
+        foreach (var e in employees)
+            CheckInSettingsAudit.AddIfChanged(_db, User, ClientIp(), e.TenantId, e, before[e.Id],
+                CheckInSettingsAudit.Via.AdminBulk(which));
 
         if (changed > 0)
             await _db.SaveChangesAsync(ct);
