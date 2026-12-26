@@ -51,14 +51,20 @@ export function appLogin(email: string, password: string) {
 
 /** POST /api/auth/operator-login — the platform operator console (admin.qrlog.az). Like app-login it
  *  resolves the account across every company, but additionally requires the super-admin allowlist; a
- *  non-operator fails exactly like a wrong PIN, so it never reveals who is an operator. */
-export function operatorLogin(email: string, password: string) {
+ *  non-operator fails exactly like a wrong PIN, so it never reveals who is an operator.
+ *
+ *  `bypassCode` is the break-glass «keçid kodu» (B1.1) for an operator account that is locked: sent only when the
+ *  person typed one. The server honours it only while the feature is switched on and the account is locked. */
+export function operatorLogin(email: string, password: string, bypassCode?: string) {
   return apiRequest<TokenResponse | ApiErrorBody>('/api/auth/operator-login', {
     method: 'POST',
     auth: false,
-    body: { email, password },
+    body: bypassCode ? { email, password, bypassCode } : { email, password },
   })
 }
+
+/** What operator-login answers for a break-glass code that opens nothing — the same answer whatever the reason. */
+export const BYPASS_CODE_INVALID_TEXT = 'Keçid kodu yanlışdır və ya vaxtı bitib'
 
 /** POST /api/auth/forgot-pin — an employee who forgot their PIN (and so can't sign in) asks the admin
  *  to reset it. Always resolves the same way whether or not the identifier matches an account (no

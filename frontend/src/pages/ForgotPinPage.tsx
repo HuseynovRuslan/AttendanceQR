@@ -455,6 +455,13 @@ export function ForgotPinPage() {
                   Ola bilsin ki, bu telefon hesabınıza bağlı deyil — məsələn, yeni telefon işlədirsiniz. Belə halda
                   rəhbərinizə sorğu göndərin.
                 </p>
+                {/* Static text, the same for everybody: the server never says WHICH account this was. Admin,
+                    manager and operator accounts are never reset by a selfie (AuthController,
+                    RecoversOnlyThroughAPersonAsync), and without this line they would retake the photo in vain. */}
+                <p className="fp-err__hint">
+                  Admin və menecer hesablarının PIN-i selfi ilə bərpa olunmur — onu şirkətinizin başqa admini və ya
+                  QRLog dəstəyi sıfırlayır.
+                </p>
               </div>
             </div>
           )}

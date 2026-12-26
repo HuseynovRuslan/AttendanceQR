@@ -195,29 +195,38 @@ export function TabelPage() {
                   {r.days.map((code, i) => {
                     // A day the person corrected themselves: the code, a star, and a word on hover.
                     const own = r.selfCorrectedDays?.includes(i + 1) === true
+                    // SEC-003: recorded at an offline phone time the server doubts, not yet checked — «!».
+                    const doubt = r.offlineSuspectDays?.includes(i + 1) === true
+                    const doubtTitle = 'Şübhəli oflayn qeyd — vaxt telefonun saatı ilə yazılıb və yoxlanılmayıb («Problemlər»)'
                     // «Elastik qrafik»: the hours worked instead of the code — «8», «0», «Açıq».
                     const flex = r.flexibleCells?.[i] ?? null
                     if (flex != null) {
                       return (
                         <td
                           key={i}
-                          className={`${flexibleCellClass(flex)}${own ? ' tb-self' : ''}`}
-                          title={flex === 'Açıq'
-                            ? 'Sərbəst iş qrafiki — çıxış qeyd olunmayıb, düzəliş gözləyir'
-                            : `Sərbəst iş qrafiki — ${flex.replace('.', ',')} saat işləyib`}
+                          className={`${flexibleCellClass(flex)}${own ? ' tb-self' : ''}${doubt ? ' tb-offline' : ''}`}
+                          title={[
+                            flex === 'Açıq'
+                              ? 'Sərbəst iş qrafiki — çıxış qeyd olunmayıb, düzəliş gözləyir'
+                              : `Sərbəst iş qrafiki — ${flex.replace('.', ',')} saat işləyib`,
+                            ...(doubt ? [doubtTitle] : []),
+                          ].join('\n')}
                           style={flex === 'Açıq' ? { fontSize: 10 } : undefined}
                         >
-                          {flex.replace('.', ',')}{own && '*'}
+                          {flex.replace('.', ',')}{own && '*'}{doubt && '!'}
                         </td>
                       )
                     }
                     return (
                       <td
                         key={i}
-                        className={`${code ? CODE_CLASS[code] ?? '' : 'tb-future'}${own ? ' tb-self' : ''}`}
-                        title={own ? 'Öz düzəlişi — işçi bu günü özü düzəldib' : undefined}
+                        className={`${code ? CODE_CLASS[code] ?? '' : 'tb-future'}${own ? ' tb-self' : ''}${doubt ? ' tb-offline' : ''}`}
+                        title={[
+                          ...(own ? ['Öz düzəlişi — işçi bu günü özü düzəldib'] : []),
+                          ...(doubt ? [doubtTitle] : []),
+                        ].join('\n') || undefined}
                       >
-                        {code}{own && '*'}
+                        {code}{own && '*'}{doubt && '!'}
                       </td>
                     )
                   })}
@@ -249,6 +258,14 @@ export function TabelPage() {
             <span className="tb-legend-item">
               <span className="tb-legend-code tb-work">8</span>
               Sərbəst iş qrafiki: işlənmiş saat · «0» — giriş yoxdur · «Açıq» — çıxış qeyd olunmayıb
+            </span>
+          )}
+          {/* SEC-003: only when the month has such a day — a legend line for nothing is noise. */}
+          {report.rows.some((r) => (r.offlineSuspectDays?.length ?? 0) > 0) && (
+            <span className="tb-legend-item">
+              <span className="tb-legend-code tb-offline">!</span>
+              Şübhəli oflayn qeyd — vaxt telefonun saatı ilə yazılıb və yoxlanılmayıb («Problemlər» bölməsində
+              telefonun və serverin vaxtı yan-yanadır)
             </span>
           )}
           {report.legend.map((item) => (

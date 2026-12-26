@@ -96,10 +96,14 @@ jobs:
         run: |
           shellcheck --severity=warning ops/prod-deploy-ssh-gate.sh ops/prod-release.sh \
             ops/install-prod-release-gate.sh ops/deploy-prod.sh ops/watchdog.sh ops/alert.sh ops/prune.sh \
-            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh
+            ops/operator-unlock.sh \
+            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh \
+            ops/tests/operator-unlock.test.sh
       - name: Gate and approval-proof tests
         run: bash ops/tests/release-gate.test.sh
       - name: deploy-prod.sh failure paths
         run: bash ops/tests/deploy-prod.test.sh
       - name: watchdog.sh restart policy
         run: bash ops/tests/watchdog.test.sh
+      - name: operator-unlock.sh (B1.1 break-glass) refusals and arguments
+        run: bash ops/tests/operator-unlock.test.sh

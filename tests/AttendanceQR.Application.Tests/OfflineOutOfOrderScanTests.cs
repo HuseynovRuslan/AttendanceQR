@@ -49,11 +49,20 @@ public class OfflineOutOfOrderScanTests
         var day = await h.Db.AttendanceRecords.SingleAsync();
         Assert.Equal(Anchor, day.CheckInAtUtc);
         Assert.Null(day.CheckOutAtUtc);
-        // And the admin can see what happened, with both times in Baku.
-        var row = await h.Db.AuditLogs.SingleAsync(a => a.Reason!.StartsWith("OfflineOutOfOrder|"));
-        Assert.Equal(AuditEventType.CheckInRejected, row.EventType);
-        Assert.Equal("OfflineOutOfOrder|skan 16.09 07:55, qeyddəki giriş 08:10", row.Reason);
+        // Since 08.12.2026 (round 2) the scan itself is KEPT beside the day it came before — the admin makes it the arrival
+        // with one decision — and the audit line carries both times, in Baku.
+        var kept = await h.Db.KeptScans.SingleAsync();
+        Assert.Equal((KeptScanReason.OutOfOrder, Anchor.AddMinutes(-15), day.Id, true),
+            (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId, kept.Offline));
+        Assert.Null(kept.ResolvedAtUtc);
+        var row = await h.Db.AuditLogs.SingleAsync(a => a.Reason!.StartsWith("Kept|OutOfOrder|"));
+        Assert.Equal(AuditEventType.ScanKeptForReview, row.EventType);
+        Assert.Equal("Kept|OutOfOrder|skan 16.09 07:55, qeyddəki giriş 08:10", row.Reason);
+        Assert.True(Kept(replay));
     }
+
+    private static bool Kept(IActionResult r) =>
+        r is ObjectResult { Value: { } v } && v.GetType().GetProperty("kept")?.GetValue(v) is true;
 
     [Fact]
     public async Task A_queued_double_tap_after_the_arrival_is_still_the_double_tap()

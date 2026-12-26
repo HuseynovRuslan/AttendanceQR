@@ -31,9 +31,11 @@ public class PayrollManagerScopeTests
 
     // A range that is entirely finished, so every row is read from DailySummaries and nothing is
     // computed live against the machine clock. A range touching today would make these amounts depend
-    // on when the suite runs.
+    // on when the suite runs. A WHOLE month since audit DAT-003: the payroll pays the salary earned
+    // inside the period, so a week would price a week's share and the figures below would be about
+    // proration rather than scope.
     private static readonly DateOnly From = new(2026, 6, 1);
-    private static readonly DateOnly To = new(2026, 6, 7);
+    private static readonly DateOnly To = new(2026, 6, 30);
 
     private sealed class Harness : IDisposable
     {
@@ -75,22 +77,23 @@ public class PayrollManagerScopeTests
                 EmployeeId = ManagerId, LocationId = MyBranch, TenantId = TenantId,
             });
 
-            // Distinct salaries, all divisible by the 7 scheduled days in the range, so every amount
-            // below is exact and a single leaked row moves the totals by a recognisable number.
-            Db.Employees.Add(Person(ManagerId, "Menecer Ozu", EmployeeRole.Manager, MyBranch, 1400m));
-            Db.Employees.Add(Person(StaffOneId, "Isci Bir", EmployeeRole.Employee, MyBranch, 700m));
-            Db.Employees.Add(Person(StaffTwoId, "Isci Iki", EmployeeRole.Employee, MyBranch, 700m));
-            Db.Employees.Add(Person(PeerManagerId, "Ikinci Menecer", EmployeeRole.Manager, MyBranch, 2100m));
+            // Distinct salaries, all divisible by June's 30 working days (every day of the week is one
+            // at these branches), so every amount below is exact and a single leaked row moves the
+            // totals by a recognisable number.
+            Db.Employees.Add(Person(ManagerId, "Menecer Ozu", EmployeeRole.Manager, MyBranch, 1200m));
+            Db.Employees.Add(Person(StaffOneId, "Isci Bir", EmployeeRole.Employee, MyBranch, 600m));
+            Db.Employees.Add(Person(StaffTwoId, "Isci Iki", EmployeeRole.Employee, MyBranch, 600m));
+            Db.Employees.Add(Person(PeerManagerId, "Ikinci Menecer", EmployeeRole.Manager, MyBranch, 1800m));
             // Placed at the manager's OWN branch on purpose: an admin carries a LocationId too (it is
             // where they clock in), so branch membership alone would price the person above the manager.
-            Db.Employees.Add(Person(SameBranchAdminId, "Sirket Admini", EmployeeRole.Admin, MyBranch, 2800m));
-            Db.Employees.Add(Person(OtherBranchStaffId, "Yad Filial Iscisi", EmployeeRole.Employee, OtherBranch, 700m));
+            Db.Employees.Add(Person(SameBranchAdminId, "Sirket Admini", EmployeeRole.Admin, MyBranch, 2400m));
+            Db.Employees.Add(Person(OtherBranchStaffId, "Yad Filial Iscisi", EmployeeRole.Employee, OtherBranch, 600m));
             Db.SaveChanges();
 
             // The report reads finished days from DailySummaries; with the table empty every row would
             // be missing for the harmless reason that there is no data, and the scope would prove
-            // nothing. Five worked days and two unexcused absences each: divisor 7, so a 700 salary
-            // deducts 200 and pays 500.
+            // nothing. Twenty-eight worked days and two unexcused absences each: a norm of 30, so a 600
+            // salary is 20 a day, deducts 40 and pays 560.
             foreach (var e in Db.Employees.ToList())
             {
                 var branch = e.LocationId;
@@ -98,8 +101,8 @@ public class PayrollManagerScopeTests
                     Db.DailySummaries.Add(new DailySummary
                     {
                         TenantId = TenantId, EmployeeId = e.Id, LocationId = branch, SummaryDate = d,
-                        Status = d.Day <= 5 ? DailySummaryStatus.OnTime : DailySummaryStatus.Absent,
-                        WorkedMinutes = d.Day <= 5 ? 480 : 0,
+                        Status = d.Day <= 28 ? DailySummaryStatus.OnTime : DailySummaryStatus.Absent,
+                        WorkedMinutes = d.Day <= 28 ? 480 : 0,
                     });
             }
             Db.SaveChanges();
@@ -150,8 +153,8 @@ public class PayrollManagerScopeTests
         var (_, report) = await h.PayrollAsync(h.ManagerId, EmployeeRole.Manager);
 
         var mine = Assert.Single(report!.Rows, r => r.EmployeeId == h.ManagerId);
-        Assert.Equal(1400m, mine.MonthlySalary);
-        Assert.Equal(1000m, mine.Payable); // 1400 less (1400/7 per day, twice) for the two absences
+        Assert.Equal(1200m, mine.MonthlySalary);
+        Assert.Equal(1120m, mine.Payable); // 1200 less (1200/30 per day, twice) for the two absences
     }
 
     [Fact]
@@ -172,16 +175,16 @@ public class PayrollManagerScopeTests
     public async Task The_totals_carry_only_the_visible_rows()
     {
         // A row can be filtered out of the table and still be summed into the footer, which leaks the
-        // same number more quietly: the admin's 2800 would arrive as a company total nobody could
+        // same number more quietly: the admin's 2400 would arrive as a company total nobody could
         // account for from the lines above it.
         using var h = new Harness();
 
         var (_, report) = await h.PayrollAsync(h.ManagerId, EmployeeRole.Manager);
 
         Assert.Equal(3, report!.Rows.Count);              // two staff + the manager
-        Assert.Equal(2800m, report.TotalMonthlySalary);   // 700 + 700 + 1400, not 7700
-        Assert.Equal(800m, report.TotalDeduction);
-        Assert.Equal(2000m, report.TotalPayable);
+        Assert.Equal(2400m, report.TotalMonthlySalary);   // 600 + 600 + 1200, not 7200
+        Assert.Equal(160m, report.TotalDeduction);
+        Assert.Equal(2240m, report.TotalPayable);
         Assert.Equal(report.Rows.Sum(r => r.Payable), report.TotalPayable);
     }
 
@@ -220,7 +223,7 @@ public class PayrollManagerScopeTests
         Assert.Equal(ReportAccess.Allowed, access);
         var row = Assert.Single(report!.Rows);
         Assert.Equal(h.OtherBranchStaffId, row.EmployeeId);
-        Assert.Equal(500m, row.Payable);
+        Assert.Equal(560m, row.Payable);
     }
 
     [Fact]
@@ -239,7 +242,7 @@ public class PayrollManagerScopeTests
         Assert.Contains(h.PeerManagerId, ids);
         Assert.Contains(h.SameBranchAdminId, ids);
         Assert.Contains(h.OtherBranchStaffId, ids);
-        Assert.Equal(8400m, report.TotalMonthlySalary);
+        Assert.Equal(7200m, report.TotalMonthlySalary);
     }
 
     [Fact]

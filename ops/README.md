@@ -208,6 +208,26 @@ with ✅, the daily report with ℹ️.
 persists (`ALERT_REPEAT_HOURS`), and sends a ✅ line when it clears. Alerting every run would be 288
 messages a day for one broken container, and a channel people mute is worse than no channel.
 
+## operator-unlock.sh — the operator's break-glass code (B1.1) — OFF
+
+For an operator (owner or group head) locked out of the console by wrong PINs. Run by a person with
+root on the server:
+
+    sudo /opt/attendanceqr/ops/operator-unlock.sh <employee-id>                     # a one-time code
+    sudo /opt/attendanceqr/ops/operator-unlock.sh --revoke-sessions <employee-id>   # end their sessions
+
+It shows the operator's name and role, asks for a reason and for the name typed back, writes syslog
+(`qrlog-breakglass`), runs `dotnet AttendanceQR.Api.dll ops …` inside the backend container and tells
+the watchdog channel. The code goes only to the owner's private Telegram chat, through a bot of its own
+(`OperatorUnlock__TelegramBotToken`, `OperatorUnlock__TelegramChatId`); this script and the server never
+print it. With the code and their PIN the operator signs in once; the lock and the failure history stay.
+
+**It is switched off.** `docker-compose.prod.yml` sets `OperatorUnlock__Enabled: "false"` as a literal,
+and while it is off the console ignores a code and the command refuses to make one. It is turned on
+only by a release, and only after the owner's preconditions are met. Ending sessions
+(`--revoke-sessions`) works regardless. The preconditions and the operator's runbook are kept outside
+the repository.
+
 ## External uptime alerting — 3 minutes, do this once
 
 The watchdog covers "a container broke". It cannot cover "the server is off", because it is on the

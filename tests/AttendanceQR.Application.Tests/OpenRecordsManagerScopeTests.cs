@@ -579,7 +579,9 @@ public class OpenRecordsManagerScopeTests
         var line = Assert.Single(f.Db.AuditLogs.Where(a => a.EventType == AuditEventType.RecordEditedByAdmin));
         Assert.Equal(f.MyWorkerId, line.EmployeeId);
         Assert.Contains($"By {f.AdminId}", line.Reason);
-        Assert.Contains("09:00–— UTC → 09:00–18:00 UTC", line.Reason);
+        // DAT-001: with the dates and the length, not times of day alone — a check-out moved by days must show.
+        var d = Fixture.OpenDate.ToString("yyyy-MM-dd");
+        Assert.Contains($"{d} 09:00–— UTC → {d} 09:00–{d} 18:00 UTC (9:00 saat)", line.Reason);
         Assert.EndsWith("Səbəb: Çıxış vurmağı unudub", line.Reason);
     }
 

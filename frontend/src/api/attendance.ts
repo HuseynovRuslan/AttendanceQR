@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { API_BASE_URL, apiRequest, getToken } from './client'
 import { rememberCompanyFeatures } from '../lib/companyFeatures'
 import { type AttendanceReport } from './admin'
 
@@ -356,12 +356,128 @@ export interface OpenRecord {
   /** «Elastik qrafik» on that day: no shift end to suggest or to batch-close at — the admin types the real exit.
    *  Absent (an older server) reads as a fixed shift. */
   flexible?: boolean
+  /** The scan that could not close it by itself (over 28 hours, or long after the shift's end) — when it came. What the
+   *  person's phone saw, not a decision: the real end is still typed, under the same limits. Null/absent: none. */
+  proposedCheckOutAtUtc?: string | null
 }
 
 /** GET /api/admin/attendance/open — past days with a check-in but no check-out (today excluded).
  * The nightly summary counts these as 0 hours worked until an admin sets a check-out time. */
 export function getOpenRecords() {
   return apiRequest<OpenRecord[]>('/api/admin/attendance/open')
+}
+
+/**
+ * A record a scan set aside for a person instead of deciding it (08.12.2026, the owner's items 1 and 3):
+ *  • MorningParked — a morning left open, which the evening arrival used to DELETE: kept, closed at its own check-in and
+ *    counted for nothing until somebody gives it its real end (or decides it was a repeat scan);
+ *  • CheckOutDeferred — a check-out that would have made the stretch longer than 28 hours, or that came long after the
+ *    shift's planned end: the stretch stays open, the scan's time beside it.
+ */
+export interface ReviewRecord {
+  recordId: string
+  employeeId: string
+  employeeName: string
+  locationName: string
+  attendanceDate: string
+  reason: 'MorningParked' | 'CheckOutDeferred'
+  checkInAtUtc: string | null
+  checkOutAtUtc: string | null
+  /** The scan's time: the kept check-out, or — for a parked morning — the evening arrival, the latest its end can be. */
+  proposedCheckOutAtUtc: string | null
+  raisedAtUtc: string | null
+  voided: boolean
+  /** The person's own «çıxışı unutdum» for it waits too — deciding the claim decides this. */
+  pendingClaim: boolean
+  /** May THIS caller decide it — the rule the write applies. */
+  decidable: boolean
+}
+
+export function getReviewRecords() {
+  return apiRequest<ReviewRecord[]>('/api/admin/attendance/review')
+}
+
+/** A person decides it: the real end (held to the hand-typed limits), or «nothing» (a repeat scan; not this stretch's end). */
+export function resolveReview(recordId: string, outcome: 'CheckOut' | 'Dismiss', reason: string, checkOutAtUtc?: string) {
+  return apiRequest<{ resolved: string } | { error: string }>(`/api/admin/attendance/${recordId}/review`, {
+    method: 'POST',
+    body: { outcome, reason, checkOutAtUtc: checkOutAtUtc ?? null },
+  })
+}
+
+/**
+ * Why the scan path KEPT a scan for a person instead of writing it (08.12.2026, the owner's rule: no real scan is lost in
+ * silence — what the system cannot decide, it keeps as it came and shows here).
+ */
+export type KeptScanReason =
+  | 'AfterDayClosed' | 'InsideDay' | 'AfterNightClosed' | 'OutOfOrder' | 'EarlyExitUnconfirmed'
+  | 'LongSessionUnanswered' | 'ForgottenCheckOutToday' | 'DeferredAgain'
+  | 'CheckOutDeferred' | 'TooSoonAfterArrival' | 'ClockAhead'
+
+/** A kept scan still waiting for a person — GET /api/admin/attendance/kept-scans. */
+export interface KeptScanRow {
+  keptScanId: string
+  employeeId: string
+  employeeName: string
+  locationName: string | null
+  /** The company day the scan's time falls on. */
+  attendanceDate: string
+  /** When it was taken — the phone's time for an offline scan. */
+  scanAtUtc: string
+  receivedAtUtc: string
+  offline: boolean
+  /** SEC-003 doubts about an offline scan's phone time, as the server names them; null when none. */
+  offlineFlags: string | null
+  reason: KeptScanReason
+  /** A selfie this caller may open — false where it has none, and where the caller may not see the person's face (the
+   *  ordinary selfie's rule: «attendance.photos.view» over the person's own branch). */
+  hasPhoto: boolean
+  accuracyMeters: number | null
+  mockLocation: boolean | null
+  qrless: boolean
+  /** The stretch it was judged against, as it stands now. */
+  related: {
+    recordId: string
+    attendanceDate: string
+    checkInAtUtc: string | null
+    checkOutAtUtc: string | null
+    voided: boolean
+  } | null
+  /** Hints: may its time become that stretch's arrival / exit (the server judges again when it is decided). */
+  canCheckIn: boolean
+  canCheckOut: boolean
+  /** Hint: it may be the arrival of the OPEN stretch it came before, whose recorded arrival was then its exit (a queued
+   *  arrival the live exit overtook) — within one stretch's reach. Absent (an older server) reads as no. */
+  canCheckInAndOut?: boolean
+  /** May THIS caller decide it — the rule the write applies. */
+  decidable: boolean
+}
+
+export function getKeptScans() {
+  return apiRequest<KeptScanRow[]>('/api/admin/attendance/kept-scans')
+}
+
+export type KeptScanOutcome = 'Dismiss' | 'CheckIn' | 'CheckOut' | 'NewStretch' | 'CheckInAndOut'
+
+/** A person decides a kept scan. NewStretch may carry the exit typed for it; every time is held to the hand-typed limits. */
+export function resolveKeptScan(keptScanId: string, outcome: KeptScanOutcome, reason: string, checkOutAtUtc?: string) {
+  return apiRequest<{ resolved: string } | { error: string }>(`/api/admin/attendance/kept-scans/${keptScanId}/resolve`, {
+    method: 'POST',
+    body: { outcome, reason, checkOutAtUtc: checkOutAtUtc ?? null },
+  })
+}
+
+/** The selfie a kept scan carried — fetched with the admin's own token (a plain <img src> would carry none). */
+export async function fetchKeptScanPhoto(keptScanId: string): Promise<Blob | null> {
+  const token = getToken()
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/admin/attendance/kept-scans/${keptScanId}/photo`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    return res.ok ? await res.blob() : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -388,7 +504,9 @@ export function recomputeDays(from: string, to: string) {
 /** The reason is required since 2026-10-15 — one for the batch, written into each day's audit line. */
 export function closeOpenDays(recordIds: string[], reason: string) {
   // flexible: «Elastik qrafik» sessions left out — they have no shift end; each is closed by hand with its real time.
-  return apiRequest<{ closed: number; skipped: number; awaiting?: number; flexible?: number } | { error: string }>(
+  // implausible (DAT-001): days the shift's end would make longer than a day, or lay over another stretch — by hand too.
+  // busy (DAT-001): days whose person another write (a scan, another admin) held past the wait — left open, close again.
+  return apiRequest<{ closed: number; skipped: number; awaiting?: number; flexible?: number; implausible?: number; busy?: number } | { error: string }>(
     '/api/admin/attendance/close-open',
     { method: 'POST', body: { recordIds, reason } },
   )
@@ -458,6 +576,25 @@ export function voidFraudRecord(
       revokeDevice: opts.revokeDevice ?? false,
       notifyEmployee: opts.notifyEmployee ?? true,
     } },
+  )
+}
+
+/**
+ * «Yoxlanıldı» — SEC-003: the doubtful offline time(s) of this record were looked at and stand. Takes it off the
+ * Problems list, the tabel's «!» and the reports' count; the times themselves are not touched. A record judged false is
+ * voided instead. Answers `already: true` when somebody checked it first.
+ *
+ * `seen` is the reasons the admin was shown for each side. If the record says something else by now — a doubtful
+ * check-out synced onto it after the list loaded — the server answers 409 «Changed» instead of covering it unseen.
+ */
+export function reviewOfflineRecord(
+  recordId: string,
+  seen: { checkInFlags: readonly string[]; checkOutFlags: readonly string[] },
+  reason?: string,
+) {
+  return apiRequest<{ reviewed: string; at: string; already: boolean } | { error: string }>(
+    `/api/admin/attendance/${recordId}/offline-review`,
+    { method: 'POST', body: { reason: reason?.trim() || null, checkInFlags: seen.checkInFlags, checkOutFlags: seen.checkOutFlags } },
   )
 }
 

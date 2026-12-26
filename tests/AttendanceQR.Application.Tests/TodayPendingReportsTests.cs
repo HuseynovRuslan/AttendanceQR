@@ -386,7 +386,9 @@ public class TodayPendingReportsTests
         var r = w.At(D12, hour, minute);
 
         Assert.Equal(expected, Code(await w.Tabel(r, w.LongGrace), D11));
-        Assert.Equal(expected == "G" ? 0m : 3100m / 1, (await w.Payroll(r, w.LongGrace, D11, D11)).Deduction);
+        // One day's pay: 3100 over March's 31 working days (every day is one on this shift). The norm is the WHOLE
+        // month's since audit DAT-003 — a one-day report used to divide by its one day and dock the entire salary.
+        Assert.Equal(expected == "G" ? 0m : 3100m / 31, (await w.Payroll(r, w.LongGrace, D11, D11)).Deduction);
     }
 
     // ─── Scope and one rule ──────────────────────────────────────────────────────────────────────────

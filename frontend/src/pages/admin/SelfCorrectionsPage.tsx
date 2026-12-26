@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAccess } from '../../auth/AccessContext'
 import { useAuth } from '../../auth/AuthContext'
 import { EmployeeLink } from '../../components/EmployeeLink'
-import { correctionError, useCorrectionReason } from '../../components/CorrectionReason'
+import { DECISION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { IconCheck, IconX } from '../../components/icons'
 import {
   decideSelfCorrection,
@@ -72,7 +72,7 @@ export function SelfCorrectionsPage() {
     const r = await decideSelfCorrection(item.id, approve, reason)
     setBusy(null)
     if (r.status === 200) await load()
-    else setError(correctionError(r.data, 'Alınmadı — yenidən cəhd edin.'))
+    else setError(correctionError(r.data, 'Alınmadı — yenidən cəhd edin.', DECISION_ERROR))
   }
 
   async function toggleApproval(on: boolean) {

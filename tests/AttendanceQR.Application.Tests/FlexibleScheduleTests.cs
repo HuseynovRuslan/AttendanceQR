@@ -398,14 +398,18 @@ public class FlexibleScheduleTests
         Assert.Equal("ConfirmLongSession", Error(asked));
         Assert.Equal(true, Field(asked, "sameDay"));
 
-        // «I forgot to sign out»: one day holds one open session, so nothing is opened beside it and nothing closed —
-        // the arrival is on the Problems screen with this morning's time, for the admin.
+        // «I forgot to sign out»: one day holds one open session, so nothing is opened beside it and nothing closed — the
+        // arrival is KEPT as it came beside this morning's session (08.12.2026, round 2), for the admin to make it with
+        // one decision once the morning's real exit is typed.
         var forgot = await h.ScanAt(Utc(Mon, 20), longSession: "new");
         Assert.Equal("ForgottenCheckOutToday", Error(forgot));
+        Assert.Equal(true, Field(forgot, "kept"));
         var open = Assert.Single(h.Sessions());
         Assert.Null(open.CheckOutAtUtc);
-        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.EventType == AuditEventType.CheckInRejected
-                                                            && a.Reason == "FlexibleForgottenToday|07:00");
+        var kept = Assert.Single(h.Db.KeptScans.AsNoTracking());
+        Assert.Equal((KeptScanReason.ForgottenCheckOutToday, Utc(Mon, 20), open.Id), (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId));
+        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.EventType == AuditEventType.ScanKeptForReview
+                                                            && a.Reason!.StartsWith("Kept|ForgottenCheckOutToday|"));
 
         // «Yes, a long day»: closed at this scan.
         var closed = await h.ScanAt(Utc(Mon, 20, 5), longSession: "close");
@@ -414,15 +418,21 @@ public class FlexibleScheduleTests
     }
 
     [Fact]
-    public async Task An_offline_scan_on_a_long_session_is_refused_and_reported_never_guessed()
+    public async Task An_offline_scan_on_a_long_session_is_kept_for_a_person_never_guessed()
     {
         using var h = new Harness();
         await h.ScanAt(Utc(Mon, 18));
 
         var replay = await h.At(Utc(Tue, 9)).Scan(h.Poster(offlineAtUtc: Utc(Tue, 8)));
         Assert.Equal("ConfirmLongSession", Error(replay));
-        Assert.Null(Assert.Single(h.Sessions()).CheckOutAtUtc);           // still open: neither closed nor doubled
-        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.Reason == "FlexibleLongSessionOffline");
+        Assert.Equal(true, Field(replay, "kept"));
+        var session = Assert.Single(h.Sessions());
+        Assert.Null(session.CheckOutAtUtc);                                // still open: neither closed nor doubled
+        // Nobody could answer «close or new?» for a replay: the scan is kept as it came, beside the session (round 2).
+        var kept = Assert.Single(h.Db.KeptScans.AsNoTracking());
+        Assert.Equal((KeptScanReason.LongSessionUnanswered, Utc(Tue, 8), session.Id, true),
+            (kept.Reason, kept.ScanAtUtc, kept.RelatedRecordId, kept.Offline));
+        Assert.Contains(h.Db.AuditLogs.AsNoTracking(), a => a.Reason != null && a.Reason.StartsWith("Kept|LongSessionUnanswered|"));
     }
 
     [Fact]
@@ -526,9 +536,11 @@ public class FlexibleScheduleTests
         Assert.Null(Error(await h.ScanAt(Utc(Mon, 9))));
         var voidedId = Assert.Single(h.Sessions()).Id;
 
-        // An admin voids it from the live board, while it is still open.
-        Assert.IsType<OkObjectResult>(await Admin(h).VoidFraud(
-            voidedId, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush()));
+        // An admin can no longer void it while it is still open (08.12.2026, the owner's item 2) — the server refuses...
+        Assert.Equal("VoidOpenRecord", Error(await Admin(h).VoidFraud(
+            voidedId, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush())));
+        // ...but sessions voided while open before that rule are in the database, and one must still never block a day.
+        VoidedWhileOpenBeforeTheRule(h, voidedId);
 
         // The genuine arrival. It used to be refused with DuplicateCheckIn, and so was every scan after it that day.
         var arrival = await h.ScanAt(Utc(Mon, 10));
@@ -558,13 +570,26 @@ public class FlexibleScheduleTests
         using var h = new Harness(openIndex: true);
         Assert.Null(Error(await h.ScanAt(Utc(Mon, 9), h.FixedId)));
         var id = Assert.Single(h.Sessions(h.FixedId)).Id;
-        Assert.IsType<OkObjectResult>(await Admin(h).VoidFraud(
-            id, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush()));
+        // Refused today (08.12.2026, item 2); a row voided while open before the rule is what the scan meets.
+        Assert.Equal("VoidOpenRecord", Error(await Admin(h).VoidFraud(
+            id, new VoidFraudRequest("Saxta şəkil", NotifyEmployee: false), new StubPush())));
+        VoidedWhileOpenBeforeTheRule(h, id);
         Assert.Null(h.Db.AttendanceRecords.AsNoTracking().Single(r => r.Id == id).CheckOutAtUtc);
 
         Assert.Equal("CheckOut", Field(await h.ScanAt(Utc(Mon, 18), h.FixedId), "action"));
         Assert.Equal(Utc(Mon, 18), Assert.Single(h.Sessions(h.FixedId)).CheckOutAtUtc);
         Assert.Equal(0, h.OpenIndex!.Refusals);
+    }
+
+    /// <summary>A void as the endpoint wrote it before 08.12.2026, when an open record could still be voided — rows like
+    /// this are in the database, and the scan path must keep handling them.</summary>
+    private static void VoidedWhileOpenBeforeTheRule(Harness h, Guid recordId)
+    {
+        var row = h.Db.AttendanceRecords.Single(r => r.Id == recordId);
+        row.VoidedAtUtc = DateTime.UtcNow;
+        row.VoidedByEmployeeId = Guid.NewGuid();
+        row.VoidReason = "Saxta şəkil";
+        h.Db.SaveChanges();
     }
 
     // ─── a day nobody came ──────────────────────────────────────────────────────────────────────────

@@ -16,4 +16,12 @@ public class JwtOptions
     // date rather than omitting expiry. There is no revocation/refresh mechanism, so a leaked
     // token stays valid indefinitely; that trade-off is accepted here.
     public int ExpiryMinutes { get; set; } = 52_560_000;
+
+    /// <summary>
+    /// How long an operator-console session lasts (<see cref="OperatorSession"/>, SEC-005): 12 hours unless set
+    /// (<c>Jwt__OperatorExpiryMinutes</c>). The console opens every company, so its key must not live as long as
+    /// an employee's; the audit proposed 8–12 hours, and the exact figure is the owner's choice. When it runs out
+    /// the console signs the operator out and asks for the PIN again — that is the whole cost.
+    /// </summary>
+    public int OperatorExpiryMinutes { get; set; } = 720;
 }

@@ -7,6 +7,16 @@ public interface IJwtService
     /// <summary>Issues a signed login JWT for the given employee.</summary>
     string GenerateToken(Employee employee);
 
+    /// <summary>
+    /// The operator console's session token (SEC-005): the ordinary claims plus <see cref="OperatorSession"/>,
+    /// valid for <see cref="JwtOptions.OperatorExpiryMinutes"/>. Minted by operator-login and nowhere else; the
+    /// console refuses any token without it.
+    ///
+    /// The default only keeps test doubles compiling: it returns an ordinary token, which the console refuses —
+    /// an implementation that forgets to override this fails closed.
+    /// </summary>
+    string GenerateOperatorToken(Employee employee) => GenerateToken(employee);
+
     /// <summary>Issues a login JWT for <paramref name="employee"/> on behalf of a super-admin who is
     /// impersonating them for support. Carries an "imp" claim (the operator's employee id) so the
     /// session is identifiable as impersonation.

@@ -41,6 +41,10 @@ public sealed class DataRetentionJob : BackgroundService
     private const int NotificationEventDoneDays = 7;
     private const int NotificationEventFailedDays = 30;
 
+    // The selfie a kept scan carried (KeptScan.Photo), as long as a check-in's selfie is kept: the photo store's own
+    // RetentionDays (PhotoCleanupJob), 90 when nothing is configured.
+    private const int KeptScanPhotoDays = 90;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<DataRetentionJob> _logger;
     private readonly TimeZoneInfo _timeZone;
@@ -71,7 +75,8 @@ public sealed class DataRetentionJob : BackgroundService
         }
     }
 
-    private async Task RunOnceAsync(CancellationToken ct)
+    /// <summary>One pass over every company (internal: a test runs it against a real database).</summary>
+    internal async Task RunOnceAsync(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
 
@@ -126,6 +131,19 @@ public sealed class DataRetentionJob : BackgroundService
                         "DataRetentionJob: tenant {Tenant} dropped {Count} pending photo uploads older than 24h — these selfies are LOST",
                         tenantId, stalePhotos);
 
+                // A kept scan's selfie (KeptScan.Photo) lives no longer than a check-in's (the 90 days the selfie cleanup
+                // keeps them in storage), whether or not a person has decided it yet. The kept scan itself stays: it is the
+                // record of a tap somebody's pay may depend on.
+                var photoDays = scope.ServiceProvider
+                    .GetService<Microsoft.Extensions.Options.IOptions<Infrastructure.Services.MinioOptions>>()?.Value.RetentionDays
+                    is int configured and > 0 ? configured : KeptScanPhotoDays;
+                var keptPhotos = await db.KeptScans
+                    .Where(k => k.Photo != null && k.ReceivedAtUtc < now.AddDays(-photoDays))
+                    .ExecuteUpdateAsync(s => s.SetProperty(k => k.Photo, (byte[]?)null), ct);
+                if (keptPhotos > 0)
+                    _logger.LogInformation("DataRetentionJob: tenant {Tenant} cleared {Count} kept-scan selfies past {Days} days",
+                        tenantId, keptPhotos, photoDays);
+
                 if (scans + notifications + audits + deliveries + lines + events + telemetry > 0)
                     _logger.LogInformation(
                         "DataRetentionJob: tenant {Tenant} pruned {Scans} processed scans, {Notifications} notifications, {Audits} audit rows, "
@@ -136,6 +154,21 @@ public sealed class DataRetentionJob : BackgroundService
             {
                 _logger.LogError(ex, "DataRetentionJob: retention failed for tenant {Tenant}", tenantId);
             }
+        }
+
+        // The operator break-glass codes (B1.1): global, so once a run rather than per tenant; a month after they were issued
+        // (the audit rows that tell of them stay their 365 days).
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var codes = await OperatorUnlock.OperatorUnlockCodes.PruneAsync(db, now, ct);
+            if (codes > 0)
+                _logger.LogInformation("DataRetentionJob: pruned {Codes} operator unlock codes", codes);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DataRetentionJob: pruning operator unlock codes failed");
         }
     }
 

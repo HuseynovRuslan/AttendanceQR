@@ -684,15 +684,140 @@ public class LastNightArrivalTests
     }
 
     [Fact]
-    public async Task A_days_cover_closed_in_the_evening_still_refuses_a_further_scan()
+    public async Task A_days_cover_closed_in_the_evening_lets_tonights_arrival_in()
     {
-        // 07:46 → 17:51 is a day's work. A scan after it is the ordinary «artıq tamamlamısınız», unchanged.
+        // 07:46 → 17:51 is a day's work before tonight's 18:00 shift. The owner's item of 08.12.2026 (round 2): a morning
+        // block closed after noon no longer turns the night away — it was refused at the poster and, from the phone's
+        // queue, dropped in silence as «already recorded». The night opens as the day's second stretch.
         using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
         await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
         await h.At(Utc(D1, 17, 51)).Scan(h.Poster());
 
-        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 18, 10)).Scan(h.Poster()));
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 18, 10)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D2, 8, 0)).Scan(h.Poster())));
+
+        var records = await h.RecordsAsync();
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Equal(D1, r.AttendanceDate));
+        Assert.Equal((Utc(D1, 18, 10), Utc(D2, 8, 0)), (records[1].CheckInAtUtc!.Value, records[1].CheckOutAtUtc!.Value));
+    }
+
+    private static AttendanceRecordDto? Today(IActionResult r) => (r as OkObjectResult)?.Value as AttendanceRecordDto;
+
+    [Fact]
+    public async Task The_screen_offers_tonights_scan_after_a_morning_closed_after_noon()
+    {
+        // Independent review, 08.12.2026 round 2: the scan path took this arrival, but /me/today answered «finished» —
+        // the phone hid the button, closed the camera, and the person could not scan at all. The screen asks the same rule.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 13, 0)).Scan(h.Poster())));
+
+        // Before tonight's early tolerance (16:00) the day reads finished; from it on, the next scan is tonight's arrival.
+        Assert.False(Today(await h.At(Utc(D1, 15, 0)).MyToday())!.MayScanAgain);
+        Assert.True(Today(await h.At(Utc(D1, 16, 30)).MyToday())!.MayScanAgain);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 16, 30)).Scan(h.Poster())));
+    }
+
+    [Fact]
+    public async Task Two_morning_stretches_one_written_by_a_person_still_let_tonights_arrival_in()
+    {
+        // The second half of last night filed today (02:30 → 08:00) and a morning's work a person wrote in after it
+        // (09:00 → 12:00): neither can be tonight's, so tonight still opens — on the screen and at the poster.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 2, 30)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 8, 0)).Scan(h.Poster())));
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = D1, CheckInAtUtc = Utc(D1, 9, 0), CheckOutAtUtc = Utc(D1, 12, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.SaveChanges();
+
+        Assert.True(Today(await h.At(Utc(D1, 17, 50)).MyToday())!.MayScanAgain);
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 17, 55)).Scan(h.Poster())));
+        Assert.Equal(3, (await h.RecordsAsync()).Count(r => r.AttendanceDate == D1));
+    }
+
+    [Fact]
+    public async Task An_afternoon_stretch_on_the_day_keeps_tonights_scan_for_a_person_instead()
+    {
+        // A stretch that BEGAN in the afternoon may be tonight's own early arrival closed by a mis-tap: nothing opens on a
+        // guess — the evening scan is kept for a person, and the screen does not promise an arrival.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        h.Db.AttendanceRecords.Add(new AttendanceRecord
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, EmployeeId = h.EmployeeId, LocationId = h.LocationId,
+            AttendanceDate = D1, CheckInAtUtc = Utc(D1, 13, 0), CheckOutAtUtc = Utc(D1, 15, 0), Status = AttendanceStatus.OnTime,
+        });
+        h.Db.SaveChanges();
+
+        Assert.False(Today(await h.At(Utc(D1, 18, 0)).MyToday())!.MayScanAgain);
+        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 18, 5)).Scan(h.Poster()));
+        Assert.Equal(KeptScanReason.AfterDayClosed, Assert.Single(h.Db.KeptScans.AsNoTracking()).Reason);
+    }
+
+    [Theory]
+    //          now      start   blocks (in–out; «open» for none)                expected
+    [InlineData("17:55", "18:00", "02:30-08:00", true)]
+    [InlineData("17:55", "18:00", "02:30-08:00,09:00-12:00", true)]    // two morning stretches
+    [InlineData("17:55", "18:00", "07:46-17:51", true)]                // closed after noon (round 2)
+    [InlineData("17:55", "18:00", "02:30-08:00,13:00-15:00", false)]   // one began in the afternoon
+    [InlineData("17:55", "18:00", "02:30-08:00,09:00-open", false)]    // one still open: that is a check-out
+    [InlineData("15:59", "18:00", "02:30-08:00,09:00-12:00", false)]   // before the early tolerance
+    public void The_evening_arrival_after_the_mornings_stretches(string now, string start, string blocks, bool expected)
+    {
+        var list = blocks.Split(',').Select(b => b.Split('-'))
+            .Select(p => ((TimeOnly?)TimeOnly.Parse(p[0]), p[1] == "open" ? (TimeOnly?)null : TimeOnly.Parse(p[1])))
+            .ToList();
+        Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlocks(
+            TimeOnly.Parse(now), TimeOnly.Parse(start), isOvernight: true, hasSecondWindow: false, list));
+    }
+
+    [Fact]
+    public async Task The_same_evening_arrival_from_the_phones_queue_opens_the_night_too()
+    {
+        // The offline half of the same item: the 18:10 tap queued with no signal and sent at 21:00.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
+        await h.At(Utc(D1, 17, 51)).Scan(h.Poster());
+
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 21, 0)).Scan(h.Poster(offlineAtUtc: Utc(D1, 18, 10)))));
+
+        var records = await h.RecordsAsync();
+        Assert.Equal(2, records.Count);
+        Assert.Equal(Utc(D1, 18, 10), records[1].CheckInAtUtc);
+        Assert.True(records[1].WasOffline);
+    }
+
+    [Fact]
+    public async Task A_tap_in_the_cool_off_of_the_mornings_exit_is_still_the_double_tap_and_opens_nothing()
+    {
+        // 17:51 exit, 17:54 «did it work?» — inside the cool-off: the exit it repeats is on the books, nothing opens.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
+        await h.At(Utc(D1, 17, 51)).Scan(h.Poster());
+
+        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 17, 54)).Scan(h.Poster()));
         Assert.Single(await h.RecordsAsync());
+        Assert.Empty(h.Db.KeptScans.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task A_queued_scan_from_inside_the_morning_block_is_kept_never_laid_over_it()
+    {
+        // The morning block ran 07:46 → 17:51; a scan taken at 17:00 reaches the server only at 21:00. Opening the night
+        // at 17:00 would lay it over the morning — the same hours paid twice. It is kept for a person instead.
+        using var h = new Harness(new TimeOnly(18, 0), new TimeOnly(8, 0));
+        await h.At(Utc(D1, 7, 46)).Scan(h.Poster());
+        await h.At(Utc(D1, 17, 51)).Scan(h.Poster());
+
+        var result = await h.At(Utc(D1, 21, 0)).Scan(h.Poster(offlineAtUtc: Utc(D1, 17, 0)));
+
+        Assert.IsType<ConflictObjectResult>(result);
+        Assert.Single(await h.RecordsAsync());
+        var kept = Assert.Single(h.Db.KeptScans.AsNoTracking());
+        Assert.Equal((KeptScanReason.InsideDay, Utc(D1, 17, 0)), (kept.Reason, kept.ScanAtUtc));
     }
 
     [Fact]
@@ -707,22 +832,23 @@ public class LastNightArrivalTests
     }
 
     [Theory]
-    //          now      start   night  split  blocks open   in       out      expected
-    [InlineData("17:55", "18:00", true, false, 1, false, "02:30", "08:00", true)]
-    [InlineData("16:00", "18:00", true, false, 1, false, "02:30", "08:00", true)]   // two hours early: still the arrival
-    [InlineData("15:59", "18:00", true, false, 1, false, "02:30", "08:00", false)]  // earlier: an afternoon mis-tap
-    [InlineData("10:00", "18:00", true, false, 1, false, "02:30", "08:00", false)]  // a morning scan: never
-    [InlineData("17:55", "18:00", true, false, 1, false, "07:46", "17:51", false)]  // a day's cover closed in the evening
-    [InlineData("17:55", "18:00", true, false, 2, false, "02:30", "08:00", false)]  // the day already has two
-    [InlineData("17:55", "18:00", true, false, 1, true, "02:30", "08:00", false)]   // open: that is a check-out
-    [InlineData("17:55", "18:00", false, false, 1, false, "02:30", "08:00", false)] // not a night
-    [InlineData("17:55", "18:00", true, true, 1, false, "02:30", "08:00", false)]   // a split day has its own rule
-    [InlineData("10:30", "11:00", true, false, 1, false, "02:30", "08:00", false)]  // a «night» starting before noon
+    //          now      start   night  split  in       out      expected
+    [InlineData("17:55", "18:00", true, false, "02:30", "08:00", true)]
+    [InlineData("16:00", "18:00", true, false, "02:30", "08:00", true)]   // two hours early: still the arrival
+    [InlineData("15:59", "18:00", true, false, "02:30", "08:00", false)]  // earlier: an afternoon mis-tap
+    [InlineData("10:00", "18:00", true, false, "02:30", "08:00", false)]  // a morning scan: never
+    [InlineData("17:55", "18:00", true, false, "07:46", "17:51", true)]   // closed after noon (round 2): still the night
+    [InlineData("19:00", "18:00", true, false, "09:00", "13:00", true)]   // a morning block closed at 13:00
+    [InlineData("19:00", "18:00", true, false, "13:00", "17:00", false)]  // an AFTERNOON block: not this rule
+    [InlineData("17:55", "18:00", true, false, "02:30", null, false)]     // open: that is a check-out
+    [InlineData("17:55", "18:00", false, false, "02:30", "08:00", false)] // not a night
+    [InlineData("17:55", "18:00", true, true, "02:30", "08:00", false)]   // a split day has its own rule
+    [InlineData("10:30", "11:00", true, false, "02:30", "08:00", false)]  // a «night» starting before noon
     public void The_evening_arrival_after_a_morning_stretch(string now, string start, bool overnight, bool split,
-        int blocks, bool open, string blockIn, string blockOut, bool expected)
-        => Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlock(
-            TimeOnly.Parse(now), TimeOnly.Parse(start), overnight, split, blocks, open,
-            TimeOnly.Parse(blockIn), TimeOnly.Parse(blockOut)));
+        string blockIn, string? blockOut, bool expected)
+        => Assert.Equal(expected, NightScanRules.MayOpenNightAfterMorningBlocks(
+            TimeOnly.Parse(now), TimeOnly.Parse(start), overnight, split,
+            [(TimeOnly.Parse(blockIn), blockOut is null ? null : TimeOnly.Parse(blockOut))]));
 
     [Theory]
     [InlineData(0, 30, true)]   // taken in the first half
@@ -770,20 +896,47 @@ public class LastNightArrivalTests
     [Fact]
     public async Task A_split_days_night_is_closed_in_the_morning_and_a_repeat_tap_opens_nothing()
     {
-        // 07:00–11:00 and back 22:00–07:00. The morning exit closes the night stretch; a tap after it is a
-        // repeat of that exit — decided by the LATEST of the day's exits, not whichever row comes first.
+        // 07:00–11:00 and back 22:00–07:00. The night stretch is closed early, at 04:30; a tap at 04:45 is a repeat of
+        // that exit — decided by the LATEST of the day's exits, not whichever row comes first (the 11:00 one would make it
+        // an arrival). Before today's window's early tolerance (05:00), so today's shift does not claim it. Since
+        // 08.12.2026 (round 2) it is kept for a person rather than refused: no stray day either way.
         using var h = new Harness(new TimeOnly(7, 0), new TimeOnly(11, 0),
             secondWindow: (new TimeOnly(22, 0), new TimeOnly(7, 0)));
         Assert.Equal("CheckIn", Action(await h.At(Utc(D0, 7, 0)).Scan(h.Poster())));
         Assert.Equal("CheckOut", Action(await h.At(Utc(D0, 11, 0)).Scan(h.Poster())));
         Assert.Equal("CheckIn", Action(await h.At(Utc(D0, 22, 0)).Scan(h.Poster())));
-        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 7, 0)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 4, 30)).Scan(h.Poster())));
 
-        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 7, 30)).Scan(h.Poster()));
+        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 4, 45)).Scan(h.Poster()));
 
         var records = await h.RecordsAsync();
         Assert.Equal(2, records.Count);
         Assert.All(records, r => Assert.Equal(D0, r.AttendanceDate));
+        Assert.Equal(KeptScanReason.AfterNightClosed, Assert.Single(h.Db.KeptScans.AsNoTracking()).Reason);
+    }
+
+    [Fact]
+    public async Task A_split_days_morning_window_after_the_night_exit_is_its_arrival()
+    {
+        // The same crew the next morning: the night closed at 07:00, and at 07:30 they start today's own 07:00–11:00
+        // window. Refused as a repeat of the exit until 08.12.2026 (round 2) — today's morning shift claims its scans from
+        // its early tolerance on (NightScanRules.TodaysMorningShiftClaims), as it does after noon.
+        using var h = new Harness(new TimeOnly(7, 0), new TimeOnly(11, 0),
+            secondWindow: (new TimeOnly(22, 0), new TimeOnly(7, 0)));
+        await h.At(Utc(D0, 7, 0)).Scan(h.Poster());
+        await h.At(Utc(D0, 11, 0)).Scan(h.Poster());
+        await h.At(Utc(D0, 22, 0)).Scan(h.Poster());
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 7, 0)).Scan(h.Poster())));
+
+        // Inside the exit's cool-off: still the double tap.
+        Assert.IsType<ConflictObjectResult>(await h.At(Utc(D1, 7, 3)).Scan(h.Poster()));
+        Assert.Equal("CheckIn", Action(await h.At(Utc(D1, 7, 30)).Scan(h.Poster())));
+        Assert.Equal("CheckOut", Action(await h.At(Utc(D1, 11, 0)).Scan(h.Poster())));
+
+        var today = (await h.RecordsAsync()).Where(r => r.AttendanceDate == D1).ToList();
+        var day = Assert.Single(today);
+        Assert.Equal((Utc(D1, 7, 30), Utc(D1, 11, 0)), (day.CheckInAtUtc!.Value, day.CheckOutAtUtc!.Value));
+        Assert.Empty(h.Db.KeptScans.AsNoTracking());
     }
 
     [Fact]

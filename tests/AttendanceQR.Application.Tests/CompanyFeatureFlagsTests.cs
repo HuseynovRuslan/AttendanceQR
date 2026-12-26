@@ -461,7 +461,10 @@ public class CompanyFeatureFlagsTests
     {
         HttpContext = new DefaultHttpContext
         {
-            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", who.ToString()), new Claim("role", role)], "test")),
+            // Phase 0 (SEC-005): the console takes only operator-login's session.
+            User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim("sub", who.ToString()), new Claim("role", role),
+                 new Claim(OperatorSession.ClaimType, OperatorSession.ClaimValue)], "test")),
         },
     };
 
@@ -499,7 +502,13 @@ public class CompanyFeatureFlagsTests
             Db.SaveChanges();
 
             Controller = new SuperAdminController(Db, tenant, new Hasher(), new Jwt(),
-                new AppOptions { SuperAdminEmployeeIds = notOperator ? Guid.NewGuid().ToString() : OperatorId.ToString(), TimeZone = "Asia/Baku" },
+                new AppOptions
+                {
+                    SuperAdminEmployeeIds = notOperator ? Guid.NewGuid().ToString() : OperatorId.ToString(),
+                    // Phase 0 (SEC-032): an operator with no role row is Full only when the owner names them so.
+                    FullOperatorEmployeeIds = role is null && !notOperator ? OperatorId.ToString() : "",
+                    TimeZone = "Asia/Baku",
+                },
                 cache: Cache)
             {
                 ControllerContext = Ctx(OperatorId, "Admin"),

@@ -25,6 +25,35 @@ public interface ILoginLockoutStore
     /// attempts remain before lockout (0 = this attempt just triggered the lock).</summary>
     int RecordFailure(string key);
 
-    /// <summary>Clear any recorded failures — call on a successful login.</summary>
+    /// <summary>
+    /// <see cref="RecordFailure"/> for a key that stands for an ACCOUNT (audit 06.12.2026, SEC-006): the failure also
+    /// counts toward the account's day — a ceiling on failures in any 24 hours however they are paced, which the
+    /// 15-minute window alone never was. Only accounts carry a day: what somebody TYPED may be any string at all, and
+    /// keeping a day of history for every number a script sprays would cost memory for nothing — an unknown number has
+    /// no account to protect.
+    ///
+    /// The default (test doubles) counts it as an ordinary failure.
+    /// </summary>
+    int RecordAccountFailure(string key) => RecordFailure(key);
+
+    /// <summary>
+    /// A successful sign-in (or the current PIN proven on a PIN change): clears the key's 15-minute failures, its lock and
+    /// its strikes — the person typed their PIN, so their own typos stop counting toward a short lock.
+    ///
+    /// It does NOT clear an account's day (<see cref="RecordAccountFailure"/>). Failures made against the account in the
+    /// last 24 hours — by anybody — keep counting until they are a day old, so the guesses one account can take stay at
+    /// the day's budget however often its owner signs in. Clearing the day on success used to hand whoever was guessing a
+    /// fresh budget with every sign-in of the real owner: «thirty a day» was «thirty between two sign-ins» (owner's
+    /// decision 08.12.2026). Only time, or a PIN reset (<see cref="Forget"/>), clears the day.
+    /// </summary>
     void RecordSuccess(string key);
+
+    /// <summary>
+    /// Clear EVERYTHING recorded against the key — failures, lock, strikes and the account's day. For the paths that hand
+    /// out a new PIN (<c>LoginLockout.Forget</c>): a lock that outlived the reset would answer «too many attempts» to the
+    /// new PIN, and guesses at the old PIN say nothing about the new one. Never for a sign-in: see <see cref="RecordSuccess"/>.
+    ///
+    /// The default (test doubles) is <see cref="RecordSuccess"/>.
+    /// </summary>
+    void Forget(string key) => RecordSuccess(key);
 }

@@ -23,6 +23,26 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
         builder.Property(a => a.FaceMatchStatus)
             .HasConversion<int>();
 
+        // SEC-003: why each side's offline (phone) time is in doubt — a bit set, stored as int like the two above.
+        builder.Property(a => a.CheckInOfflineFlags)
+            .HasConversion<int>();
+        builder.Property(a => a.CheckOutOfflineFlags)
+            .HasConversion<int>();
+        // Computed from the columns; never a column of its own.
+        builder.Ignore(a => a.OfflineNeedsReview);
+
+        // The doubtful offline records nobody has looked at yet — the list at the top of «Problemlər», the tabel's
+        // marks. A handful of rows however long the history grows, so the partial index stays tiny.
+        builder.HasIndex(a => new { a.TenantId, a.AttendanceDate }, "IX_AttendanceRecords_OfflineToReview")
+            .HasFilter("(\"CheckInOfflineFlags\" <> 0 OR \"CheckOutOfflineFlags\" <> 0) "
+                       + "AND \"OfflineReviewedAtUtc\" IS NULL AND \"VoidedAtUtc\" IS NULL");
+
+        // Yoxlama (AttendanceReview): the records a scan set aside for a person. A handful at any time, read by the
+        // «Problemlər» list — the same partial-index shape as the offline list above.
+        builder.Property(a => a.ReviewReason).HasMaxLength(32);
+        builder.HasIndex(a => new { a.TenantId, a.AttendanceDate }, "IX_AttendanceRecords_ReviewOpen")
+            .HasFilter("\"ReviewReason\" IS NOT NULL AND \"ReviewResolvedAtUtc\" IS NULL");
+
         // The exit selfie («çıxış selfisi»): its key like the check-in's, its verdict an int that is NULL where the check
         // did not apply, and the missing-photo reason a short code (ExitPhotoMissing).
         builder.Property(a => a.CheckOutPhotoKey)

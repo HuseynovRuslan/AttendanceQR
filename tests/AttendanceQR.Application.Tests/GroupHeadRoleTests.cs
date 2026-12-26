@@ -79,12 +79,20 @@ public class GroupHeadRoleTests
             changingId: onlyFull,
             newRole: OperatorRoleType.GroupHead));
 
-        // …but with a second, untouched operator (who defaults to Full) the demotion is safe.
+        // …and a second operator with no role does not change that: nothing is Full by default (SEC-032).
         var other = Guid.NewGuid();
-        Assert.False(OperatorAccess.WouldLeaveNoFull(
+        Assert.True(OperatorAccess.WouldLeaveNoFull(
             operatorIds: new[] { onlyFull, other },
             profiledRoles: new Dictionary<Guid, OperatorRoleType>(),
             changingId: onlyFull,
             newRole: OperatorRoleType.GroupHead));
+
+        // With the second one named Full in configuration the demotion is safe.
+        Assert.False(OperatorAccess.WouldLeaveNoFull(
+            operatorIds: new[] { onlyFull, other },
+            profiledRoles: new Dictionary<Guid, OperatorRoleType>(),
+            changingId: onlyFull,
+            newRole: OperatorRoleType.GroupHead,
+            namedFull: new[] { other }));
     }
 }

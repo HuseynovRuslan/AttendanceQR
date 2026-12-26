@@ -230,14 +230,35 @@ public class HourlyLeaveMathTests
     [Fact]
     public void Payroll_deducts_unpaid_hours_as_a_share_of_a_day_and_nothing_else_moves()
     {
-        var plain = PayrollMath.Compute(2200m, 21, 0, 0, 0, 0);
-        var withShare = PayrollMath.Compute(2200m, 21, 0, 0, 0, 0, unpaidLeaveDayShare: 0.25m);
-        Assert.Equal(plain.Scheduled, withShare.Scheduled);   // the divisor does not move
+        // Each calendar month is priced on its own norm (PayrollMath.ComputeMonth, DAT-002/003); the hourly share is
+        // charged beside the days, and neither the norm nor what the month accrued moves.
+        var plain = PayrollMath.ComputeMonth(2200m, new PayrollMath.MonthInput(2026, 12, 21, 21, 0, 0));
+        var withShare = PayrollMath.ComputeMonth(2200m, new PayrollMath.MonthInput(2026, 12, 21, 21, 0, 0, UnpaidHourShare: 0.25m));
+        Assert.Equal(plain.NormDays, withShare.NormDays);   // the divisor does not move
+        Assert.Equal(plain.Accrued, withShare.Accrued);
         Assert.Equal(0m, plain.Deduction);
-        Assert.Equal(Math.Round(plain.PerDay * 0.25m, 2), withShare.Deduction);
+        Assert.Equal(Math.Round(2200m * 0.25m / 21, 2, MidpointRounding.AwayFromZero), withShare.Deduction);
+        Assert.Equal(withShare.Accrued - withShare.Deduction, withShare.Payable);
 
         Assert.Equal(9 * 60, HourlyLeaveShare.ShiftMinutes(Shift(9, 18), D));
         Assert.Equal(8 * 60, HourlyLeaveShare.ShiftMinutes(Shift(22, 6), D));
+    }
+
+    [Fact]
+    public void An_hourly_share_is_charged_in_its_own_month_and_never_past_what_the_month_earned()
+    {
+        // Two months, each on its own norm (DAT-002/003): the share is charged only in the month it fell in.
+        var period = PayrollMath.ComputePeriod(2200m, [
+            new PayrollMath.MonthInput(2026, 11, 20, 20, 0, 0),
+            new PayrollMath.MonthInput(2026, 12, 22, 22, 0, 0, UnpaidHourShare: 0.5m)]);
+        Assert.Equal(0m, period.Months[0].Deduction);
+        Assert.Equal(Math.Round(2200m * 0.5m / 22, 2, MidpointRounding.AwayFromZero), period.Months[1].Deduction);
+        Assert.Equal(period.Accrued - period.Deduction, period.Payable);
+
+        // A stretch whose every paid day is charged pays nothing, and an hourly share on top never turns into a debt.
+        var allCharged = PayrollMath.ComputeMonth(2200m, new PayrollMath.MonthInput(2026, 12, 22, 2, 2, 0, UnpaidHourShare: 0.25m));
+        Assert.Equal(allCharged.Accrued, allCharged.Deduction);
+        Assert.Equal(0m, allCharged.Payable);
     }
 
     // ---- both paths, and the switch ----------------------------------------------------------------------------
