@@ -794,6 +794,9 @@ public class ManagerController : ControllerBase
         await NewEmployee.AddAsync(_db, employee, ct);
         // An operator adding somebody directly in an approval area: recorded beside the requests, in the same save.
         ApprovalGate.RecordDirect(_db, approval, M15(), employee, DateTime.UtcNow);
+        // A new person who starts with «Sahə girişi» or a pinned check-in rule: who gave it (CheckInSettingsAudit).
+        CheckInSettingsAudit.AddIfCreatedWithAny(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(),
+            _db.CurrentTenantId, employee, CheckInSettingsAudit.Via.ManagerEmployeeCreate);
         await _db.SaveChangesAsync(ct);
 
         return Ok(new { id = employee.Id, tempPin });
@@ -850,6 +853,8 @@ public class ManagerController : ControllerBase
         // Deactivating logs the account out (login rejects inactive); bump the token version so the
         // change takes effect immediately, same rule the admin path uses.
         var wasActive = employee.IsActive;
+        // How the person checks in before this edit, for CheckInSettingsAudit.
+        var checkInBefore = CheckInSettingsAudit.Settings.Of(employee);
         if (employee.IsActive != request.IsActive)
             employee.TokenVersion++;
 
@@ -889,6 +894,9 @@ public class ManagerController : ControllerBase
         // Who switched the account off or back on — written by the same save as the switch (ActivationAudit).
         ActivationAudit.AddIfChanged(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(), employee.TenantId,
             employee.Id, wasActive, employee.IsActive, ActivationAudit.Via.ManagerEmployeeEdit);
+        // And who changed how the person checks in — the same save again (CheckInSettingsAudit).
+        CheckInSettingsAudit.AddIfChanged(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(), employee.TenantId,
+            employee, checkInBefore, CheckInSettingsAudit.Via.ManagerEmployeeEdit);
         await _db.SaveChangesAsync(ct);
 
         return Ok(new { id = employee.Id });
@@ -1070,7 +1078,12 @@ public class ManagerController : ControllerBase
             .Where(e => right.Covers(e.LocationId))
             .ToList();
 
+        var before = targets.ToDictionary(e => e.Id, CheckInSettingsAudit.Settings.Of);
         var changed = AdminController.ApplyPermission(targets, which, request.Allowed);
+        // One row per person who actually moved, in the same save (CheckInSettingsAudit).
+        foreach (var e in targets)
+            CheckInSettingsAudit.AddIfChanged(_db, User, HttpContext.Connection.RemoteIpAddress?.ToString(), e.TenantId,
+                e, before[e.Id], CheckInSettingsAudit.Via.ManagerBulk(which));
         if (changed > 0)
             await _db.SaveChangesAsync(ct);
 
