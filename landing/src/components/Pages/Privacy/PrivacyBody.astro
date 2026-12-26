@@ -17,12 +17,15 @@ import Eye from '@lucide/astro/icons/eye'
 import ImageIcon from '@lucide/astro/icons/image'
 import KeyRound from '@lucide/astro/icons/key-round'
 import LocateFixed from '@lucide/astro/icons/locate-fixed'
+import Globe from '@lucide/astro/icons/globe'
 import Lock from '@lucide/astro/icons/lock'
 import Mail from '@lucide/astro/icons/mail'
 import MapPin from '@lucide/astro/icons/map-pin'
 import Pencil from '@lucide/astro/icons/pencil'
 import ScanFace from '@lucide/astro/icons/scan-face'
+import Send from '@lucide/astro/icons/send'
 import Server from '@lucide/astro/icons/server'
+import SlidersHorizontal from '@lucide/astro/icons/sliders-horizontal'
 import Smartphone from '@lucide/astro/icons/smartphone'
 import Sparkles from '@lucide/astro/icons/sparkles'
 import Trash from '@lucide/astro/icons/trash'
@@ -60,10 +63,11 @@ const toc = [
   { id: 'controller', n: '01', title: t('priv.s1') },
   { id: 'data', n: '02', title: t('priv.s2') },
   { id: 'usage', n: '03', title: t('priv.s3') },
-  { id: 'services', n: '04', title: t('priv.s4') },
-  { id: 'retention', n: '05', title: t('priv.s5') },
-  { id: 'rights', n: '06', title: t('priv.s6') },
-  { id: 'children', n: '07', title: t('priv.s7') },
+  { id: 'face', n: '04', title: t('priv.sf') },
+  { id: 'services', n: '05', title: t('priv.s4') },
+  { id: 'retention', n: '06', title: t('priv.s5') },
+  { id: 'rights', n: '07', title: t('priv.s6') },
+  { id: 'children', n: '08', title: t('priv.s7') },
 ]
 
 const tldr = [
@@ -92,6 +96,17 @@ const usage = [
   { icon: LocateFixed, text: t('priv.u2') },
   { icon: ScanFace, text: t('priv.u3') },
   { icon: Bell, text: t('priv.u4') },
+]
+
+// Üz müqayisəsi: hər cümlə serverin etdiyidir (FaceConsent.cs) və iPhone tətbiqindəki razılıq mətni ilə eynidir
+// (frontend: FaceConsentCard.tsx) — biri dəyişəndə o biri də dəyişməlidir.
+const faceRows = [
+  { icon: Smartphone, title: t('priv.f1t'), text: t('priv.f1d') },
+  { icon: Globe, title: t('priv.f2t'), text: t('priv.f2d') },
+  { icon: Send, title: t('priv.f3t'), text: t('priv.f3d') },
+  { icon: Eye, title: t('priv.f4t'), text: t('priv.f4d') },
+  { icon: Clock, title: t('priv.f5t'), text: t('priv.f5d') },
+  { icon: SlidersHorizontal, title: t('priv.f6t'), text: t('priv.f6d') },
 ]
 
 // Kartda ya Lucide ikonu (`icon`), ya brend ikonu (`brand`: SVG yolu + rəng) olur. `isWide` — tam enli kart.
@@ -301,9 +316,32 @@ const rights = [
           <p class={`${bodyText} mt-5`}>{t('priv.s3p')}</p>
         </section>
 
-        <section id="services" class={sectionClass}>
+        <section id="face" class={sectionClass}>
           <div class={headRow}>
             <span class={numBadge} aria-hidden="true">04</span>
+            <h2 class={h2Class}>{t('priv.sf')}</h2>
+          </div>
+          <p class={`${bodyText} mt-5`}>{t('priv.sfp')}</p>
+          <ul role="list" class="m-0 mt-5 grid list-none grid-cols-2 gap-3 p-0 max-[560px]:grid-cols-1">
+            {
+              faceRows.map((item) => (
+                <li class="flex items-start gap-3 rounded-2xl border border-hair bg-white p-4">
+                  <span class="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-[#EAF1FE] text-brand" aria-hidden="true">
+                    <item.icon size={18} stroke-width={1.75} />
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="m-0 text-[15px] leading-snug font-semibold text-ink">{item.title}</h3>
+                    <p class="m-0 mt-1 text-[14px] leading-[1.6] text-stone-600">{item.text}</p>
+                  </div>
+                </li>
+              ))
+            }
+          </ul>
+        </section>
+
+        <section id="services" class={sectionClass}>
+          <div class={headRow}>
+            <span class={numBadge} aria-hidden="true">05</span>
             <h2 class={h2Class}>{t('priv.s4')}</h2>
           </div>
           <p class={`${bodyText} mt-5`}>{t('priv.s4p')}</p>
@@ -336,7 +374,7 @@ const rights = [
 
         <section id="retention" class={sectionClass}>
           <div class={headRow}>
-            <span class={numBadge} aria-hidden="true">05</span>
+            <span class={numBadge} aria-hidden="true">06</span>
             <h2 class={h2Class}>{t('priv.s5')}</h2>
           </div>
           <div class="mt-5 grid grid-cols-3 gap-4 max-[760px]:grid-cols-1">
@@ -368,7 +406,7 @@ const rights = [
 
         <section id="rights" class={sectionClass}>
           <div class={headRow}>
-            <span class={numBadge} aria-hidden="true">06</span>
+            <span class={numBadge} aria-hidden="true">07</span>
             <h2 class={h2Class}>{t('priv.s6')}</h2>
           </div>
           <ul role="list" class="m-0 mt-5 flex list-none flex-wrap gap-2.5 p-0">
@@ -408,7 +446,7 @@ const rights = [
 
         <section id="children" class={sectionClass}>
           <div class={headRow}>
-            <span class={numBadge} aria-hidden="true">07</span>
+            <span class={numBadge} aria-hidden="true">08</span>
             <h2 class={h2Class}>{t('priv.s7')}</h2>
           </div>
           <div class="mt-5 grid grid-cols-2 gap-4 max-[560px]:grid-cols-1">
