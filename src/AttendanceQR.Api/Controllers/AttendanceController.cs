@@ -309,6 +309,7 @@ public class AttendanceController : ControllerBase
                 canShareDevice = e.CanShareDevice,
                 // The app blocks on the consent screen until this is accepted.
                 consentRequired = e.ConsentAcceptedAtUtc == null,
+                e.FaceConsentAgreed, e.FaceConsentTextVersion,
                 // Whether there is a profile picture, and when it last changed — NOT a URL. Minting a
                 // presigned URL on every profile open is exactly what was taken out of the admin
                 // employee page (a0e1772); the client caches the image against this timestamp and
@@ -414,6 +415,10 @@ public class AttendanceController : ControllerBase
         {
             profile.fullName, profile.email, profile.role, profile.position, profile.birthDate,
             profile.photoRequired, profile.consentRequired, profile.locationName,
+            // The person's own answer on face comparison (FaceConsent), and the text it has to be given to. The iPhone app
+            // asks on «none»; a phone that does not carry this version of the text does not ask at all.
+            faceConsent = FaceConsent.State(profile.FaceConsentAgreed, profile.FaceConsentTextVersion),
+            faceConsentText = FaceConsent.CurrentText,
             profile.canFieldCheckIn,
             // The phone is told the ANSWER, never the two halves — one rule, resolved once, so a
             // screen can never disagree with the scan endpoint about who has a poster.
@@ -445,10 +450,16 @@ public class AttendanceController : ControllerBase
         if (bytes.Length is <= 0 or > 2 * 1024 * 1024)
             return BadRequest(new { error = "InvalidPhoto" });
 
+        // A reference photo exists only to be compared with, so none is kept of somebody whose photos may not be. Answered
+        // as done: the phone has nothing to put right, and the first selfie after an agreement seeds one.
+        if (!FaceConsent.MayCompare(Request, employee))
+            return Ok(new { ok = true });
+
         var ct = HttpContext.RequestAborted;
         employee.ReferencePhotoKey = await _photoStorage.UploadReferencePhotoAsync(employee.Id, bytes, ct);
         employee.ReferencePhotoTakenAtUtc = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await FaceConsent.TakeBackIfRefusedAsync(_db, _photoStorage, employee, _logger, ct);
         return Ok(new { ok = true });
     }
 
@@ -547,6 +558,46 @@ public class AttendanceController : ControllerBase
         return Ok(new { acceptedAtUtc = employee.ConsentAcceptedAtUtc });
     }
 
+    // POST /api/attendance/me/face-consent — may my selfies be compared by the face service? The employee's own answer,
+    // given once in the iPhone app and changeable at any time in either direction. What it means: FaceConsent. A support
+    // session cannot give it for them (ImpersonationBoundary refuses every write here).
+    [HttpPost("me/face-consent")]
+    public async Task<IActionResult> AnswerFaceConsent([FromBody] FaceConsentRequest request)
+    {
+        if (request.Agree is not { } agree)
+            return BadRequest(new { error = "AnswerRequired" });
+        // Nobody can agree to a text they were not shown. A refusal is taken whatever was on the screen.
+        if (agree && request.TextVersion != FaceConsent.CurrentText)
+            return Conflict(new { error = "FaceConsentTextChanged" });
+
+        var ct = HttpContext.RequestAborted;
+        var employeeId = User.EmployeeId();
+        var employee = await _db.Employees.FirstOrDefaultAsync(e => e.Id == employeeId, ct);
+        if (employee is null)
+            return Unauthorized(new { error = "InvalidToken" });
+
+        var before = FaceConsent.State(employee.FaceConsentAgreed, employee.FaceConsentTextVersion);
+        var answer = agree ? FaceConsent.Agreed : FaceConsent.Refused;
+        // The same answer again (a lost reply, a second tap) changes nothing: the first one's time and record stand.
+        if (before == answer)
+            return Ok(new { faceConsent = answer });
+
+        var reference = employee.ReferencePhotoKey;
+        employee.FaceConsentAgreed = agree;
+        employee.FaceConsentAtUtc = DateTime.UtcNow;
+        employee.FaceConsentTextVersion = request.TextVersion;
+        if (!agree)
+            FaceConsent.ClearReference(_db, employee);
+        StageAudit(employee.Id, AuditEventType.FaceConsentAnswered,
+            $"{answer}; text={request.TextVersion}; app={(IosApp.Sent(Request) ? "ios" : "web")}",
+            HttpContext.Connection.RemoteIpAddress?.ToString());
+        await _db.SaveChangesAsync(ct);
+
+        if (!agree)
+            await FaceConsent.DeleteReferenceAsync(_photoStorage, employee.Id, reference, _logger);
+        return Ok(new { faceConsent = answer });
+    }
+
     // POST /api/attendance/me/photo-check — "is there a face in this photo?", asked from the scan
     // screen BEFORE the check-in is submitted.
     //
@@ -560,6 +611,15 @@ public class AttendanceController : ControllerBase
     [HttpPost("me/photo-check")]
     public async Task<IActionResult> PhotoCheck([FromBody] ReferencePhotoRequest request)
     {
+        // Counting faces is the face service too: not without the person's word (FaceConsent).
+        var me = User.EmployeeId();
+        var consent = await _db.Employees.AsNoTracking()
+            .Where(e => e.Id == me)
+            .Select(e => new { e.FaceConsentAgreed, e.FaceConsentTextVersion })
+            .FirstOrDefaultAsync(HttpContext.RequestAborted);
+        if (!FaceConsent.MayCompare(Request, consent?.FaceConsentAgreed, consent?.FaceConsentTextVersion))
+            return Ok(new { faces = -1 });
+
         // Out of budget answers the SAME -1 this endpoint already returns whenever it cannot tell, so
         // the cap can never become a new failure mode: the employee just loses the retake hint, and
         // the check-in that follows was never gated on this.
@@ -1809,6 +1869,9 @@ public class AttendanceController : ControllerBase
     private async Task<(FaceMatchStatus? Status, int? Score)> CompareFaceNowAsync(
         Employee employee, AttendanceRecord record, string? photoBase64)
     {
+        // Kept with the photo when it was queued (TryQueueCheckInPhotoAsync): this one is never compared.
+        if (record.FaceMatchStatus == FaceMatchStatus.Skipped)
+            return (FaceMatchStatus.Skipped, null);
         if (!_faceMatch.Enabled || string.IsNullOrWhiteSpace(photoBase64))
             return (FaceMatchStatus.NotChecked, null);
 
@@ -1918,6 +1981,10 @@ public class AttendanceController : ControllerBase
                 NextAttemptUtc = hold ? DateTime.UtcNow + HeldPhotoGrace : DateTime.UtcNow,
             };
             _db.PendingPhotoUploads.Add(pending);
+            // Not to be compared (FaceConsent): written with the photo, in the same save, so there is no moment at which a
+            // worker can read this photo as one still to be compared.
+            if (!FaceConsent.MayCompare(Request, employee))
+                record.FaceMatchStatus = FaceMatchStatus.Skipped;
             await _db.SaveChangesAsync();
             _photoQueue.MarkEnqueued();
             _photoQueue.PendingDelta(+1);
@@ -1933,6 +2000,9 @@ public class AttendanceController : ControllerBase
             // for an arrival that was recorded. "Never throws" has to hold for what this leaves in the context too.
             if (pending is not null && _db.Entry(pending).State == EntityState.Added)
                 _db.Entry(pending).State = EntityState.Detached;
+            // «Not compared» is said of a photo, and this check-in has none.
+            if (record.FaceMatchStatus == FaceMatchStatus.Skipped)
+                record.FaceMatchStatus = FaceMatchStatus.NotChecked;
             return null;
         }
     }
@@ -1992,7 +2062,11 @@ public class AttendanceController : ControllerBase
         var exit = await ExitPhotoAsync(employee);
         if (exit.Applies)
         {
-            record.CheckOutFaceMatchStatus = FaceMatchStatus.NotChecked;
+            // Without the person's agreement (FaceConsent) the selfie is kept and not compared; a missing one is NotChecked
+            // with its reason, as ever.
+            record.CheckOutFaceMatchStatus = exit.Bytes is not null && !FaceConsent.MayCompare(Request, employee)
+                ? FaceMatchStatus.Skipped
+                : FaceMatchStatus.NotChecked;
             record.CheckOutFaceMatchScore = null;
             record.CheckOutPhotoKey = null;
             record.CheckOutPhotoTakenAtUtc = null;
@@ -2153,6 +2227,7 @@ public class AttendanceController : ControllerBase
             }
         }
         record.CheckOutPhotoMissing = ExitPhotoMissing.NotStored;
+        record.CheckOutFaceMatchStatus = FaceMatchStatus.NotChecked;
         Task SaveMissing() => _db.SaveChangesAsync();
         var unsaved = _scanWork is { } again
             ? await again.TryOnSavepointAsync("exit_photo_missing", SaveMissing)
@@ -2163,6 +2238,9 @@ public class AttendanceController : ControllerBase
             var missing = _db.Entry(record).Property(r => r.CheckOutPhotoMissing);
             missing.CurrentValue = missing.OriginalValue;
             missing.IsModified = false;
+            var verdict = _db.Entry(record).Property(r => r.CheckOutFaceMatchStatus);
+            verdict.CurrentValue = verdict.OriginalValue;
+            verdict.IsModified = false;
             _logger.LogError(unsaved, "Check-out {RecordId}: the missing exit selfie could not be recorded either", record.Id);
         }
         return false;

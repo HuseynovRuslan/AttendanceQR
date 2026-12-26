@@ -170,8 +170,13 @@ public enum AuditEventType
     // the attempt. No photo is kept.
     SiteVisitRefused = 53,
 
-    // 54 to 58 are taken on branches not merged here yet (staging: CheckOutDeferred, ScanKeptForReview,
-    // LeaveRecordCreated, LeaveRecordDeleted, FaceConsentAnswered). Left free so they land without renumbering.
+    // 54 to 57 are taken on branches not merged here yet (staging: CheckOutDeferred, ScanKeptForReview,
+    // LeaveRecordCreated, LeaveRecordDeleted). Left free so they land without renumbering.
+
+    // An employee answered whether their selfies may be compared by the face service: agreed, refused, or changed their
+    // mind. Written against them, in the same save as the answer; the reason names the answer, the version of the text
+    // they were shown and the app they gave it in. The latest answer is on the employee; this is the history.
+    FaceConsentAnswered = 58,
 
     // How one person proves they are at work changed: «Sahə girişi icazəsi», the per-person «QR posteri» and «GPS
     // divarı», «Giriş şəkli tələb olunmasın» or «Ortaq telefon» — from the employee form, a bulk button, or set on a

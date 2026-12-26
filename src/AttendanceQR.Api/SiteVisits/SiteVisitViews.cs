@@ -17,7 +17,7 @@ public static class SiteVisitViews
         string? Note,
         // Verified / Pending / NeedsReview / Approved / Rejected — what a reader should make of it.
         string Status,
-        // The face check's own word (Pending / Verified / Mismatch / NoFace / MultiFace / NoReference / Unverifiable).
+        // The face check's own word (Pending / Verified / Mismatch / NoFace / MultiFace / NoReference / Unverifiable / Skipped).
         string FaceStatus,
         int? FaceScore,
         string Review, string? ReviewedByName, DateTime? ReviewedAtUtc, string? ReviewNote,

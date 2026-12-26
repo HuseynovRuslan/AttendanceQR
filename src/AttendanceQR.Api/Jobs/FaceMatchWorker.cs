@@ -151,6 +151,21 @@ public sealed class FaceMatchWorker : BackgroundService
         var record = await db.AttendanceRecords.FirstOrDefaultAsync(r => r.Id == recordId, ct);
         if (record?.CheckInPhotoKey is null)
             return;
+        // The last gate before the face service, whoever queued the job: a photo taken without an agreement to compare
+        // never passes it, nor does any photo of somebody who has refused since (FaceConsent). A verdict given while they
+        // agreed stays as it is.
+        if (record.FaceMatchStatus == FaceMatchStatus.Skipped)
+            return;
+        if (await FaceConsent.RefusedAsync(db, record.EmployeeId, ct))
+        {
+            if (record.FaceMatchStatus is FaceMatchStatus.NotChecked or FaceMatchStatus.Error)
+            {
+                record.FaceMatchStatus = FaceMatchStatus.Skipped;
+                record.FaceMatchScore = null;
+                await db.SaveChangesAsync(ct);
+            }
+            return;
+        }
 
         var refKey = await db.Employees
             .Where(e => e.Id == record.EmployeeId)

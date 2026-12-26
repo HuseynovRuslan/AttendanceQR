@@ -4,7 +4,7 @@ import { apiRequest } from './client'
 export type SiteVisitStatus = 'Verified' | 'Pending' | 'NeedsReview' | 'Approved' | 'Rejected'
 
 /** The face check's own word (backend SiteVisitFaceStatus). */
-export type SiteVisitFaceStatus = 'Pending' | 'Verified' | 'Mismatch' | 'NoFace' | 'MultiFace' | 'NoReference' | 'Unverifiable'
+export type SiteVisitFaceStatus = 'Pending' | 'Verified' | 'Mismatch' | 'NoFace' | 'MultiFace' | 'NoReference' | 'Unverifiable' | 'Skipped'
 
 /** One site visit («sahə ziyarəti») as the screens are sent it (backend SiteVisitViews.View). Never the photo. */
 export interface SiteVisit {

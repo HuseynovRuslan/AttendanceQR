@@ -1,3 +1,4 @@
+using AttendanceQR.Api;
 using System.Reflection;
 using System.Security.Claims;
 using AttendanceQR.Api.Contracts;
@@ -158,6 +159,83 @@ public class SiteVisitTests
         r.Face.Faces = 2;
         Assert.Equal(SiteVisitRules.MultiFace, Error(await r.RecordAsync(r.W.E1)));
         Assert.Single(r.Visits());
+    }
+
+    /// <summary>Without the person's agreement a visit's selfie does not go to the face service (FaceConsent) — not
+    /// answered yet in the iPhone app, or refused, in any app: the visit waits for a manager. The fake here would refuse
+    /// it — somebody else's face, or none — so a recorded visit says it was never asked.</summary>
+    [Theory]
+    [InlineData("capacitor://localhost", null, true, false)]
+    [InlineData("capacitor://localhost", null, true, true)]
+    [InlineData("capacitor://localhost", null, false, false)]
+    [InlineData("capacitor://localhost", null, false, true)]
+    [InlineData("capacitor://localhost", false, true, false)]
+    [InlineData("https://app.qrlog.az", false, true, false)]
+    [InlineData("https://app.qrlog.az", false, true, true)]
+    public async Task A_visit_not_agreed_to_be_compared_goes_to_a_manager_and_its_selfie_never_is(
+        string origin, bool? agreed, bool reference, bool offline)
+    {
+        using var r = new Rig();
+        if (reference) r.GiveReference(r.W.E1);
+        r.Consent(r.W.E1, agreed);
+        r.Face.Compare = () => new FaceMatchOutcome(12, 1, FaceMatchStatus.Mismatch);
+        r.Face.Faces = 0;
+        var phone = r.Employee(r.W.E1);
+        phone.HttpContext.Request.Headers.Origin = origin;
+
+        var answer = (ObjectResult)await phone.Record(new SiteVisitRequest(
+            Guid.NewGuid(), 40.41, 49.87, 15, r.Now, offline, null, null, "data:image/jpeg;base64," + Convert.ToBase64String(Jpeg(4096))));
+
+        Assert.Equal(StatusCodes.Status201Created, answer.StatusCode);
+        var view = (SiteVisitViews.View)answer.Value!;
+        Assert.Equal("NeedsReview", view.Status);
+        Assert.Equal("Skipped", view.FaceStatus);
+        Assert.Equal(0, await r.CheckAsync(r.Now.AddDays(1)));       // the background check does not pick it up
+        Assert.Equal(0, r.Face.Calls);
+        var visit = Assert.Single(r.Visits());
+        Assert.Equal(SiteVisitFaceStatus.Skipped, visit.FaceStatus);
+        Assert.Null(visit.NextFaceCheckAtUtc);
+        Assert.True(r.Photos.Has(visit.PhotoKey!));
+        Assert.True(visit.NeedsReview);
+
+        Assert.IsType<OkObjectResult>(await r.Admin(r.W.M1).ReviewVisit(visit.Id, new SiteVisitReviewRequest(true)));
+        Assert.Equal(SiteVisitReview.Approved, r.Visit(visit.Id).Review);
+    }
+
+    [Fact]
+    public async Task A_visit_from_the_iphone_app_of_somebody_who_agreed_is_compared_like_any_other()
+    {
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        r.Consent(r.W.E1, true);
+        var phone = r.Employee(r.W.E1);
+        phone.HttpContext.Request.Headers.Origin = "capacitor://localhost";
+
+        var answer = (ObjectResult)await phone.Record(new SiteVisitRequest(
+            Guid.NewGuid(), 40.41, 49.87, 15, r.Now, false, null, null, "data:image/jpeg;base64," + Convert.ToBase64String(Jpeg(4096))));
+
+        Assert.Equal("Verified", ((SiteVisitViews.View)answer.Value!).Status);
+        Assert.Equal(1, r.Face.Calls);
+    }
+
+    [Fact]
+    public async Task A_visit_refused_to_be_compared_while_it_waits_goes_to_a_manager_unasked()
+    {
+        using var r = new Rig();
+        r.GiveReference(r.W.E1);
+        r.Face.Throw = true;
+        Assert.Equal("Pending", ((SiteVisitViews.View)((ObjectResult)await r.RecordAsync(r.W.E1)).Value!).Status);
+        r.Face.Throw = false;
+        var asked = r.Face.Calls;
+
+        r.Consent(r.W.E1, false);
+        await r.CheckAsync(r.Now.AddDays(1));
+
+        Assert.Equal(asked, r.Face.Calls);
+        var visit = Assert.Single(r.Visits());
+        Assert.Equal(SiteVisitFaceStatus.Skipped, visit.FaceStatus);
+        Assert.Null(visit.NextFaceCheckAtUtc);
+        Assert.True(visit.NeedsReview);
     }
 
     [Fact]
@@ -892,6 +970,12 @@ public class SiteVisitTests
 
         public string ReferenceKey(Guid who) => $"reference/{who:N}.webp";
 
+        public void Consent(Guid who, bool? agreed) => Seed(db =>
+        {
+            var e = db.Employees.Single(e => e.Id == who);
+            (e.FaceConsentAgreed, e.FaceConsentTextVersion) = (agreed, agreed is null ? null : FaceConsent.CurrentText);
+        });
+
         public void GiveReference(Guid who)
         {
             var key = Photos.Put(ReferenceKey(who));
@@ -1003,6 +1087,9 @@ public class SiteVisitTests
     {
         private readonly Dictionary<string, byte[]> _objects = new();
         public bool FailUploads { get; set; }
+        public bool FailDeletes { get; set; }
+        /// <summary>Runs while a reference photo is being stored — whatever else may happen in that moment.</summary>
+        public Action? WhileStoringReference { get; set; }
         public IReadOnlyCollection<string> Keys => _objects.Keys;
         public bool Has(string key) => _objects.ContainsKey(key);
 
@@ -1020,8 +1107,11 @@ public class SiteVisitTests
             return Task.FromResult(key);
         }
 
-        public Task<string> UploadReferencePhotoAsync(Guid employeeId, byte[] webpBytes, CancellationToken ct = default) =>
-            Task.FromResult(Put($"reference/{employeeId:N}.webp"));
+        public Task<string> UploadReferencePhotoAsync(Guid employeeId, byte[] webpBytes, CancellationToken ct = default)
+        {
+            WhileStoringReference?.Invoke();
+            return Task.FromResult(Put(MinioPhotoStorageService.ReferenceKey(employeeId)));
+        }
         public Task<string> UploadAvatarAsync(Guid employeeId, byte[] jpegBytes, CancellationToken ct = default) =>
             Task.FromResult(Put($"avatars/{employeeId:N}.jpg"));
         public Task<string> UploadFieldWorkPhotoAsync(Guid tenantId, Guid visitId, byte[] jpegBytes, CancellationToken ct = default) =>
@@ -1035,6 +1125,7 @@ public class SiteVisitTests
 
         public Task<int> DeleteObjectsAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default)
         {
+            if (FailDeletes) throw new IOException("bucket unreachable");
             var n = keys.Count(_objects.Remove);
             return Task.FromResult(n);
         }
