@@ -51,6 +51,7 @@ class Rules(unittest.TestCase):
                 with self.subTest(number=number), patch.object(store, "APP_ID", number), \
                         self.assertRaisesRegex(SystemExit, "Apple ID of QRLog"):
                     store.check_request(ENV)
+            self.assertEqual(store.check_request(ENV), "2")  # with the number that is in the script
             with patch.object(store, "APP_ID", NUMBER):
                 self.assertEqual(store.check_request(ENV), "2")
                 for change in ({"GITHUB_WORKFLOW_REF": store.TEST[tf, "FLOW"]}, {"GITHUB_REF": "refs/heads/main"},

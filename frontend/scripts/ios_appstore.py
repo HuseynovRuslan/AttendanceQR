@@ -30,9 +30,9 @@ from ios_resources import ci
 
 BUNDLE = preview.BUNDLE
 FLOW = gate.REPO + "/.github/workflows/ios-appstore.yml@" + gate.REF
-# The number App Store Connect gives the page of QRLog (App Information, "Apple ID"). The page does not exist yet, and
-# until its number stands here nothing can be signed or sent. Never the number of QRLog Test.
-APP_ID = None
+# The number App Store Connect gives the page of QRLog (App Information, "Apple ID"). Without it nothing can be signed
+# or sent. Never the number of QRLog Test.
+APP_ID = "6852424648"
 SOURCE = Path(__file__).resolve().parents[1]
 
 
