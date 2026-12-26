@@ -91,8 +91,24 @@ export const PRICING = {
   // «Xüsusi» paket (sahibin 05.12.2026 qərarı). Reklam bu qiyməti vəd edib sayta gətirir, ona görə sayt da
   // göstərir: Hero-da nişan (#pricing-ə aparır) və Qiymət bölməsində paketlərin üstündə kart. `show: false`
   // ikisini birdən gizlədir. Mətnlər ui.ts-dəki price.camp.* açarlarındadır.
-  campaign: { show: true },
+  // `until` — kampaniyanın son günü (sahibin sözü, 26.12.2026: «ilin sonuna kimi»), həmin gün daxil, Bakı vaxtı.
+  // O gün bitəndə nişan və kart özü gizlənir (bax: CAMPAIGN_ENDS_AT). Tarix ui.ts-dəki price.camp.until və
+  // price.camp.heroUntil mətnlərində də yazılıb — kampaniya uzadılsa, üçünü də dəyişib saytı yenidən build edin.
+  campaign: { show: true, until: '2026-12-31' },
 } as const
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Kampaniyanın bitdiyi an (ms): `until` gününün sonu, Bakı vaxtı (UTC+4, yay vaxtı yoxdur).
+ * Sayt statikdir, ona görə iki yerdə yoxlanır: build zamanı (CAMPAIGN_LIVE — keçibsə heç çəkilmir) və
+ * brauzerdə (Hero və Pricing-dəki kiçik skript — build-dən sonra keçəndə [data-campaign]-ı silir). Beləcə
+ * 1 yanvarda saytı yenidən build etməyə ehtiyac qalmır.
+ */
+export const CAMPAIGN_ENDS_AT = Date.parse(`${PRICING.campaign.until}T00:00:00+04:00`) + DAY_MS
+
+/** Kampaniya bu build-də çəkilirmi: açıqdır və bitmə anı hələ gəlməyib. */
+export const CAMPAIGN_LIVE: boolean = PRICING.campaign.show && Date.now() < CAMPAIGN_ENDS_AT
 
 // «Rəqəmlərlə» zolağı (Stats.astro). Rəqəmlər super admin panelindən götürülüb (2026-10-13), burada
 // DƏQİQ yazılır; Stats.astro onları aşağı yuvarlaqlaşdırıb «+» ilə göstərir (1 069 → «1 000+»),

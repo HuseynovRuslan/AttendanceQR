@@ -399,6 +399,9 @@ export const ui = {
     'price.camp.cta': 'Kampaniyaya qoşulun',
     'price.camp.standard': 'Kampaniyadan kənar standart qiymətlər:',
     'price.camp.hero': 'Hər işçi üçün ayda cəmi 0,99 ₼',
+    // Kampaniyanın son günü site.ts-dəki PRICING.campaign.until-dədir; uzadılsa, bu iki mətni də (3 dildə) dəyişin.
+    'price.camp.heroUntil': '31 dekabradək',
+    'price.camp.until': 'Kampaniya 31 dekabr 2026-cı ilədək davam edir.',
     // price.p1a–p4a yalnız src/data/site.ts-dəki PRICING həmin planın amount-unu null edəndə
     // görünür (indi yalnız Enterprise-da — p4a). Qalan planlarda məbləğ site.ts-dən gəlir.
     'price.p1n': 'Start',
@@ -1085,6 +1088,8 @@ export const ui = {
     'price.camp.cta': 'Подключиться по акции',
     'price.camp.standard': 'Стандартные цены вне акции:',
     'price.camp.hero': '0,99 ₼ за сотрудника в месяц',
+    'price.camp.heroUntil': 'до 31 декабря',
+    'price.camp.until': 'Акция действует до 31 декабря 2026 года.',
     'price.p1n': 'Start',
     'price.p1d': 'Для небольших команд.',
     'price.p1a': '4 ₼',
@@ -1758,6 +1763,8 @@ export const ui = {
     'price.camp.cta': 'Get the offer',
     'price.camp.standard': 'Standard prices outside the offer:',
     'price.camp.hero': '0.99 ₼ per employee per month',
+    'price.camp.heroUntil': 'until 31 December',
+    'price.camp.until': 'The offer runs until 31 December 2026.',
     'price.p1n': 'Start',
     'price.p1d': 'For small teams.',
     'price.p1a': '4 ₼',
