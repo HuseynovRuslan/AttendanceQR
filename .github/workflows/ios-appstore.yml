@@ -1,0 +1,34 @@
+name: QRLog - build for the App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: upload = sign and send once to App Store Connect. Only when production has the consent code. Publishes nothing
+        type: choice
+        required: true
+        default: verify
+        options: [verify, upload]
+      sha:
+        description: Reviewed full commit SHA on release/ios-capacitor
+        required: true
+        type: string
+      build_number:
+        description: New QRLog build number
+        required: true
+        type: string
+      latest_build:
+        description: Latest QRLog build number in App Store Connect (0 if none)
+        required: true
+        type: string
+
+# Register the manual trigger only. No secrets, checkout or deployment on main.
+permissions: {}
+jobs:
+  wrong-branch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Choose release/ios-capacitor in the Run workflow menu."
+          exit 1
