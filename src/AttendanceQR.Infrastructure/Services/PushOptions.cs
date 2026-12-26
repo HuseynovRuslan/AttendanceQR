@@ -20,6 +20,11 @@ public sealed class PushOptions
     /// can no longer scan out.</summary>
     public int CheckoutReminderLeadMinutes { get; set; } = 10;
 
+    /// <summary>«Elastik qrafik»: how many minutes AFTER the check-in the checkout reminder goes out, there being no
+    /// shift end to count back from. 8.5 hours, measured on December 2026: four in five finished sessions were still
+    /// running then, and the usual one ended about an hour later.</summary>
+    public int FlexibleCheckoutReminderAfterMinutes { get; set; } = 510;
+
     /// <summary>How many minutes BEFORE the shift starts to nudge someone who has not checked in.</summary>
     public int CheckInReminderLeadMinutes { get; set; } = 10;
 

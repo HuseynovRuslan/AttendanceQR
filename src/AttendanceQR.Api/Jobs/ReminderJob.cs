@@ -15,9 +15,13 @@ namespace AttendanceQR.Api.Jobs;
 ///   • CheckInSoon    — the shift starts shortly and there is still no check-in.
 ///   • CheckOutSoon   — the shift ends shortly and they are still checked in. Sent BEFORE the end on
 ///                      purpose: after it, the employee is already home and can no longer scan out.
-///   • MissedCheckOut — a day that never closed, reported the MORNING AFTER rather than the same
+///                      «Elastik qrafik» has no end, so there it goes out once the session has run about a
+///                      day's work (PushOptions.FlexibleCheckoutReminderAfterMinutes).
+///   • MissedCheckOut — a day that never closed, reported on a MORNING AFTER rather than the same
 ///                      evening: people routinely scan out well past their nominal end, so an evening
-///                      message accused the hardest workers of forgetting.
+///                      message accused the hardest workers of forgetting. Every open day is looked at, not
+///                      only the latest: somebody back at work at 08:50 has a new one by 09:00, and it used to
+///                      hide yesterday's — 148 of 159 such days went unreported on 1–24 December 2026.
 ///
 /// Each send is recorded as an <see cref="EmployeeNotification"/>, which does double duty: one row per
 /// (employee, type, day) is what stops a 5-minute sweep nagging twice — each sweep skips the reminders already
@@ -44,6 +48,14 @@ public sealed class ReminderJob : BackgroundService
     // from being reported at 09:00 the same morning.
     private static readonly TimeSpan MissedMinAge = TimeSpan.FromHours(8);
     private static readonly TimeSpan MissedGiveUpAfter = TimeSpan.FromHours(48);
+
+    // How far back an open day can still come due. A night that ended at 08:00 is old enough only on the
+    // morning after next; a flexible evening is forgotten only once it has run sixteen hours; and the give-up
+    // is 48 hours past either. Reading yesterday's records alone, the sweep had lost both by the morning they
+    // came due: of the 120 flexible days that began after 10:00 and never closed on 1–24 December 2026, it
+    // reported 7.
+    private const int OpenDaysBack = 3;
+
     // A civil hour: the message is informational, so it waits for the working day to start.
     private static readonly TimeOnly MissedWindowFrom = new(9, 0);
     private static readonly TimeOnly MissedWindowTo = new(10, 0);
@@ -128,10 +140,16 @@ public sealed class ReminderJob : BackgroundService
 
                 var locations = await db.Locations.ToDictionaryAsync(l => l.Id, ct);
                 var schedules = await db.Schedules.ToDictionaryAsync(sc => sc.Id, ct);
-                // Today's cover shifts, so a reminder is about the shift the person is actually on.
-                var overrides = await ShiftOverrideMap.LoadAsync(db, todayLocal, todayLocal, null, ct);
+                // The cover shifts of today and of every day that may still be open, so a reminder is about the
+                // shift the person is, or was, actually on.
+                var oldestOpenDay = todayLocal.AddDays(-OpenDaysBack);
+                var overrides = await ShiftOverrideMap.LoadAsync(db, oldestOpenDay, todayLocal, null, ct);
+                // Today's records, and the earlier days nobody closed. A voided one is not a day to close: an
+                // admin has already judged it.
                 var records = await db.AttendanceRecords
-                    .Where(r => r.AttendanceDate >= todayLocal.AddDays(-1))
+                    .Where(r => r.AttendanceDate >= oldestOpenDay
+                                && (r.AttendanceDate >= todayLocal
+                                    || (r.CheckInAtUtc != null && r.CheckOutAtUtc == null && r.VoidedAtUtc == null)))
                     .ToListAsync(ct);
                 var byEmployee = records
                     .GroupBy(r => r.EmployeeId)
@@ -143,15 +161,13 @@ public sealed class ReminderJob : BackgroundService
                     .ToListAsync(ct);
 
                 // The reminders already on record for the days this sweep can name — today's check-in, and the
-                // open day behind a check-out nudge, which is today or yesterday (a day further back for margin).
-                // Each is skipped before any INSERT. The sweep used to insert every time a reminder's condition
-                // still held and leave the unique index to refuse the repeat: the 10-minute windows span two
-                // 5-minute sweeps and the 09:00-10:00 missed-checkout hour twelve, so that was ~930 refused
-                // INSERTs a day — 99.7% of every database error the application raised, each with two error-level
-                // stack traces in the backend log, burying the failures that mattered.
-                var recordedFrom = todayLocal.AddDays(-2);
+                // open days loaded above. Each is skipped before any INSERT. The sweep used to insert every time a
+                // reminder's condition still held and leave the unique index to refuse the repeat: the 10-minute
+                // windows span two 5-minute sweeps and the 09:00-10:00 missed-checkout hour twelve, so that was
+                // ~930 refused INSERTs a day — 99.7% of every database error the application raised, each with two
+                // error-level stack traces in the backend log, burying the failures that mattered.
                 var onRecord = (await db.EmployeeNotifications
-                        .Where(n => n.RelatedDate >= recordedFrom)
+                        .Where(n => n.RelatedDate >= oldestOpenDay)
                         .Select(n => new { n.EmployeeId, n.Type, n.RelatedDate })
                         .ToListAsync(ct))
                     .Select(n => (n.EmployeeId, n.Type, n.RelatedDate))
@@ -166,14 +182,12 @@ public sealed class ReminderJob : BackgroundService
                     // Through the day's cover shift: nudging somebody at 22:50 because their own rota
                     // ends at 23:00, on a night they are working 21:00–07:00 for somebody else, is a
                     // reminder that is wrong twice — too early, and about the wrong shift.
-                    var shift = EffectiveShift.Resolve(
-                        employee,
-                        overrides.ScheduleFor(employee.Id, todayLocal, employee.ScheduleId, schedules),
-                        location);
-                    // Today's hours. The comment above is the reason this matters: the nudge is timed
-                    // ten minutes before the end of the shift, and on a day the crew finishes to a
-                    // different clock the ordinary pair would fire at the wrong hour.
-                    var (shiftStart, shiftEnd) = shift.HoursOn(todayLocal);
+                    // And by the day it is about, which for an open day need not be today: last night's cover
+                    // is over at 07:00 whatever this person works this evening.
+                    EffectiveShift ShiftOn(DateOnly date) => EffectiveShift.Resolve(
+                        employee, overrides.ScheduleFor(employee.Id, date, employee.ScheduleId, schedules), location);
+
+                    var shift = ShiftOn(todayLocal);
                     var mine = byEmployee.GetValueOrDefault(employee.Id) ?? new List<AttendanceRecord>();
                     var todayRecord = mine.FirstOrDefault(r => r.AttendanceDate == todayLocal);
 
@@ -184,7 +198,9 @@ public sealed class ReminderJob : BackgroundService
                     // 1) Shift starts soon and nobody has checked in.
                     if (!offToday && todayRecord?.CheckInAtUtc is null)
                     {
-                        var startUtc = ToUtc(todayLocal, shiftStart);
+                        // The date's own hours, not the ordinary pair: on a day the crew starts to a different
+                        // clock the nudge would go out at the wrong hour.
+                        var startUtc = ToUtc(todayLocal, shift.HoursOn(todayLocal).Start);
                         var until = startUtc - nowUtc;
                         if (until > TimeSpan.Zero && until <= TimeSpan.FromMinutes(_push.CheckInReminderLeadMinutes))
                         {
@@ -197,48 +213,79 @@ public sealed class ReminderJob : BackgroundService
                         }
                     }
 
-                    // 2 & 3) An open day — the shift is running or already over.
-                    var open = mine.FirstOrDefault(r => r.CheckInAtUtc != null && r.CheckOutAtUtc == null);
-                    if (open?.CheckInAtUtc is not DateTime checkInUtc) continue;
-
-                    var checkInLocal = TimeZoneInfo.ConvertTimeFromUtc(checkInUtc, _timeZone);
-                    var endDate = DateOnly.FromDateTime(checkInLocal);
-                    if (shiftEnd < shiftStart) endDate = endDate.AddDays(1);   // overnight shift
-                    var endUtc = ToUtc(endDate, shiftEnd);
-                    var openDay = DateOnly.FromDateTime(checkInLocal);
-
-                    // «Elastik qrafik» has no end to remind anybody of — a session may rightly run past midnight. Its
-                    // «çıxış qeyd olunmayıb» clock starts when a scan could no longer close the session
-                    // (FlexibleScanRules.MaxSession after the check-in), not at a shift end it does not have.
-                    if (shift.IsFlexible)
-                        endUtc = checkInUtc + FlexibleScanRules.MaxSession;
-
-                    // 2) The shift ends shortly and they are still checked in — the one nudge that can
-                    //    still change the outcome, so it goes out BEFORE the end while they can scan.
-                    var untilEnd = endUtc - nowUtc;
-                    if (!shift.IsFlexible
-                        && untilEnd > TimeSpan.Zero && untilEnd <= TimeSpan.FromMinutes(_push.CheckoutReminderLeadMinutes))
+                    // 2 & 3) The open days — a shift still running, or one that is over and never closed.
+                    foreach (var open in mine)
                     {
-                        await SendAsync(db, notifier, onRecord, employee.Id, EmployeeNotificationType.CheckOutSoon, openDay,
-                            "İş vaxtınız bitir",
-                            location.QrlessCheckIn
-                                ? $"{_push.CheckoutReminderLeadMinutes} dəqiqəyə növbəniz bitir. «Çıxış et»ə toxunmağı unutmayın — yoxsa bu gün 0 saat sayılacaq."
-                                : $"{_push.CheckoutReminderLeadMinutes} dəqiqəyə növbəniz bitir. Çıxışı skan etməyi unutmayın — yoxsa bu gün 0 saat sayılacaq.",
-                            ct);
-                    }
+                        if (open.CheckInAtUtc is not DateTime checkInUtc || open.CheckOutAtUtc is not null || open.VoidedAtUtc is not null)
+                            continue;
 
-                    // 3) The day never closed. Reported the next morning (see MissedMinAge) — by then
-                    //    working late is no longer an explanation, so the message is finally true.
-                    var since = nowUtc - endUtc;
-                    if (since >= MissedMinAge && since <= MissedGiveUpAfter
-                        && nowLocal.TimeOfDay >= MissedWindowFrom.ToTimeSpan()
-                        && nowLocal.TimeOfDay < MissedWindowTo.ToTimeSpan())
-                    {
-                        await SendAsync(db, notifier, onRecord, employee.Id, EmployeeNotificationType.MissedCheckOut, openDay,
-                            "Çıxış qeyd olunmayıb",
-                            $"{openDay:dd.MM.yyyy} tarixində çıxışınız qeyd olunmayıb — həmin gün 0 saat sayılır. " +
-                            "Düzəldilməsi üçün rəhbərinizlə əlaqə saxlayın.",
-                            ct);
+                        // The day the work is filed under: for a 00:30 arrival to a 20:00 shift, the day before.
+                        var openDay = open.AttendanceDate;
+                        var checkInLocal = TimeZoneInfo.ConvertTimeFromUtc(checkInUtc, _timeZone);
+                        var dayShift = ShiftOn(openDay);
+                        DateTime endUtc;
+                        TimeSpan missedAfter;
+
+                        if (dayShift.IsFlexible)
+                        {
+                            // «Elastik qrafik» has no end to remind anybody of — a session may rightly run past
+                            // midnight. It is forgotten once a scan could no longer close it (MaxSession after the
+                            // check-in), which is already long past working late: nothing is added to that.
+                            endUtc = checkInUtc + FlexibleScanRules.MaxSession;
+                            missedAfter = TimeSpan.Zero;
+
+                            // 2) So the nudge goes out when about a day's work is done, while most are still there.
+                            //    Past ConfirmAfter the scan itself asks which day it is closing, and whoever has
+                            //    not scanned by then has most likely gone home.
+                            var ran = nowUtc - checkInUtc;
+                            if (ran >= TimeSpan.FromMinutes(_push.FlexibleCheckoutReminderAfterMinutes)
+                                && ran < FlexibleScanRules.ConfirmAfter)
+                            {
+                                await SendAsync(db, notifier, onRecord, employee.Id, EmployeeNotificationType.CheckOutSoon, openDay,
+                                    "Çıxış etməyi unutmayın",
+                                    $"Girişiniz: {checkInLocal:HH:mm}. " + (location.QrlessCheckIn
+                                        ? "Gedəndə «Çıxış et»ə toxunun — yoxsa bu saatlar sayılmayacaq."
+                                        : "Gedəndə çıxışı skan edin — yoxsa bu saatlar sayılmayacaq."),
+                                    ct);
+                            }
+                        }
+                        else
+                        {
+                            // The day's own hours, not the ordinary pair: on a day the crew finishes to a different
+                            // clock, ten minutes before the ordinary end is the wrong moment.
+                            var (dayStart, dayEnd) = dayShift.HoursOn(openDay);
+                            endUtc = ToUtc(dayEnd < dayStart ? openDay.AddDays(1) : openDay, dayEnd);   // overnight shift
+                            missedAfter = MissedMinAge;
+
+                            // 2) The shift ends shortly and they are still checked in — the one nudge that can
+                            //    still change the outcome, so it goes out BEFORE the end while they can scan.
+                            var untilEnd = endUtc - nowUtc;
+                            if (untilEnd > TimeSpan.Zero && untilEnd <= TimeSpan.FromMinutes(_push.CheckoutReminderLeadMinutes))
+                            {
+                                await SendAsync(db, notifier, onRecord, employee.Id, EmployeeNotificationType.CheckOutSoon, openDay,
+                                    "İş vaxtınız bitir",
+                                    location.QrlessCheckIn
+                                        ? $"{_push.CheckoutReminderLeadMinutes} dəqiqəyə növbəniz bitir. «Çıxış et»ə toxunmağı unutmayın — yoxsa bu gün 0 saat sayılacaq."
+                                        : $"{_push.CheckoutReminderLeadMinutes} dəqiqəyə növbəniz bitir. Çıxışı skan etməyi unutmayın — yoxsa bu gün 0 saat sayılacaq.",
+                                    ct);
+                            }
+                        }
+
+                        // 3) The day never closed. Reported on a later morning (see MissedMinAge) — by then
+                        //    working late is no longer an explanation, so the message is finally true. It names the
+                        //    arrival: that may be two mornings ago, and a night is filed under the day it began on.
+                        var since = nowUtc - endUtc;
+                        if (since >= missedAfter && since <= MissedGiveUpAfter
+                            && nowLocal.TimeOfDay >= MissedWindowFrom.ToTimeSpan()
+                            && nowLocal.TimeOfDay < MissedWindowTo.ToTimeSpan())
+                        {
+                            await SendAsync(db, notifier, onRecord, employee.Id, EmployeeNotificationType.MissedCheckOut, openDay,
+                                "Çıxış qeyd olunmayıb",
+                                $"{openDay:dd.MM.yyyy} tarixində çıxışınız qeyd olunmayıb (giriş: {checkInLocal:HH:mm}) — " +
+                                (dayShift.IsFlexible ? "bu saatlar sayılmır. " : "həmin gün 0 saat sayılır. ") +
+                                "Düzəldilməsi üçün rəhbərinizlə əlaqə saxlayın.",
+                                ct);
+                        }
                     }
                 }
             }

@@ -129,9 +129,9 @@ public class ReminderDedupeTests
         Assert.Equal(ReminderJob.OneReminderIndex, unique.GetDatabaseName());
     }
 
-    // ───────────────────────────── harness ─────────────────────────────
+    // ───────────────────────────── harness (ReminderOpenDayTests uses it too) ─────────────────────────────
 
-    private sealed class World : IDisposable
+    internal sealed class World : IDisposable
     {
         private readonly ServiceProvider _services;
         private readonly Guid _branch = Guid.NewGuid();
@@ -177,7 +177,8 @@ public class ReminderDedupeTests
             return scope.ServiceProvider.GetRequiredService<AppDbContext>();
         }
 
-        public Guid Person()
+        /// <summary>Somebody on the branch's own hours (09:00–18:00), or on a shift of their own.</summary>
+        public Guid Person(Guid? shift = null)
         {
             var id = Guid.NewGuid();
             using var db = Context();
@@ -185,19 +186,41 @@ public class ReminderDedupeTests
             {
                 Id = id, TenantId = TenantId, FullName = $"İşçi {id.ToString()[..4]}", Email = $"{id:N}@t.local",
                 LocationId = _branch, Role = EmployeeRole.Employee, IsActive = true, PasswordHash = "x",
+                ScheduleId = shift,
             });
             db.SaveChanges();
             return id;
         }
 
-        public void Day(Guid employee, DateOnly date, DateTime checkInUtc)
+        public void Day(Guid employee, DateOnly date, DateTime checkInUtc, DateTime? checkOutUtc = null, DateTime? voidedUtc = null)
         {
             using var db = Context();
             db.AttendanceRecords.Add(new AttendanceRecord
             {
                 TenantId = TenantId, EmployeeId = employee, LocationId = _branch, AttendanceDate = date,
-                CheckInAtUtc = checkInUtc, Status = AttendanceStatus.OnTime,
+                CheckInAtUtc = checkInUtc, CheckOutAtUtc = checkOutUtc, VoidedAtUtc = voidedUtc, Status = AttendanceStatus.OnTime,
             });
+            db.SaveChanges();
+        }
+
+        public Guid Shift(TimeOnly start, TimeOnly end, bool flexible = false)
+        {
+            var id = Guid.NewGuid();
+            using var db = Context();
+            db.Schedules.Add(new Schedule
+            {
+                Id = id, TenantId = TenantId, Name = $"{start:HH:mm}–{end:HH:mm}", ShiftStart = start, ShiftEnd = end,
+                WorkDaysMask = 127, IsFlexible = flexible,
+            });
+            db.SaveChanges();
+            return id;
+        }
+
+        /// <summary>One day planned on another shift than the person's own («əvəzləmə»).</summary>
+        public void Cover(Guid employee, DateOnly date, Guid shift)
+        {
+            using var db = Context();
+            db.ShiftOverrides.Add(new ShiftOverride { TenantId = TenantId, EmployeeId = employee, Date = date, ScheduleId = shift });
             db.SaveChanges();
         }
 
@@ -217,13 +240,13 @@ public class ReminderDedupeTests
         }
     }
 
-    private sealed class PinnedClock : TimeProvider
+    internal sealed class PinnedClock : TimeProvider
     {
         public DateTime Now { get; set; }
         public override DateTimeOffset GetUtcNow() => new(Now, TimeSpan.Zero);
     }
 
-    private sealed class FakePush : IPushNotifier
+    internal sealed class FakePush : IPushNotifier
     {
         public List<(Guid[] To, string Title)> Sent { get; } = [];
         public Task<int> NotifyEmployeesAsync(IReadOnlyCollection<Guid> employeeIds, string title, string body, string? url, CancellationToken ct = default)
@@ -233,7 +256,7 @@ public class ReminderDedupeTests
         }
     }
 
-    private sealed class ListLogger : ILogger<ReminderJob>
+    internal sealed class ListLogger : ILogger<ReminderJob>
     {
         public List<(string Message, Exception? Exception)> Errors { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
