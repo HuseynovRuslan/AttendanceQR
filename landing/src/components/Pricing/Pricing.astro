@@ -9,7 +9,7 @@ import Check from '@lucide/astro/icons/check'
 import ArrowRight from '@lucide/astro/icons/arrow-right'
 import Info from '@lucide/astro/icons/info'
 import { useTranslations, localizedPath, type Lang, type UIKey } from '../../i18n/ui'
-import { PRICING } from '../../data/site'
+import { PRICING, CAMPAIGN_LIVE, CAMPAIGN_ENDS_AT } from '../../data/site'
 
 interface Props {
   lang: Lang
@@ -128,8 +128,8 @@ const campaignPrice = campaignMatch
       {/* Kampaniya (site.ts → PRICING.campaign): reklamın vəd etdiyi qiymət paketlərdən ƏVVƏL görünür,
           yoxsa reklamdan gələn adam ilk olaraq 4 / 3.5 / 3 ₼ görür. */}
       {
-        PRICING.campaign.show && (
-          <div class="camp-card" data-reveal="fade">
+        CAMPAIGN_LIVE && (
+          <div class="camp-card" data-reveal="fade" data-campaign>
             <div class="camp-main">
               <span class="plan-badge">{t('price.camp.badge')}</span>
               <p class="camp-price">
@@ -140,6 +140,7 @@ const campaignPrice = campaignMatch
                 <span class="plan-per">{t('price.mo').trim()}</span>
               </p>
               <p class="camp-text">{t('price.camp.text')}</p>
+              <p class="camp-until">{t('price.camp.until')}</p>
             </div>
             <a href={contact} class="plan-cta plan-cta-solid camp-cta">
               <span>{t('price.camp.cta')}</span>
@@ -151,8 +152,16 @@ const campaignPrice = campaignMatch
         )
       }
       {
-        PRICING.campaign.show && PRICING.showPlans && (
-          <p class="camp-standard" data-reveal="fade">{t('price.camp.standard')}</p>
+        CAMPAIGN_LIVE && PRICING.showPlans && (
+          <p class="camp-standard" data-reveal="fade" data-campaign>{t('price.camp.standard')}</p>
+        )
+      }
+      {/* Build-dən sonra kampaniya bitibsə (site.ts → CAMPAIGN_ENDS_AT), kart və yazı brauzerdə dərhal silinir. */}
+      {
+        CAMPAIGN_LIVE && (
+          <script is:inline define:vars={{ campaignEndsAt: CAMPAIGN_ENDS_AT }}>
+            if (Date.now() >= campaignEndsAt) document.querySelectorAll('[data-campaign]').forEach(function (el) { el.remove() })
+          </script>
         )
       }
 
@@ -632,6 +641,13 @@ const campaignPrice = campaignMatch
     font-size: 15px;
     line-height: 1.65;
     color: var(--color-ink2);
+  }
+
+  .camp-until {
+    margin: 10px 0 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--color-brand);
   }
 
   /* Kartın içində düymə mətnə görə enlidir və kartın altına itələnmir (.plan-cta-dakı margin-top: auto). */

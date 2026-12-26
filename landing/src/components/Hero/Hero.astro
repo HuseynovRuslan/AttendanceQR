@@ -6,14 +6,15 @@ import qrPoster from "../../assets/images/product/qrlog.png";
 import appShot from "../../assets/images/product/qrlog-app.png";
 import PhoneFrame from "../Shared/PhoneFrame.astro";
 import ArrowRight from "@lucide/astro/icons/arrow-right";
-import { PRICING } from "../../data/site";
+import { PRICING, CAMPAIGN_LIVE, CAMPAIGN_ENDS_AT } from "../../data/site";
 
 const { lang } = Astro.props as { lang: Lang };
 const t = useTranslations(lang);
 
 // Kampaniya nişanı (site.ts → PRICING.campaign): reklam 0,99 ₼ vəd edib bura gətirir, qiymət bölməsi isə aşağıdadır —
 // nişan ilk ekranda görünür və #pricing-ə aparır. Qiymət bölməsi yoxdursa (enabled: false), aparacağı yer də yoxdur.
-const showCampaign = PRICING.enabled && PRICING.campaign.show;
+// CAMPAIGN_LIVE: açıqdır və son günü (PRICING.campaign.until) hələ keçməyib.
+const showCampaign = PRICING.enabled && CAMPAIGN_LIVE;
 
 // Header-in preload etdiyi eyni şəkil: poster loqosu əlavə sorğu yaratmır.
 const logoWord = await getImage(LOGO_WORD);
@@ -63,13 +64,26 @@ const btnBase = `inline-flex w-full items-center justify-center gap-2 whitespace
             href={`${localizedPath(lang, "/")}#pricing`}
             class={`mb-6 inline-flex max-w-full items-center gap-2.5 rounded-full border border-brand/20 bg-brand-50 py-1.5 pr-3.5 pl-1.5 text-[13.5px] leading-snug font-semibold text-brand no-underline transition-colors duration-200 hover:border-brand/45 ${focusRing}`}
             data-hero-in
+            data-campaign
           >
             <span class="shrink-0 rounded-full bg-brand px-2.5 py-1 text-[11px] leading-none tracking-[0.06em] text-white">
               {t("price.camp.badge")}
             </span>
-            <span>{t("price.camp.hero")}</span>
+            {/* Son tarix dar ekranda nişanı iki sətrə salırdı — orada yalnız qiymət, tarix kartdadır. */}
+            <span>
+              {t("price.camp.hero")}
+              <span class="hidden sm:inline"> · {t("price.camp.heroUntil")}</span>
+            </span>
             <ArrowRight size={15} stroke-width={2.25} class="shrink-0" aria-hidden="true" />
           </a>
+        )
+      }
+      {/* Build-dən sonra kampaniya bitibsə (site.ts → CAMPAIGN_ENDS_AT), nişan ekrana çıxmadan silinir. */}
+      {
+        showCampaign && (
+          <script is:inline define:vars={{ campaignEndsAt: CAMPAIGN_ENDS_AT }}>
+            if (Date.now() >= campaignEndsAt) document.querySelectorAll('[data-campaign]').forEach(function (el) { el.remove() })
+          </script>
         )
       }
       <h1
