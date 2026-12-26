@@ -15,7 +15,9 @@ namespace AttendanceQR.Domain;
 ///   + 5 AZN / month per active location, on every published package.
 ///
 ///   Xüsusi      any size      0.99 AZN / employee / month, NO location fee — the special offer
-///                             (owner's decision, 05.12.2026). Not on qrlog.az; the operator picks it.
+///                             (owner's decision, 05.12.2026). The operator picks it. Shown on qrlog.az
+///                             as the campaign price (26.12.2026, the ad promises it): landing/src/data/site.ts
+///                             PRICING.campaign — change the figure there and in ui.ts price.camp.* too.
 ///
 ///   Ödənişsiz   any size      0 — the company does not pay YET (added 23.12.2026). The operator
 ///                             picks it; the company is shown as such and left out of the month's totals.

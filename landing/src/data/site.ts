@@ -87,6 +87,11 @@ export const PRICING = {
     { id: 3, amount: '3 ₼', featured: false, featureCount: 3 },
     { id: 4, amount: null, featured: false, featureCount: 3 },
   ],
+  // Kampaniya: istənilən ölçüdə şirkət üçün 0.99 ₼ / işçi / ay, filial haqqı yoxdur — backend-də Pricing.cs-dəki
+  // «Xüsusi» paket (sahibin 05.12.2026 qərarı). Reklam bu qiyməti vəd edib sayta gətirir, ona görə sayt da
+  // göstərir: Hero-da nişan (#pricing-ə aparır) və Qiymət bölməsində paketlərin üstündə kart. `show: false`
+  // ikisini birdən gizlədir. Mətnlər ui.ts-dəki price.camp.* açarlarındadır.
+  campaign: { show: true },
 } as const
 
 // «Rəqəmlərlə» zolağı (Stats.astro). Rəqəmlər super admin panelindən götürülüb (2026-10-13), burada
