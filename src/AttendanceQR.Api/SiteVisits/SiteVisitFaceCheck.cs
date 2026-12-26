@@ -61,6 +61,12 @@ public sealed class SiteVisitFaceCheck(
             GiveUp(visit, now);
             return;
         }
+        // Refused while the visit waited (FaceConsent): nothing is sent, and a manager looks at the selfie instead.
+        if (await FaceConsent.RefusedAsync(db, visit.EmployeeId, ct))
+        {
+            Decide(visit, SiteVisitFaceStatus.Skipped, null, now);
+            return;
+        }
         if (face is not { Enabled: true } || storage is null)
         {
             Retry(visit, now);

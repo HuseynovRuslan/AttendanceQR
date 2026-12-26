@@ -50,6 +50,13 @@ describe('how the exit face check reads', () => {
     expect(exitCheckView('Error', null, null, true, false)?.canOpen).toBe(false)
   })
 
+  it('an exit selfie not agreed to be compared: never a match, and it opens for the manager to look', () => {
+    const view = exitCheckView('Skipped', null, null, true, true)
+    expect(view).toMatchObject({ tone: 'muted', text: 'Müqayisəsiz', canOpen: true })
+    expect(view?.title).toContain('razılıq verməyib — şəklə özünüz baxın')
+    expect(exitCheckView('Skipped', null, null, false, true)?.canOpen).toBe(false)
+  })
+
   it('every reason the server keeps has words, and an unknown one does not leak its code', () => {
     for (const code of ['left', 'unsupported', 'busy', 'denied', 'notfound', 'noframe', 'timeout', 'error',
       'notsent', 'invalid', 'notstored', 'uploadfailed'])

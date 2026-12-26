@@ -146,9 +146,13 @@ public class SiteVisitsController : ControllerBase
             ClientVisitId = body.ClientVisitId,
         };
 
+        // Not to be compared without the person's agreement (FaceConsent): the visit goes straight to a manager, who looks
+        // at the selfie.
+        if (!FaceConsent.MayCompare(Request, employee))
+            visit.FaceStatus = SiteVisitFaceStatus.Skipped;
         // The face, while the person is still there to take another selfie. Offline there is nobody to ask: the
         // visit waits for the background check instead.
-        if (!body.Offline)
+        else if (!body.Offline)
         {
             var refusal = await CheckFaceAsync(employee, visit, photo, now, ct);
             if (refusal is not null)

@@ -185,6 +185,16 @@ public sealed class CheckOutPhotoCheck(
         if (row.UploadedAtUtc is null && !await UploadAsync(row, record, now, ct))
             return record;
 
+        // Refused while the selfie waited (FaceConsent): not compared either.
+        if (await FaceConsent.RefusedAsync(db, record.EmployeeId, ct))
+            record.CheckOutFaceMatchStatus = FaceMatchStatus.Skipped;
+        if (record.CheckOutFaceMatchStatus == FaceMatchStatus.Skipped)
+        {
+            // Not agreed to: in storage for a manager's eye, and never shown to the face service.
+            db.PendingCheckOutPhotos.Remove(row);
+            return record;
+        }
+
         if (!exitCheckOn || face is not { Enabled: true } || storage is null)
         {
             // Nobody to ask: the company switched the module off, or no face service is configured. The selfie stays in
@@ -221,6 +231,7 @@ public sealed class CheckOutPhotoCheck(
             {
                 // The budget is spent. Said on the check-out itself — «the selfie was not stored» — and loudly here.
                 record.CheckOutPhotoMissing = ExitPhotoMissing.UploadFailed;
+                record.CheckOutFaceMatchStatus = FaceMatchStatus.NotChecked;
                 db.PendingCheckOutPhotos.Remove(row);
                 logger.LogError(ex, "Exit selfie for record {RecordId} FAILED PERMANENTLY after {Attempts} upload attempts",
                     record.Id, row.Attempts);

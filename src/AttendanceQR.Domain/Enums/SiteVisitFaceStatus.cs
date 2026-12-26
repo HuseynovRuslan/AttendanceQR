@@ -29,4 +29,8 @@ public enum SiteVisitFaceStatus
 
     /// <summary>The check could not be done after every retry (or the photo aged out first).</summary>
     Unverifiable = 6,
+
+    /// <summary>Deliberately not compared: the person has not agreed to it (<see cref="FaceMatchStatus.Skipped"/>).
+    /// A manager looks at it.</summary>
+    Skipped = 7,
 }

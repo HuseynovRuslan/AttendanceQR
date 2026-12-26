@@ -149,8 +149,9 @@ public partial class AuthController : ControllerBase
 
         // 8b. Store the deliberate enrollment selfie as the reference photo (best-effort — a storage
         // failure must NOT fail activation). This is a far better reference than the silent
-        // first-check-in fallback: the employee is looking at the camera on purpose.
-        if (!string.IsNullOrWhiteSpace(request.PhotoBase64))
+        // first-check-in fallback: the employee is looking at the camera on purpose. Not without their word where
+        // it is needed (FaceConsent): a reference exists only to be compared with.
+        if (!string.IsNullOrWhiteSpace(request.PhotoBase64) && FaceConsent.MayCompare(Request, employee))
         {
             try
             {
@@ -161,6 +162,7 @@ public partial class AuthController : ControllerBase
                         employee.Id, bytes, HttpContext.RequestAborted);
                     employee.ReferencePhotoTakenAtUtc = now;
                     await _db.SaveChangesAsync(HttpContext.RequestAborted);
+                    await FaceConsent.TakeBackIfRefusedAsync(_db, _photoStorage, employee, _logger, HttpContext.RequestAborted);
                 }
             }
             catch (Exception ex)
@@ -615,7 +617,11 @@ public partial class AuthController : ControllerBase
 
         // Cheap gates first — only spend a Rekognition call once possession (bound device) is proven.
         // Every failure below returns the identical false, so none of them is distinguishable.
+        // In the iPhone app this goes to the manager whatever the person agreed to (owner's decision, 23.12.2026): agreeing
+        // to have a check-in compared is not agreeing to be let in by a face. Anywhere else, not after a refusal.
         if (employee is not { ActivatedAtUtc: not null }
+            || IosApp.Sent(Request)
+            || !FaceConsent.MayCompare(Request, employee)
             || !_faceMatch.Enabled
             || string.IsNullOrEmpty(employee.ReferencePhotoKey))
             return Miss();
@@ -826,7 +832,12 @@ public partial class AuthController : ControllerBase
         // is for. Forcing a face here put a camera between them and the company they had just been
         // given. If an admin does clock in later, PhotoUploadWorker seeds the baseline from that first
         // check-in selfie exactly as it does for anyone else, so nothing is lost by not asking.
+        //
+        // Nor is anybody in the iPhone app, where the question about comparing comes later, before the first selfie — which
+        // then seeds the baseline of whoever agrees — nor anybody who has refused.
         var needsReferencePhoto = employee.Role != EmployeeRole.Admin
+                                  && !IosApp.Sent(Request)
+                                  && FaceConsent.MayCompare(Request, employee)
                                   && string.IsNullOrEmpty(employee.ReferencePhotoKey);
 
         return Ok(new { token = _jwtService.GenerateToken(employee), needsReferencePhoto });

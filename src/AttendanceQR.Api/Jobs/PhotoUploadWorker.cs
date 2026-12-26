@@ -178,6 +178,15 @@ public sealed class PhotoUploadWorker : BackgroundService
 
             record.CheckInPhotoKey = await storage.UploadCheckInPhotoAsync(employee.Id, record.Id, pending.Bytes, ct);
             record.CheckInPhotoTakenAtUtc = nowUtc;
+
+            // Not agreed to (FaceConsent) — said with the photo when it was sent, or refused while it waited: stored for the
+            // manager and nothing more. No face counted, no reference made of it (it would be compared from then on), no
+            // match queued.
+            var refused = await FaceConsent.RefusedAsync(db, employee.Id, ct);
+            if (refused && record.FaceMatchStatus is FaceMatchStatus.NotChecked or FaceMatchStatus.Error)
+                record.FaceMatchStatus = FaceMatchStatus.Skipped;
+            var compared = !refused && record.FaceMatchStatus != FaceMatchStatus.Skipped;
+            var seeded = false;
             // A QR-less check-in has already looked at this photo (CompareFaceNowAsync): a frame with
             // no face, or with a crowd in it, must not become the face everything after is judged by.
             //
@@ -186,7 +195,7 @@ public sealed class PhotoUploadWorker : BackgroundService
             // scan nearly always predated it: the guard compared NotChecked and seeded the reference from
             // the ceiling anyway. (The request now also holds such a photo back until its check is done;
             // this covers the poller and the retries, which can still pick a row up mid-check.)
-            if (!hadReference)
+            if (!hadReference && compared)
             {
                 var verdict = await db.AttendanceRecords.AsNoTracking()
                     .Where(r => r.Id == record.Id)
@@ -226,6 +235,7 @@ public sealed class PhotoUploadWorker : BackgroundService
                 {
                     employee.ReferencePhotoKey = await storage.UploadReferencePhotoAsync(employee.Id, pending.Bytes, ct);
                     employee.ReferencePhotoTakenAtUtc = nowUtc;
+                    seeded = true;
                 }
             }
 
@@ -233,10 +243,12 @@ public sealed class PhotoUploadWorker : BackgroundService
             await db.SaveChangesAsync(ct);
             _queue.PendingDelta(-1);
             _queue.MarkUploaded();
+            if (seeded)
+                await FaceConsent.TakeBackIfRefusedAsync(db, storage, employee, _logger, ct, record);
 
             // The worker is the retry path for a verdict not yet decided — never a second opinion on one
             // that was (see FaceVerdicts): a QR-less check-in decided its face inside the request.
-            if (hadReference && !FaceVerdicts.IsDecided(record.FaceMatchStatus))
+            if (hadReference && compared && !FaceVerdicts.IsDecided(record.FaceMatchStatus))
                 _faceQueue.Enqueue(tenantId, record.Id);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -252,6 +264,11 @@ public sealed class PhotoUploadWorker : BackgroundService
                 {
                     record.FaceMatchStatus = FaceMatchStatus.Error;
                     record.FaceMatchScore = null;
+                }
+                // «Not compared» is said of a photo a manager can open; this one is lost.
+                else if (record.FaceMatchStatus == FaceMatchStatus.Skipped)
+                {
+                    record.FaceMatchStatus = FaceMatchStatus.NotChecked;
                 }
                 db.PendingPhotoUploads.Remove(pending);
                 await db.SaveChangesAsync(ct);
