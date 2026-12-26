@@ -1,6 +1,6 @@
 ---
 /*
- * «Qiymət» bölməsi (#pricing): dörd paket kartı və altda qeyd. Yalnız Landing.astro-da; köhnə /qiymet/ ünvanı astro.config.mjs-dəki redirects ilə bura yönlənir.
+ * «Qiymət» bölməsi (#pricing): kampaniya kartı (PRICING.campaign), dörd paket kartı və altda qeyd. Yalnız Landing.astro-da; köhnə /qiymet/ ünvanı astro.config.mjs-dəki redirects ilə bura yönlənir.
  * Mətnlər PRICING (site.ts) və price.* (ui.ts)-dəndir; Biznes kartında CSS «ilan» var, faylın sonundakı skript animasiya edir. Props: lang.
  */
 
@@ -95,6 +95,14 @@ const plans = PRICING.plans.map((plan) => ({
 
 // Qiymətlər gizlədiləndə başlığın altındakı cümlə də «qiymət fərdi hesablanır» deməlidir.
 const subtitle = PRICING.showPlans ? t('price.sub') : t('price.subQuote')
+
+// Kampaniya məbləği dilə görə yazılır ('0,99 ₼' / '0.99 ₼'): rəqəm böyük, ₼ kiçik — paket kartlarındakı kimi.
+const CAMPAIGN_AMOUNT_PATTERN = /^([\d.,]+)\s*(.*)$/
+const campaignAmount = t('price.camp.amount')
+const campaignMatch = CAMPAIGN_AMOUNT_PATTERN.exec(campaignAmount)
+const campaignPrice = campaignMatch
+  ? { number: campaignMatch[1], currency: campaignMatch[2] }
+  : { number: campaignAmount, currency: '' }
 ---
 
 <section id="pricing" aria-labelledby="pricing-title" class="relative bg-page py-20 lg:py-28">
@@ -117,6 +125,37 @@ const subtitle = PRICING.showPlans ? t('price.sub') : t('price.subQuote')
     </div>
 
     <div class="mt-12 lg:mt-16">
+      {/* Kampaniya (site.ts → PRICING.campaign): reklamın vəd etdiyi qiymət paketlərdən ƏVVƏL görünür,
+          yoxsa reklamdan gələn adam ilk olaraq 4 / 3.5 / 3 ₼ görür. */}
+      {
+        PRICING.campaign.show && (
+          <div class="camp-card" data-reveal="fade">
+            <div class="camp-main">
+              <span class="plan-badge">{t('price.camp.badge')}</span>
+              <p class="camp-price">
+                <span class="plan-figure">
+                  <span class="plan-amt tabular-nums">{campaignPrice.number}</span>
+                  <span class="plan-cur">{campaignPrice.currency}</span>
+                </span>
+                <span class="plan-per">{t('price.mo').trim()}</span>
+              </p>
+              <p class="camp-text">{t('price.camp.text')}</p>
+            </div>
+            <a href={contact} class="plan-cta plan-cta-solid camp-cta">
+              <span>{t('price.camp.cta')}</span>
+              <span class="plan-cta-arrow">
+                <ArrowRight size={ARROW_ICON_SIZE} stroke-width={ARROW_ICON_STROKE} />
+              </span>
+            </a>
+          </div>
+        )
+      }
+      {
+        PRICING.campaign.show && PRICING.showPlans && (
+          <p class="camp-standard" data-reveal="fade">{t('price.camp.standard')}</p>
+        )
+      }
+
       {/* showPlans === false: kartların yerində «Qiymət fərdi hesablanır» kartı. */}
       {
         !PRICING.showPlans && (
@@ -544,6 +583,75 @@ const subtitle = PRICING.showPlans ? t('price.sub') : t('price.subQuote')
     width: auto;
     margin-top: 24px;
     padding-inline: 28px;
+  }
+
+  /* ---------- Kampaniya kartı ----------
+     Seçilmiş paketin mavi dilindədir (kənar, fon, kölgə), amma bütün sətir boyunca: mobildə düymə altda,
+     md-dən mətn solda, düymə sağda. */
+  .camp-card {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    border: 1px solid var(--plan-featured-border-from);
+    border-radius: 24px;
+    background: linear-gradient(120deg, var(--plan-featured-fill) 0%, #fff 72%);
+    box-shadow: var(--plan-shadow-featured);
+    padding: 28px;
+    line-height: 1.5;
+  }
+
+  @media (min-width: 768px) {
+    .camp-card {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 40px;
+      padding: 32px 36px;
+    }
+  }
+
+  .camp-main {
+    min-width: 0;
+  }
+
+  .camp-main .plan-badge {
+    display: inline-block;
+  }
+
+  .camp-price {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 16px 0 0;
+  }
+
+  .camp-text {
+    max-width: 60ch;
+    margin: 12px 0 0;
+    font-size: 15px;
+    line-height: 1.65;
+    color: var(--color-ink2);
+  }
+
+  /* Kartın içində düymə mətnə görə enlidir və kartın altına itələnmir (.plan-cta-dakı margin-top: auto). */
+  .camp-cta {
+    flex-shrink: 0;
+    margin-top: 0;
+  }
+
+  @media (min-width: 768px) {
+    .camp-cta {
+      width: auto;
+      padding-inline: 28px;
+    }
+  }
+
+  .camp-standard {
+    margin: 44px 0 18px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-ink2);
   }
 
   /* ---------- Giriş animasiyası (bir dəfə) ---------- */
