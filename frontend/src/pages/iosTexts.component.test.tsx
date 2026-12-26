@@ -10,8 +10,13 @@ vi.mock('@capacitor/core', async (original) => ({
   ...(await original<typeof import('@capacitor/core')>()),
   Capacitor: { isNativePlatform: () => device.platform !== 'web', getPlatform: () => device.platform },
 }))
+vi.mock('../api/attendance', async (original) => ({
+  ...(await original<typeof import('../api/attendance')>()),
+  getMyProfile: async () => ({ status: 200, data: { fullName: 'Test', consentRequired: true } }),
+}))
 
 import { CameraHelp } from '../components/CameraHelp'
+import { ConsentGate } from '../components/ConsentGate'
 import { GpsHelp } from '../components/GpsHelp'
 import { PreciseLocationHelp } from '../components/PreciseLocationHelp'
 import { PrivacyPage } from './PrivacyPage'
@@ -113,6 +118,31 @@ describe('the data notice and the device card', () => {
       expect(screen.queryByRole('link', { name: '«Üz müqayisəsi»' })).toBeNull()
       cleanup()
     }
+  })
+
+  it('both notices name every moment the app reads the location, not the scan alone', async () => {
+    const moments = 'Yalnız QR skan edəndə, ziyarəti qeyd edəndə və ya «Yerinizi təsdiqləyin» sualına cavab verəndə — '
+      + 'iş yerində olduğunuzu yoxlamaq üçün.'
+    for (const platform of ['web', 'android', 'ios'] as const) {
+      device.platform = platform
+      render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+      expect(text()).toContain(moments)
+      cleanup()
+      render(<MemoryRouter><ConsentGate>app</ConsentGate></MemoryRouter>)
+      await screen.findByText('Məlumatlarınız haqqında')
+      expect(text()).toContain(moments)
+      cleanup()
+    }
+  })
+
+  it('both notices say that a QRLog operator can open a check-in photo too', async () => {
+    render(<MemoryRouter><PrivacyPage /></MemoryRouter>)
+    expect(text()).toContain('Şübhəli girişi araşdırmaq üçün QRLog operatoru da giriş şəklini aça bilər.')
+    cleanup()
+    render(<MemoryRouter><ConsentGate>app</ConsentGate></MemoryRouter>)
+    await screen.findByText('Məlumatlarınız haqqında')
+    expect(text()).toContain('Şübhəli girişi araşdırmaq üçün QRLog operatoru da aça bilər.')
+    expect(text()).not.toMatch(/yalnız (iş|işlədiyiniz) /i)
   })
 
   it('a phone that kept coming back as new: no private-tab advice in the app, the old words on the web', () => {

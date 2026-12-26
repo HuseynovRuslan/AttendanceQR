@@ -53,10 +53,12 @@ export function ConsentGate({ children }: { children: React.ReactNode }) {
 
           <div className="mt-5 space-y-3">
             <Item icon="📍" title="Yerləşdiyiniz yer (GPS)">
-              Yalnız skan anında — iş yerində olduğunuzu təsdiqləmək üçün. Sizi gün ərzində izləmir.
+              Yalnız QR skan edəndə, ziyarəti qeyd edəndə və ya «Yerinizi təsdiqləyin» sualına cavab verəndə — iş
+              yerində olduğunuzu yoxlamaq üçün. Sizi gün ərzində izləmir.
             </Item>
             <Item icon="📸" title="Giriş şəkli">
-              Girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün. Yalnız iş yerinizin rəhbərliyi görür.
+              Girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün. İş yerinizin rəhbərliyi görür. Şübhəli girişi
+              araşdırmaq üçün QRLog operatoru da aça bilər.
             </Item>
             <Item icon="🕒" title="İş məlumatları">
               Giriş-çıxış saatları, davamiyyət və əməkhaqqı hesablaması.
@@ -64,8 +66,8 @@ export function ConsentGate({ children }: { children: React.ReactNode }) {
           </div>
 
           <p className="mt-5 rounded-2xl bg-slate-50 p-3 text-sm text-slate-600">
-            Məlumatlarınız <b>yalnız işlədiyiniz şirkətə</b> göstərilir, başqa şirkətlərlə paylaşılmır
-            və üçüncü tərəfə satılmır.
+            Məlumatlarınız <b>işlədiyiniz şirkətə</b> göstərilir, başqa şirkətlərə göstərilmir və
+            üçüncü tərəfə satılmır.
           </p>
 
           <Link to="/privacy" className="mt-3 block text-center text-sm font-semibold text-blue-600 underline underline-offset-4">

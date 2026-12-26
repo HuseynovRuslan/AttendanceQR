@@ -2,6 +2,8 @@
 // only fix it if we say which one. Everything here exists to turn one useless "GPS icazəsi lazımdır"
 // into a specific, actionable answer.
 
+import { isIosApp } from './host'
+
 /** Why the browser refused a position. Maps 1:1 onto the reason codes /scan-failure accepts. */
 export type GeoFailKind = 'denied' | 'unavailable' | 'timeout' | 'unsupported'
 
@@ -355,8 +357,11 @@ export function isJunkTargetLabel(text: string | null | undefined): boolean {
  *
  * Fails to null, quickly. A worker standing in the rain must not wait on somebody else's server:
  * past the timeout they simply type it themselves, which is what they did before this existed.
+ *
+ * The iPhone app never asks: the owner decided that a position leaves it for our own server only (26.12.2026).
  */
 export async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
+  if (isIosApp()) return null
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 3500)
   try {

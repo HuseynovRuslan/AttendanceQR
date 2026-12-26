@@ -31,6 +31,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { isAppMode, isIosApp, isNativeApp, isWebOnlyPath } from './host'
+import { reverseGeocode } from './geo'
 import { roleHome } from './jwt'
 import {
   disablePush, enablePush, initNativePush, isSubscribed, knownSubscribed, markPushGateShown, pushPermission,
@@ -175,6 +176,25 @@ describe('Android-only extras stay off on the iPhone', () => {
   it('the «add to home screen» nudge never shows: the iPhone app is already installed', () => {
     device.platform = 'ios'
     expect(installNudgeActive()).toBe(false)
+  })
+})
+
+describe('the position of an employee', () => {
+  it('never goes to the outside address service from the iPhone app, with the web and Android as a control', async () => {
+    const asked = vi.fn(async () => new Response(JSON.stringify({ address: { village: 'Synthetic', road: 'Street' } })))
+    vi.stubGlobal('fetch', asked)
+    try {
+      device.platform = 'ios'
+      expect(await reverseGeocode(40.4, 49.8)).toBeNull()
+      expect(asked).not.toHaveBeenCalled()
+      for (const platform of ['web', 'android'] as const) {
+        device.platform = platform
+        expect(await reverseGeocode(40.4, 49.8)).toBe('Synthetic, Street')
+      }
+      expect(asked).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

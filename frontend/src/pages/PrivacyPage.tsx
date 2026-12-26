@@ -32,7 +32,7 @@ export function PrivacyPage() {
         <Section title="Nə toplanır">
           <List
             items={[
-              ['📍 Yerləşdiyiniz yer', 'Yalnız skan etdiyiniz an — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
+              ['📍 Yerləşdiyiniz yer', 'Yalnız QR skan edəndə, ziyarəti qeyd edəndə və ya «Yerinizi təsdiqləyin» sualına cavab verəndə — iş yerində olduğunuzu yoxlamaq üçün. Gün ərzində sizi izləmir, arxa fonda yer məlumatı yığmır. Yerin dəqiqliyi və (Android tətbiqində) saxta məkan proqramından gəlib-gəlmədiyi də qeyd olunur və rəhbərə göstərilir; skanı dayandırmır.'],
               ['📸 Giriş şəkli', ios
                 ? 'Skan anında çəkilən şəkil — girişi sizin etdiyinizi yoxlamaq üçün. Əvvəl saxlanılmış şəklinizlə yalnız razı olmusunuzsa müqayisə olunur; razı deyilsinizsə, ona rəhbəriniz baxır.'
                 : 'Skan anında çəkilən şəkil — girişin sizin tərəfinizdən edildiyini təsdiqləmək üçün.'],
@@ -62,8 +62,8 @@ export function PrivacyPage() {
 
         <Section title="Kim görür">
           <p>
-            <b>İşlədiyiniz şirkətin</b> rəhbərliyi və filialınıza baxan menecer. Başqa şirkətlər
-            sizin məlumatlarınızı görmür.
+            <b>İşlədiyiniz şirkətin</b> rəhbərliyi və filialınıza baxan menecer. Şübhəli girişi araşdırmaq
+            üçün QRLog operatoru da giriş şəklini aça bilər. Başqa şirkətlər sizin məlumatlarınızı görmür.
           </p>
           <p className="mt-2">
             Bundan əlavə, tətbiqin işləməsi üçün bir neçə texniki xidmət məlumatı emal edir — şəkillər{' '}

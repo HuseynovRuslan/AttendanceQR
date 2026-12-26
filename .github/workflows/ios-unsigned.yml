@@ -145,7 +145,9 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: Test store preview checks offline
-        run: python3 -B scripts/test_ios_store_preview.py
+        run: |
+          python3 -B scripts/test_ios_store_preview.py
+          python3 -B scripts/test_ios_appstore.py
 
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -155,3 +157,6 @@ jobs:
 
       - name: Check unsigned release app without launching or signing
         run: python3 -B scripts/ios_store_preview.py
+
+      - name: Rehearse the App Store handoff and signing project, no secrets
+        run: python3 -B scripts/ios_appstore.py rehearse
