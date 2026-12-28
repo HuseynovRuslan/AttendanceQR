@@ -89,9 +89,11 @@ internal sealed class PgScanRig : IAsyncDisposable
     }
 
     /// <summary>The endpoint as <paramref name="employeeId"/> (default: the first employee) sees it at <paramref name="nowUtc"/>.
-    /// <paramref name="cache"/>: share one across requests, as production's singleton is (a fresh one by default).</summary>
+    /// <paramref name="cache"/>: share one across requests, as production's singleton is (a fresh one by default).
+    /// <paramref name="logger"/>: where its log goes (nowhere by default).</summary>
     public AttendanceController Controller(AppDbContext db, DateTime nowUtc, Guid? employeeId = null, IMemoryCache? cache = null,
-        AttendanceQR.Api.Notifications.NotificationOutbox? outbox = null)
+        AttendanceQR.Api.Notifications.NotificationOutbox? outbox = null,
+        Microsoft.Extensions.Logging.ILogger<AttendanceController>? logger = null)
     {
         var identity = new ClaimsIdentity([new Claim("sub", (employeeId ?? EmployeeId).ToString())], "test");
         return new AttendanceController(
@@ -99,7 +101,7 @@ internal sealed class PgScanRig : IAsyncDisposable
             new StubFace(), new DeviceBindingOptions { AutoBind = true },
             new AppOptions { TimeZone = "Asia/Baku" },
             cache ?? new MemoryCache(new MemoryCacheOptions()),
-            NullLogger<AttendanceController>.Instance,
+            logger ?? NullLogger<AttendanceController>.Instance,
             clock: new FixedClock(nowUtc),
             outbox: outbox)
         {

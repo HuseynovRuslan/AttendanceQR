@@ -23,6 +23,8 @@ const world = vi.hoisted(() => ({
   profile: {} as Record<string, unknown>,
   line: 'up' as 'up' | 'down',
   enqueued: [] as Record<string, unknown>[],
+  answerMs: 0,
+  sentAt: [] as number[],
 }))
 
 const SUB = 'e1'
@@ -49,6 +51,9 @@ vi.mock('../api/client', async (original) => ({
     world.paths.push(path)
     if (path !== '/api/attendance/scan') return { status: 202, data: {} }
     world.scans.push(options?.body ?? {})
+    world.sentAt.push(Date.now())
+    // A server that takes its time to answer — so a time stamped at the answer could not pass for the tap's.
+    if (world.answerMs > 0) await new Promise((done) => setTimeout(done, world.answerMs))
     return world.answers.shift() ?? checkedOut(null)
   }),
 }))
@@ -101,7 +106,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(NOW))
   Object.assign(world, {
     today: { status: 200, data: OPEN_DAY }, scans: [], paths: [], answers: [], cameraAsks: 0, camera: 'none',
-    profile: DAY_WORKER, line: 'up', enqueued: [],
+    profile: DAY_WORKER, line: 'up', enqueued: [], answerMs: 0, sentAt: [],
   })
   try { window.localStorage.clear() } catch { /* ignore */ }
   resetCompanyFeaturesForTests()
@@ -219,6 +224,42 @@ describe('the company has the exit face check on', () => {
     expect(String(world.enqueued[0]!.photoBase64)).toMatch(/^data:image\/jpeg/)
     expect(world.enqueued[0]).not.toHaveProperty('photoMissingReason')
     expect(screen.getByAltText('Çıxış şəkli')).toBeTruthy()
+  })
+
+  it('«busy» (503 — nothing of it written): the exit is kept with the same id, the time of the tap and the same selfie', async () => {
+    // Mərhələ 3 (28.12.2026): a check-out whose database connection went with nothing of it written is answered 503
+    // «ScanBusy». The phone keeps that very tap: the id the server de-duplicates on, the time it was made — not the time
+    // the answer came, three seconds later — and the one selfie taken for it, not a second one.
+    switchedOn()
+    world.camera = 'working'
+    world.answers = [{ status: 503, data: { error: 'ScanBusy' } }]
+    world.answerMs = 3000
+    let shots = 0
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done: BlobCallback) => {
+      shots++
+      done(new Blob([`jpeg-${shots}`], { type: 'image/jpeg' }))
+    })
+    render(<MemoryRouter><ScanPage /></MemoryRouter>)
+    await steps(1500)
+    const pressedAt = Date.now()
+    fireEvent.click(screen.getByRole('button', { name: 'Çıxış et' }))
+    await steps(9000)
+
+    expect(world.scans).toHaveLength(1)
+    expect(world.enqueued).toHaveLength(1)
+    const sent = world.scans[0]!
+    const kept = world.enqueued[0]!
+    expect(kept.clientScanId).toBe(sent.clientScanId)
+    // The time kept is the tap's, fixed before the scan went out — not the answer's, three seconds after it. (Live, the
+    // scan carries no time: the server's clock is its time. Sent again from the queue, this is the time it is given.)
+    const tappedAt = Date.parse(String(kept.clientTimestampUtc))
+    expect(tappedAt).toBeGreaterThanOrEqual(pressedAt)
+    expect(tappedAt).toBeLessThanOrEqual(world.sentAt[0]!)
+    expect(String(kept.photoBase64)).toMatch(/^data:image\/jpeg/)
+    expect(kept.photoBase64).toBe(sent.photoBase64)
+    expect(shots).toBe(1)
+    expect(kept).not.toHaveProperty('photoMissingReason')
+    expect(screen.getByText('Çıxış telefonda saxlanıldı')).toBeTruthy()
   })
 
   it('the server did not ask for it (switched off since): the photo taken is not shown back as kept', async () => {

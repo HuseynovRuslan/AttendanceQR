@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using AttendanceQR.Api.Notifications;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Domain.Enums;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using static AttendanceQR.Application.Tests.Postgres.PgScanRig;
@@ -133,14 +135,23 @@ public class ScanServerFaultsPgTests
         await holder.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock({0}, {1})", [0x5143_4E31, LockKeyOf(rig.EmployeeId)]);
 
         await using var db = rig.Db();
+        var log = new CapturedScanLog();
+        var id = Guid.NewGuid();
         var watch = Stopwatch.StartNew();
-        var result = await rig.Controller(db, Morning).Scan(rig.Scan(Guid.NewGuid()));
+        var result = await rig.Controller(db, Morning, logger: log).Scan(rig.Scan(id));
         watch.Stop();
         await held.RollbackAsync();
 
         Assert.Equal(503, Status(result));
         Assert.Equal("ScanBusy", Error(result));
         Assert.InRange(watch.Elapsed.TotalSeconds, 7, 30);
+        // Said in the log, for the watchdog (26.12.2026) — this answer used to leave no line at all.
+        var busy = Assert.Single(log.Scan);
+        var said = Regex.Match(busy.Message, $"^SCAN BUSY reason=advisory-lock elapsedMs=(\\d+) scanId={id:D} offline=False traceId=\\S+$");
+        Assert.True(said.Success, busy.Message);
+        Assert.True(long.Parse(said.Groups[1].Value) >= 7_900);
+        Assert.Equal(LogLevel.Warning, busy.Level);
+        ScanCommitMarkersPgTests.AssertWellFormed(log);
         await using var check = rig.Db();
         Assert.Equal(0, await check.AttendanceRecords.CountAsync());
         Assert.Equal(0, await check.ProcessedScans.CountAsync());
@@ -159,11 +170,17 @@ public class ScanServerFaultsPgTests
         await holder.Database.ExecuteSqlInterpolatedAsync($"""SELECT 1 FROM "AttendanceRecords" WHERE "Id" = {open} FOR UPDATE""");
 
         await using var db = rig.Db();
-        var result = await rig.Controller(db, Evening).Scan(rig.Scan(Guid.NewGuid()));
+        var log = new CapturedScanLog();
+        var id = Guid.NewGuid();
+        var result = await rig.Controller(db, Evening, logger: log).Scan(rig.Scan(id));
         await held.RollbackAsync();
 
         Assert.Equal(503, Status(result));
         Assert.Equal("ScanBusy", Error(result));
+        var busy = Assert.Single(log.Scan);
+        Assert.Matches($"^SCAN BUSY reason=lock-timeout elapsedMs=\\d+ scanId={id:D} offline=False traceId=\\S+$", busy.Message);
+        Assert.True(AttendanceQR.Api.DbWaits.IsLockTimeout(busy.Exception));
+        ScanCommitMarkersPgTests.AssertWellFormed(log);
         await using var check = rig.Db();
         Assert.Null((await check.AttendanceRecords.SingleAsync()).CheckOutAtUtc);
         Assert.Equal(0, await check.ProcessedScans.CountAsync());
@@ -186,11 +203,17 @@ public class ScanServerFaultsPgTests
         await using var db = new AttendanceQR.Infrastructure.Persistence.AppDbContext(
             new DbContextOptionsBuilder<AttendanceQR.Infrastructure.Persistence.AppDbContext>().UseNpgsql(tiny).Options, tenant);
 
-        var result = await rig.Controller(db, Morning).Scan(rig.Scan(Guid.NewGuid()));
+        var log = new CapturedScanLog();
+        var id = Guid.NewGuid();
+        var result = await rig.Controller(db, Morning, logger: log).Scan(rig.Scan(id));
         await holder.CloseAsync();
 
         Assert.Equal(503, Status(result));
         Assert.Equal("ScanBusy", Error(result));
+        var busy = Assert.Single(log.Scan);
+        Assert.Matches($"^SCAN BUSY reason=pool elapsedMs=\\d+ scanId={id:D} offline=False traceId=\\S+$", busy.Message);
+        Assert.True(AttendanceQR.Api.DbWaits.IsPoolExhausted(busy.Exception));
+        ScanCommitMarkersPgTests.AssertWellFormed(log);
         await using var check = rig.Db();
         Assert.Equal(0, await check.AttendanceRecords.CountAsync());
     }

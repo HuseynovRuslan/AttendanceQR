@@ -802,12 +802,14 @@ state status-attendanceqr-frontend-1 exited
 for _ in 1 2 3 4 5; do echo "An unhandled exception has occurred while executing the request." >>"$T/logs"; done
 for _ in 1 2 3 4 5 6 7 8 9 10; do echo "Face match: CompareFaces failed" >>"$T/logs"; done
 echo "photo 42 FAILED PERMANENTLY" >>"$T/logs"
+echo "      SCAN COMMIT UNCERTAIN commitMs=30002 txMs=30090 scanId=6f1d2c3b-8a4e-4f5d-9c6b-7e8f9a0b1c2d offline=False traceId=00-c1-00" >>"$T/logs"
 run_watchdog
 expect_eq "$(restarts)" "1" "with everything else wrong too, the API is still handled"
 alerted "attendanceqr-frontend-1 was exited — started again" && t_ok || t_no "a stopped frontend is started and reported"
 alerted "disk at 91%" && t_ok || t_no "a full disk is reported"
 alerted "NO BACKUP in the last 48h" && t_ok || t_no "a missing backup is reported"
 alerted "5 unhandled exceptions (HTTP 500) in 15m" && t_ok || t_no "a burst of 500s is reported"
+alerted "son 15 dəqiqədə 1 skan baza tərəfindən təsdiqlənmədi" && t_ok || t_no "an unconfirmed scan is reported alongside the rest"
 alerted "Rekognition" && t_no "face matching is judged from the database now, not from the log" || t_ok
 alerted "1 selfie(s) PERMANENTLY failed to upload" && t_ok || t_no "a photo that failed for good is reported"
 expect_eq "$(grep -c '^docker logs' "$T/events")" "2" "one docker logs a run reads both counts"
@@ -827,6 +829,205 @@ expect_eq "$(alerts_with "photo storage is SWITCHED OFF")" "1" "the same fault i
 at 12:20
 run_watchdog
 cleared "photo storage configured again" && t_ok || t_no "the store coming back is reported"
+
+# ─── scans the database did not confirm (26.12.2026) ─────────────────────────────────────────────────
+# The SCAN … lines are ScanUnitOfWork's, as the backend's console writes them. A selfie queue that broke the scan's
+# connection leaves a TX LOST and then the NOT SENT of the same scan: one scan, counted once, under the less certain
+# of the two. Counts reach the message; the scan's id and the request's trace id never do.
+new_sandbox
+cat >>"$T/logs" <<'EOF'
+2026-12-04T04:00:01.120Z fail: AttendanceQR.Api.Controllers.AttendanceController[0]
+      SCAN COMMIT UNCERTAIN commitMs=30004 txMs=30120 scanId=0b7c1f9e-4a52-4d3b-9b1e-2f6a8c0d4e11 offline=False traceId=00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00
+      Npgsql.NpgsqlException (0x80004005): Exception while reading from stream
+2026-12-04T04:00:01.125Z fail: Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware[1]
+      An unhandled exception has occurred while executing the request.
+2026-12-04T04:00:31.200Z fail: AttendanceQR.Api.Controllers.AttendanceController[0]
+      SCAN TX LOST step=photo-queue stepMs=30011 txMs=30040 reopened=False scanId=5d2e8a61-0c3f-4b7e-a1d9-7e4b2c6f8a03 offline=True traceId=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00
+2026-12-04T04:00:31.210Z fail: AttendanceQR.Api.Controllers.AttendanceController[0]
+      SCAN COMMIT NOT SENT commitMs=0 txMs=30052 reopened=False scanId=5d2e8a61-0c3f-4b7e-a1d9-7e4b2c6f8a03 offline=True traceId=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00
+      System.ObjectDisposedException: Cannot access a disposed object.
+2026-12-04T04:00:31.215Z fail: Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware[1]
+      An unhandled exception has occurred while executing the request.
+EOF
+run_watchdog
+alerted "🔴 QRLog [test] Skan: son 15 dəqiqədə 2 skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: 1; COMMIT-i göndərilməyən, bu cəhd heç nə yazmayıb: 1; tranzaksiyası COMMIT-dən əvvəl itən, bu cəhd heç nə yazmayıb: 0)" \
+  && t_ok || t_no "two unconfirmed scans are reported once each, the photo's TX LOST not counted again"
+alerted "grep -B1 -E 'SCAN (COMMIT|TX)'" && t_ok || t_no "the message says where to look, with the line that carries the time"
+grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-' "$T/alerts" && t_no "no scan id goes into a message" || t_ok
+grep -qF '0af7651916cd43dd' "$T/alerts" && t_no "no trace id goes into a message" || t_ok
+expect_eq "$(restarts)" "0" "an unconfirmed scan is not a reason to restart the API"
+alerted "unhandled exceptions" && t_no "two 500s are not yet a burst of them" || t_ok
+at 12:05
+run_watchdog
+expect_eq "$(alerts_with "skan baza tərəfindən təsdiqlənmədi")" "1" "the same scans are not reported on every run"
+: >"$T/logs"
+at 12:20
+run_watchdog
+cleared "Skan: son 15 dəqiqədə baza tərəfindən təsdiqlənməyən skan yoxdur" && t_ok || t_no "no unconfirmed scan left in the window is reported"
+expect_eq "$(alerts_with "skan baza tərəfindən təsdiqlənmədi")" "1" "the all-clear is not one more alarm"
+
+# A transaction that died before its COMMIT, with no COMMIT after it — a past day's replay stops at its stale-day
+# savepoint — is unconfirmed too. Lines without a usable scan id are counted by their request: two lines of one
+# request are one scan, an all-zero id is no id.
+new_sandbox
+cat >>"$T/logs" <<'EOF'
+      SCAN TX LOST step=photo-queue stepMs=30011 txMs=30040 reopened=False scanId=9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d offline=True traceId=00-t1-00
+      SCAN TX LOST step=photo-queue stepMs=30008 txMs=30100 reopened=False scanId=none offline=False traceId=00-t2-00
+      SCAN COMMIT NOT SENT commitMs=0 txMs=30110 reopened=False scanId=none offline=False traceId=00-t2-00
+      SCAN COMMIT UNCERTAIN commitMs=30001 txMs=30010 scanId=00000000-0000-0000-0000-000000000000 offline=False traceId=00-t3-00
+EOF
+run_watchdog
+alerted "Skan: son 15 dəqiqədə 3 skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: 1; COMMIT-i göndərilməyən, bu cəhd heç nə yazmayıb: 1; tranzaksiyası COMMIT-dən əvvəl itən, bu cəhd heç nə yazmayıb: 1)" \
+  && t_ok || t_no "a lost transaction on its own is unconfirmed; lines are counted per scan, else per request"
+
+# reopened=True: EF Core went on outside the scan's transaction, where a save commits on its own — so the scan may have
+# been written after all, whatever its line is called. A lost transaction noticed at the photo and then again, reopened,
+# before the scan ended is one scan, uncertain; a NOT SENT that says reopened=True is uncertain too.
+new_sandbox
+cat >>"$T/logs" <<'EOF2'
+      SCAN TX LOST step=photo-queue stepMs=30011 txMs=30040 reopened=False scanId=7e6d5c4b-3a29-4817-9f6e-5d4c3b2a1908 offline=False traceId=00-r1-00
+      SCAN TX LOST step=before-commit txMs=30090 reopened=True scanId=7e6d5c4b-3a29-4817-9f6e-5d4c3b2a1908 offline=False traceId=00-r1-00
+      SCAN COMMIT NOT SENT commitMs=0 txMs=30110 reopened=True scanId=none offline=False traceId=00-r2-00
+      SCAN TX LOST step=before-commit txMs=30020 reopened=False scanId=none offline=True traceId=00-r3-00
+EOF2
+run_watchdog
+alerted "Skan: son 15 dəqiqədə 3 skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: 2; COMMIT-i göndərilməyən, bu cəhd heç nə yazmayıb: 0; tranzaksiyası COMMIT-dən əvvəl itən, bu cəhd heç nə yazmayıb: 1)" \
+  && t_ok || t_no "a scan whose transaction EF Core gave up (reopened=True) is counted as possibly written"
+
+# ─── slow COMMITs: three in 15 minutes ───────────────────────────────────────────────────────────────
+new_sandbox
+echo "      SCAN SLOW COMMIT commitMs=1450 txMs=1490 scanId=none offline=False traceId=00-s1-00" >>"$T/logs"
+echo "      SCAN SLOW COMMIT commitMs=1300 txMs=1350 scanId=2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f offline=True traceId=00-s2-00" >>"$T/logs"
+echo "      SCAN SLOW COMMIT commitMs=1300 txMs=1350 scanId=2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f offline=True traceId=00-s2-00" >>"$T/logs"
+run_watchdog
+alerted "COMMIT-i 1 saniyədən çox çəkdi" && t_no "two slow commits (one of them logged twice) are not yet a message" || t_ok
+at 12:01
+echo "      SCAN SLOW COMMIT commitMs=2100 txMs=2150 scanId=none offline=False traceId=00-s3-00" >>"$T/logs"
+run_watchdog
+alerted "🔴 QRLog [test] Skan: son 15 dəqiqədə 3 skanın COMMIT-i 1 saniyədən çox çəkdi — baza yavaş yazır (disk?)" && t_ok \
+  || t_no "a third slow commit in 15 minutes is reported"
+alerted "təsdiqlənmədi" && t_no "a slow commit is not an unconfirmed scan" || t_ok
+# One of the three ages out of the window: still slow, not over. Cleared at zero, or a rate hovering at the threshold
+# would send an alarm and an all-clear every few minutes.
+grep -v 'traceId=00-s1-00' "$T/logs" >"$T/logs.next"; mv "$T/logs.next" "$T/logs"
+at 12:05
+run_watchdog
+cleared "Skan: son 15 dəqiqədə 1 saniyədən çox çəkən COMMIT yoxdur" && t_no "two slow commits left do not end the alarm" || t_ok
+expect_eq "$(alerts_with "COMMIT-i 1 saniyədən çox çəkdi")" "1" "nor do they raise it again"
+: >"$T/logs"
+at 12:20
+run_watchdog
+cleared "Skan: son 15 dəqiqədə 1 saniyədən çox çəkən COMMIT yoxdur" && t_ok || t_no "no slow commit left in the window is reported"
+
+# ─── scans answered «busy»: five in 15 minutes ───────────────────────────────────────────────────────
+# The same tap answered busy twice — live, then from the phone's queue — is one scan.
+new_sandbox
+cat >>"$T/logs" <<'EOF'
+      SCAN BUSY reason=advisory-lock elapsedMs=8004 scanId=3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b offline=False traceId=00-b1-00
+      SCAN BUSY reason=advisory-lock elapsedMs=8003 scanId=3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b offline=True traceId=00-b2-00
+      SCAN BUSY reason=advisory-lock elapsedMs=8010 scanId=4f5a6b7c-8d9e-4f0a-9b1c-2d3e4f5a6b7c offline=False traceId=00-b3-00
+      SCAN BUSY reason=lock-timeout elapsedMs=8120 scanId=5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d offline=True traceId=00-b4-00
+      Npgsql.PostgresException (0x80004005): 55P03: canceling statement due to lock timeout
+      SCAN BUSY reason=pool elapsedMs=15 scanId=none offline=False traceId=00-b5-00
+EOF
+run_watchdog
+alerted "«məşğul» (503)" && t_no "four busy scans are not yet a message" || t_ok
+at 12:01
+echo "      SCAN BUSY reason=advisory-lock elapsedMs=8002 scanId=6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e offline=False traceId=00-b6-00" >>"$T/logs"
+run_watchdog
+alerted "🔴 QRLog [test] Skan: son 15 dəqiqədə 5 skana «məşğul» (503) cavabı verildi (eyni işçinin başqa skanını 8 s gözləyən: 3; baza kilidini gözləyən: 1; boş bağlantı tapmayan: 1; yazmağa başlamadan bazaya bağlantısı kəsilən: 0)" \
+  && t_ok || t_no "a fifth busy scan in 15 minutes is reported, by reason"
+grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-' "$T/alerts" && t_no "no scan id goes into a busy message" || t_ok
+expect_eq "$(restarts)" "0" "busy scans are not a reason to restart the API"
+at 12:05
+run_watchdog
+expect_eq "$(alerts_with "«məşğul» (503)")" "1" "busy scans are not reported on every run"
+grep -v 'traceId=00-b6-00' "$T/logs" >"$T/logs.next"; mv "$T/logs.next" "$T/logs"
+at 12:10
+run_watchdog
+cleared "Skan: son 15 dəqiqədə «məşğul» (503) cavabı verilməyib" && t_no "four busy scans left do not end the alarm" || t_ok
+expect_eq "$(alerts_with "«məşğul» (503)")" "1" "nor do they raise it again"
+: >"$T/logs"
+at 12:20
+run_watchdog
+cleared "Skan: son 15 dəqiqədə «məşğul» (503) cavabı verilməyib" && t_ok || t_no "no busy answer left in the window is reported"
+
+# A scan whose database connection went with nothing of it written is answered «busy» too (Mərhələ 3). Where its
+# transaction had begun it has already left a TX LOST or NOT SENT line, and it is counted there alone — the same
+# attempt, never twice. One whose connection went before its transaction began has no other line: it is counted busy,
+# under a count of its own. A phone that hung up (SCAN CANCELLED) is no answer of ours, and is not counted at all.
+new_sandbox
+cat >>"$T/logs" <<'EOF'
+2026-12-28T04:00:00.100Z warn: AttendanceQR.Api.Controllers.AttendanceController[0]
+      SCAN TX LOST step=before-commit txMs=40 reopened=False scanId=8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f offline=False traceId=00-c1-00
+2026-12-28T04:00:00.105Z warn: AttendanceQR.Api.Controllers.AttendanceController[0]
+      SCAN BUSY reason=connection-lost step=before-commit elapsedMs=45 scanId=8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f offline=False traceId=00-c1-00
+      AttendanceQR.Api.ScanTransactionLostException: The scan's transaction ended with its connection; nothing of it is written on another one.
+      SCAN TX LOST step=photo-queue stepMs=30011 txMs=30040 reopened=False scanId=9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a offline=True traceId=00-c2-00
+      SCAN COMMIT NOT SENT commitMs=0 txMs=30052 reopened=False scanId=9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a offline=True traceId=00-c2-00
+      SCAN BUSY reason=connection-lost step=commit elapsedMs=30060 scanId=9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a offline=True traceId=00-c2-00
+      SCAN BUSY reason=connection-lost step=begin elapsedMs=12 scanId=0e1f2a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b offline=False traceId=00-c3-00
+      Npgsql.NpgsqlException (0x80004005): Failed to connect to 127.0.0.1:5432
+      SCAN BUSY reason=connection-lost step=begin elapsedMs=10 scanId=none offline=False traceId=00-c4-00
+      SCAN CANCELLED step=begin elapsedMs=8 scanId=1f2a3b4c-5d6e-4f7a-8b8c-9d0e1f2a3b4c offline=False traceId=00-c5-00
+      SCAN CANCELLED step=before-commit elapsedMs=90 scanId=2a3b4c5d-6e7f-4a8b-9c9d-0e1f2a3b4c5d offline=True traceId=00-c6-00
+EOF
+run_watchdog
+alerted "🔴 QRLog [test] Skan: son 15 dəqiqədə 2 skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: 0; COMMIT-i göndərilməyən, bu cəhd heç nə yazmayıb: 1; tranzaksiyası COMMIT-dən əvvəl itən, bu cəhd heç nə yazmayıb: 1)" \
+  && t_ok || t_no "a scan answered busy for its lost connection still raises the unconfirmed-scan alarm, counted once"
+alerted "«məşğul» (503)" && t_no "two scans whose connection went before their transaction began are not yet a busy burst" || t_ok
+alerted "unhandled exceptions" && t_no "a scan answered busy is no unhandled exception" || t_ok
+# Five scans answered busy in all: the tap whose connection went at its begin sent again from the queue (one scan), a tap
+# answered busy for the person's lock and then for its lost connection (one scan, under the lock), one more lost
+# connection, one pool — and the two counted under the unconfirmed alarm above not counted again here.
+at 12:01
+cat >>"$T/logs" <<'EOF'
+      SCAN BUSY reason=connection-lost step=begin elapsedMs=11 scanId=0e1f2a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b offline=True traceId=00-c7-00
+      SCAN BUSY reason=advisory-lock elapsedMs=8004 scanId=3b4c5d6e-7f8a-4b9c-8d0e-1f2a3b4c5d6e offline=False traceId=00-c8-00
+      SCAN BUSY reason=connection-lost step=begin elapsedMs=9 scanId=3b4c5d6e-7f8a-4b9c-8d0e-1f2a3b4c5d6e offline=True traceId=00-c9-00
+      SCAN BUSY reason=connection-lost step=begin elapsedMs=14 scanId=4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f offline=False traceId=00-c10-00
+      SCAN BUSY reason=pool elapsedMs=15 scanId=5d6e7f8a-9b0c-4d1e-8f2a-3b4c5d6e7f8a offline=False traceId=00-c11-00
+EOF
+run_watchdog
+alerted "🔴 QRLog [test] Skan: son 15 dəqiqədə 5 skana «məşğul» (503) cavabı verildi (eyni işçinin başqa skanını 8 s gözləyən: 1; baza kilidini gözləyən: 0; boş bağlantı tapmayan: 1; yazmağa başlamadan bazaya bağlantısı kəsilən: 3)" \
+  && t_ok || t_no "lost connections are counted busy apart, each scan once, and only where no other line counts them"
+grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-' "$T/alerts" && t_no "no scan id goes into a lost-connection message" || t_ok
+expect_eq "$(alerts_with "skan baza tərəfindən təsdiqlənmədi")" "1" "the unconfirmed scans are not reported again with the busy ones"
+
+# ─── a marker counts only where a message starts ─────────────────────────────────────────────────────
+# A message that merely quotes somebody's text — an admin's name for a branch — raises nothing. The console's
+# single-line layout, the message straight after the category, is read too.
+new_sandbox
+cat >>"$T/logs" <<'EOF'
+2026-12-26T08:00:00.100Z warn: AttendanceQR.Api.Controllers.AdminLocationsController[0]
+      Location 5f0e8a61-0c3f-4b7e-a1d9-7e4b2c6f8a03 (x SCAN COMMIT UNCERTAIN y): RequireGeofence True -> False
+2026-12-26T08:00:00.200Z warn: AttendanceQR.Api.Controllers.AdminLocationsController[0]
+      Location 5f0e8a61-0c3f-4b7e-a1d9-7e4b2c6f8a03 (SCAN BUSY reason=pool SCAN SLOW COMMIT x): RequireGeofence False -> True
+EOF
+run_watchdog
+alerted "Skan:" && t_no "a branch named after a marker raises no alarm" || t_ok
+echo "2026-12-26T08:00:01.000Z fail: AttendanceQR.Api.Controllers.AttendanceController[0] SCAN COMMIT UNCERTAIN commitMs=30001 txMs=30050 scanId=none offline=False traceId=00-l1-00" >>"$T/logs"
+at 12:01
+run_watchdog
+alerted "Skan: son 15 dəqiqədə 1 skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: 1;" && t_ok \
+  || t_no "a marker in the console's single-line layout is read"
+
+# ─── a log that could not be read clears nothing ────────────────────────────────────────────────────
+new_sandbox
+echo "      SCAN COMMIT UNCERTAIN commitMs=30004 txMs=30120 scanId=7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f offline=False traceId=00-u1-00" >>"$T/logs"
+run_watchdog
+alerted "son 15 dəqiqədə 1 skan baza tərəfindən təsdiqlənmədi" && t_ok || t_no "an unconfirmed scan is reported"
+: >"$T/logs"
+touch "$T/flags/HANG_logs"
+at 12:01
+run_watchdog
+alerted "docker is not answering (docker logs gave no answer in 60 s)" && t_ok || t_no "a docker logs that hangs is reported"
+cleared "Skan: son 15 dəqiqədə baza tərəfindən təsdiqlənməyən skan yoxdur" && t_no "a log that could not be read clears nothing" || t_ok
+state_has scan-commit && t_ok || t_no "the unconfirmed scan's alarm stays raised while the log cannot be read"
+rm -f "$T/flags/HANG_logs"
+at 12:02
+run_watchdog
+cleared "Skan: son 15 dəqiqədə baza tərəfindən təsdiqlənməyən skan yoxdur" && t_ok || t_no "read again, the log clears it"
 
 printf 'watchdog: %d passed, %d failed\n' "$pass" "$fail"
 # Zero checks run is a broken suite, not a passing one.

@@ -4,8 +4,10 @@ namespace AttendanceQR.Api;
 
 /// <summary>
 /// The two database waits a scan is answered «busy» for (Faza 1.1): the phone keeps a 503 ScanBusy and sends the same scan
-/// again with the same id, and the ledger answers it if it did commit after all. Nothing else — a command timeout or any
-/// other failure stays a 500, which the phone sets aside per scan instead of holding its whole queue back.
+/// again with the same id, and the ledger answers it if it did commit after all. A command timeout the connection survives,
+/// or any other failure on a live connection, stays a 500, which the phone sets aside per scan instead of holding its
+/// whole queue back. The one other «busy» is a connection that went with nothing of the scan written — a command timeout
+/// that took the connection with it among them (Mərhələ 3, ScanUnitOfWork.LostWithNothingWritten).
 /// </summary>
 public static class DbWaits
 {

@@ -99,7 +99,9 @@ restarting (a crash loop) at once, without "starting" it — then `/health` (whi
 so a running process with unreachable Postgres counts as down). Warns at 85% disk, and if no backup has
 appeared in 48 hours — the nightly job failing silently is the likeliest way to lose the safety net. And
 watches what fails without stopping anybody: face matching, photo uploads, the API's own 500s, and
-summary rebuilds the backend gave up on.
+summary rebuilds the backend gave up on. And scans the database did not confirm, COMMITs slower than a
+second and scans answered «busy» (503), counted from the `SCAN …` lines `ScanUnitOfWork` writes — a scan
+not confirmed is looked up by its `scanId` in `ProcessedScans` (26.12.2026).
 
 **It restarts the backend only when waiting is worse.** A restart wipes what the backend holds in
 memory (login lockouts, the face-match and summary-rebuild queues) and takes the API away for its
