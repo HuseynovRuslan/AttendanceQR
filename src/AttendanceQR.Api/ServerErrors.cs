@@ -43,8 +43,12 @@ public static class ServerErrors
                 await context.Response.WriteAsJsonAsync(new
                 {
                     error = Code,
-                    traceId = Activity.Current?.Id ?? context.TraceIdentifier,
+                    traceId = TraceId(context),
                 });
             },
         });
+
+    /// <summary>The request's trace id, as a 500 answer carries it — and the scan's SCAN … log lines (ScanUnitOfWork),
+    /// so a phone's report can be matched to them.</summary>
+    public static string TraceId(HttpContext context) => Activity.Current?.Id ?? context.TraceIdentifier;
 }

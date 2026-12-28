@@ -560,24 +560,85 @@ fi
 # /health can be green through all of them: it runs one query, and a bug in the scan path is not in it. A scan that
 # 500s is a person who could not record that they came to work, so a handful in 15 minutes is worth a message.
 #
-# Both from ONE `docker logs`, counted as it streams by — 15 minutes of a busy backend never lands anywhere. No
+# Scans the API could not answer plainly (for example while the database's disk stalls), from the
+# SCAN … lines ScanUnitOfWork writes — their wording is the contract between the two: scans not confirmed by the
+# database (a COMMIT that failed, or a transaction that died before it — each one a person whose scan someone has to
+# look up by its scanId in ProcessedScans), COMMITs slower than a second (the database is slow to write), and scans
+# answered «busy» (503, which the phone keeps and sends again). One scan can leave more than one line — a TX LOST and
+# then the NOT SENT of the same scan, or the same tap sent again — so each scan is counted once: by the phone's id
+# for the tap, else by its request's trace id, else as a line of its own. A scan with lines of more than one kind is
+# counted under the least certain of them, and a line with reopened=True is counted as uncertain: EF Core had gone on
+# outside the scan's transaction, where a save commits on its own — which ScanConnectionGuard refuses a scan, so such a
+# line also means the guard was not in place. Since Mərhələ 3 (28.12.2026) a scan whose database connection went with
+# nothing of it written is answered «busy» too (SCAN BUSY reason=connection-lost). Where its transaction had begun, the
+# same attempt has already left its TX LOST or NOT SENT line, and the scan is counted there alone, as before; only one
+# with no such line — its connection gone before its transaction began — is counted busy, under a count of its own. A
+# scan answered busy more than once is counted once: under its first reason that is not a lost connection, if it has
+# one. SCAN CANCELLED — the phone hung up — is no answer of ours and is not counted. Only the counts reach a message,
+# never an id. A
+# marker counts only where a message starts — at the head of its line (the console's layout: a header line, then the
+# message indented) or straight after the category's «] » (its single-line layout) — so a message that merely quotes
+# somebody's text (a branch's name, say) cannot raise one. Each pattern keeps its ^ at its very front, the one place
+# every awk (gawk, mawk, busybox) reads it as an anchor, rather than inside a group.
+#
+# All from ONE `docker logs`, counted as it streams by — 15 minutes of a busy backend never lands anywhere. No
 # answer from docker, no counts: nothing is raised or cleared on a log that could not be read.
 log_counts() {
   local rc=0
   DK_OUT=""
   if [ -n "$DOCKER_HUNG" ]; then return 125; fi
   DK_OUT=$(limited "$DOCKER_SLOW" docker logs --since 15m "$BACKEND" 2>&1 | awk '
+    function field(name,    i, v) {
+      i = index($0, " " name "=")
+      if (i == 0) return ""
+      v = substr($0, i + length(name) + 2)
+      i = index(v, " ")
+      return i > 0 ? substr(v, 1, i - 1) : v
+    }
+    function tap(v) {
+      return length(v) == 36 && v ~ /^[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$/ \
+        && substr(v, 9, 1) == "-" && substr(v, 14, 1) == "-" && substr(v, 19, 1) == "-" && substr(v, 24, 1) == "-" \
+        && v != "00000000-0000-0000-0000-000000000000"
+    }
+    function request(    t) {
+      t = field("traceId")
+      return t != "" && t != "none" ? "t:" t : "n:" NR
+    }
+    function key(    s) {
+      s = field("scanId")
+      return tap(s) ? "s:" s : request()
+    }
+    function unconfirmed(level,    id) {
+      id = key()
+      if (!(id in worst) || worst[id] < level) worst[id] = level
+    }
     /FAILED PERMANENTLY/ { photo++ }
     /An unhandled exception has occurred while executing the request/ { server++ }
     /PHOTO STORAGE DISABLED/ { storage++ }
-    END { print photo + 0, server + 0, storage + 0 }') || rc=$?
+    /^[ \t]*SCAN COMMIT UNCERTAIN |] SCAN COMMIT UNCERTAIN / { unconfirmed(3) }
+    /^[ \t]*SCAN COMMIT NOT SENT |] SCAN COMMIT NOT SENT / { unconfirmed(field("reopened") == "True" ? 3 : 2) }
+    /^[ \t]*SCAN TX LOST |] SCAN TX LOST / { unconfirmed(field("reopened") == "True" ? 3 : 1) }
+    /^[ \t]*SCAN SLOW COMMIT |] SCAN SLOW COMMIT / { k = request(); if (!(k in slow)) { slow[k] = 1; slows++ } }
+    /^[ \t]*SCAN BUSY reason=|] SCAN BUSY reason=/ {
+      k = key(); r = field("reason")
+      if (r == "connection-lost") lost[k] = 1
+      else if (!(k in busy)) busy[k] = r
+    }
+    END {
+      for (k in worst) kind[worst[k]]++
+      for (k in busy) { busys++; why[busy[k]]++ }
+      for (k in lost) if (!(k in worst) && !(k in busy)) { busys++; why["connection-lost"]++ }
+      print photo + 0, server + 0, storage + 0, kind[3] + 0, kind[2] + 0, kind[1] + 0, slows + 0, busys + 0,
+        why["advisory-lock"] + 0, why["lock-timeout"] + 0, why["pool"] + 0, why["connection-lost"] + 0
+    }') || rc=$?
   note_timeout "$rc" "$DOCKER_SLOW" logs
   return "$rc"
 }
 # The log-based face count's alarm, if one was ever raised, can no longer be cleared by anything.
 rm -f "$STATE_DIR/face-match" || true
 if log_counts; then
-  read -r PHOTO_FAILS SERVER_ERRORS STORAGE_OFF <<<"$DK_OUT" || true
+  read -r PHOTO_FAILS SERVER_ERRORS STORAGE_OFF COMMIT_UNCERTAIN COMMIT_NOT_SENT TX_LOST SLOW_COMMITS \
+    SCANS_BUSY BUSY_ADVISORY BUSY_LOCK BUSY_POOL BUSY_LOST <<<"$DK_OUT" || true
   # The backend repeats this line every 10 minutes for as long as photo storage is switched off (PhotoStorageStatusReporter).
   if [ "${STORAGE_OFF:-0}" -ge 1 ]; then
     problem photo-storage-off "photo storage is SWITCHED OFF (Storage:Minio settings incomplete or invalid) — selfies are not stored, check-ins still are — docker logs $BACKEND | grep 'PHOTO STORAGE DISABLED' — needs a human"
@@ -593,6 +654,28 @@ if log_counts; then
     problem server-errors "API: ${SERVER_ERRORS} unhandled exceptions (HTTP 500) in 15m — docker logs attendanceqr-backend-1"
   else
     resolved server-errors "API errors back to normal"
+  fi
+  # A NOT SENT or TX LOST line with reopened=False says what one ATTEMPT did — it wrote nothing — not what became of the
+  # scan: the phone keeps the tap and sends it again with the same id, and that replay may have recorded it since (it
+  # leaves no line). One with reopened=True is counted with the uncertain ones (see log_counts).
+  # Each alarm below is cleared at zero, not just below its threshold: a rate hovering at the threshold would otherwise
+  # send an alarm and its all-clear every few minutes — an all-clear ends the alarm, and REPEAT_HOURS with it. The
+  # message's count is the first run's; the grep (-B1: the line above each, with the app's UTC time) shows them all.
+  SCANS_UNCONFIRMED=$(( ${COMMIT_UNCERTAIN:-0} + ${COMMIT_NOT_SENT:-0} + ${TX_LOST:-0} ))
+  if [ "$SCANS_UNCONFIRMED" -ge 1 ]; then
+    problem scan-commit "Skan: son 15 dəqiqədə ${SCANS_UNCONFIRMED} skan baza tərəfindən təsdiqlənmədi (nəticəsi bilinməyən, yazılmış ola bilər: ${COMMIT_UNCERTAIN:-0}; COMMIT-i göndərilməyən, bu cəhd heç nə yazmayıb: ${COMMIT_NOT_SENT:-0}; tranzaksiyası COMMIT-dən əvvəl itən, bu cəhd heç nə yazmayıb: ${TX_LOST:-0}) — bazanın diski ləngiyir? Telefon skanı eyni scanId ilə təkrar göndərir: hər birini scanId ilə ProcessedScans-da yoxla — docker logs $BACKEND | grep -B1 -E 'SCAN (COMMIT|TX)'"
+  else
+    resolved scan-commit "Skan: son 15 dəqiqədə baza tərəfindən təsdiqlənməyən skan yoxdur"
+  fi
+  if [ "${SLOW_COMMITS:-0}" -ge 3 ]; then
+    problem scan-slow-commit "Skan: son 15 dəqiqədə ${SLOW_COMMITS} skanın COMMIT-i 1 saniyədən çox çəkdi — baza yavaş yazır (disk?) — docker logs $BACKEND | grep -B1 'SCAN SLOW COMMIT'"
+  elif [ "${SLOW_COMMITS:-0}" -eq 0 ]; then
+    resolved scan-slow-commit "Skan: son 15 dəqiqədə 1 saniyədən çox çəkən COMMIT yoxdur"
+  fi
+  if [ "${SCANS_BUSY:-0}" -ge 5 ]; then
+    problem scan-busy "Skan: son 15 dəqiqədə ${SCANS_BUSY} skana «məşğul» (503) cavabı verildi (eyni işçinin başqa skanını 8 s gözləyən: ${BUSY_ADVISORY:-0}; baza kilidini gözləyən: ${BUSY_LOCK:-0}; boş bağlantı tapmayan: ${BUSY_POOL:-0}; yazmağa başlamadan bazaya bağlantısı kəsilən: ${BUSY_LOST:-0}) — telefonlar onları saxlayıb yenidən göndərir — docker logs $BACKEND | grep -B1 'SCAN BUSY'"
+  elif [ "${SCANS_BUSY:-0}" -eq 0 ]; then
+    resolved scan-busy "Skan: son 15 dəqiqədə «məşğul» (503) cavabı verilməyib"
   fi
 else
   fail "the backend's log could not be read — its checks are skipped this run"

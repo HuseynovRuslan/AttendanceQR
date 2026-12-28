@@ -38,7 +38,9 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 if (!string.IsNullOrEmpty(connectionString)
     && !connectionString.Contains("Maximum Pool Size", StringComparison.OrdinalIgnoreCase))
     connectionString += ";Maximum Pool Size=50";
-builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+// ScanConnectionGuard keeps a scan on the connection its transaction holds; for every other context it does nothing.
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseNpgsql(connectionString).AddInterceptors(ScanConnectionGuard.Instance));
 
 // Options binding.
 builder.Services.Configure<QrTokenOptions>(

@@ -22,7 +22,7 @@ vi.mock('./profiles', () => ({
   ],
 }))
 
-function item(id: string, employeeId: string) {
+function item(id: string, employeeId: string, tap: { clientTimestampUtc?: string; photoBase64?: string } = {}) {
   return {
     clientScanId: id,
     qrToken: 't',
@@ -32,6 +32,7 @@ function item(id: string, employeeId: string) {
     clientTimestampUtc: new Date().toISOString(),
     queuedAtMs: Date.now(),
     employeeId,
+    ...tap,
   }
 }
 
@@ -55,6 +56,11 @@ import { syncOfflineScans } from './offlineSync'
 /** The `token` option a call was made with — undefined means "the active session". */
 function tokensUsed() {
   return apiRequest.mock.calls.map((c) => (c[1] as { token?: string }).token)
+}
+
+/** The bodies the scans were sent with, in the order they went. */
+function bodiesSent() {
+  return apiRequest.mock.calls.map((c) => (c[1] as { body: Record<string, unknown> }).body)
 }
 
 beforeEach(() => {
@@ -98,6 +104,62 @@ describe('draining a crew phone', () => {
 
     expect(apiRequest).toHaveBeenCalledTimes(1)
     expect(queue).toHaveLength(3)
+  })
+
+  // Mərhələ 3 (28.12.2026): a queued scan whose database connection went with nothing of it written is answered 503
+  // «ScanBusy», as a live one is. For the queue that is the server being unwell: the pass stops there, for every account
+  // on the phone. What must hold is that nothing is lost or reordered by it, and that the next pass sends each scan
+  // exactly as it was tapped — the same id (the server de-duplicates on it), the same time, the same selfie.
+  it('a scan answered «busy» first: every account keeps its queue, in order, and the next pass sends each as tapped', async () => {
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
+    queue = [
+      item('a1', 'emp-active', { clientTimestampUtc: minutesAgo(50), photoBase64: 'data:image/jpeg;base64,YTE=' }),
+      item('a2', 'emp-active', { clientTimestampUtc: minutesAgo(40), photoBase64: 'data:image/jpeg;base64,YTI=' }),
+      item('b1', 'emp-b', { clientTimestampUtc: minutesAgo(30), photoBase64: 'data:image/jpeg;base64,YjE=' }),
+      item('b2', 'emp-b', { clientTimestampUtc: minutesAgo(20) }),
+      item('c1', 'emp-c', { clientTimestampUtc: minutesAgo(10), photoBase64: 'data:image/jpeg;base64,YzE=' }),
+    ]
+    const tapped = new Map(queue.map((q) => [q.clientScanId, { ...q }]))
+    apiRequest.mockResolvedValueOnce({ status: 503, data: { error: 'ScanBusy' } })
+    await syncOfflineScans()
+
+    expect(bodiesSent().map((b) => b.clientScanId)).toEqual(['a1'])
+    expect(queue.map((q) => q.clientScanId)).toEqual(['a1', 'a2', 'b1', 'b2', 'c1'])
+    expect(removeScan).not.toHaveBeenCalled()
+
+    apiRequest.mockReset()
+    apiRequest.mockResolvedValue({ status: 200, data: {} })
+    await syncOfflineScans()
+
+    expect(bodiesSent().map((b) => b.clientScanId)).toEqual(['a1', 'a2', 'b1', 'b2', 'c1'])
+    expect(tokensUsed()).toEqual([undefined, undefined, 'jwt-b', 'jwt-b', 'jwt-c'])
+    for (const body of bodiesSent()) {
+      const was = tapped.get(String(body.clientScanId))!
+      expect(body.clientTimestampUtc).toBe(was.clientTimestampUtc)
+      expect(body.photoBase64).toBe(was.photoBase64)
+      expect(body.offline).toBe(true)
+    }
+    expect(queue).toHaveLength(0)
+  })
+
+  it('a scan answered «busy» mid-drain: what went stays sent, it and everything after it stay queued in order', async () => {
+    queue = [item('a1', 'emp-active'), item('a2', 'emp-active'), item('b1', 'emp-b'), item('b2', 'emp-b'), item('c1', 'emp-c')]
+    apiRequest.mockImplementation((_path: string, opts: { body: { clientScanId: string } }) =>
+      Promise.resolve(opts.body.clientScanId === 'b1' ? { status: 503, data: { error: 'ScanBusy' } } : { status: 200, data: {} }),
+    )
+    await syncOfflineScans()
+
+    // B's busy scan stops the pass: B's second scan does not overtake it, and C waits as well.
+    expect(bodiesSent().map((b) => b.clientScanId)).toEqual(['a1', 'a2', 'b1'])
+    expect(queue.map((q) => q.clientScanId)).toEqual(['b1', 'b2', 'c1'])
+
+    apiRequest.mockReset()
+    apiRequest.mockResolvedValue({ status: 200, data: {} })
+    await syncOfflineScans()
+
+    expect(bodiesSent().map((b) => b.clientScanId)).toEqual(['b1', 'b2', 'c1'])
+    expect(tokensUsed()).toEqual(['jwt-b', 'jwt-b', 'jwt-c'])
+    expect(queue).toHaveLength(0)
   })
 
   it('stops the whole pass when the network drops mid-drain', async () => {

@@ -937,22 +937,48 @@ public class AttendanceController : ControllerBase
         var employeeId = User.EmployeeId();
 
         // From here on, one scan of this person at a time, and what it decides written in one transaction (Faza 1,
-        // 04.12.2026 — ScanUnitOfWork). A scan that throws writes nothing: the phone's «Serverdə xəta» is then the truth.
+        // 04.12.2026 — ScanUnitOfWork), on the one connection that transaction holds: a scan whose connection goes under it
+        // is refused any other and writes nothing (ScanConnectionGuard, 26.12.2026). So a scan that throws has written
+        // nothing — the phone's «Serverdə xəta» is the truth — but for two cases: a COMMIT that throws may have committed
+        // (SCAN COMMIT UNCERTAIN), and a check-out can still fail after its own commit (EarlyDepartureAsync). The ledger
+        // row for the phone's scan id says which.
+        //
+        // A scan that is known to have written nothing because its connection went (Mərhələ 3, 28.12.2026) is not a 500
+        // but «busy», as the waits below are: the phone keeps the tap and sends it again with the same id. Known only where
+        // it is certain — see ScanUnitOfWork.LostWithNothingWritten; everything else is answered as it always was.
         _ledger = (request.ClientScanId, LedgerHash(request));
+        // What the SCAN … log lines say about this scan; ops/watchdog.sh counts them (26.12.2026, see ScanUnitOfWork).
+        var scanStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        var traceId = ServerErrors.TraceId(HttpContext);
         try
         {
-            _scanWork = await ScanUnitOfWork.BeginAsync(_db, employeeId, HttpContext.RequestAborted);
+            _scanWork = await ScanUnitOfWork.BeginAsync(_db, employeeId, HttpContext.RequestAborted,
+                _logger, request.ClientScanId, request.Offline, traceId, pinConnection: true);
         }
         catch (ScanBusyException)
         {
             // Another scan of this person is still being written. 503 is what the phone keeps and sends again — with the
             // same id, so if the other one was this very scan, the retry is answered by the ledger.
+            ScanUnitOfWork.LogBusy(_logger, "advisory-lock", scanStarted, request.ClientScanId, request.Offline, traceId);
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
         catch (Exception ex) when (DbWaits.IsPoolExhausted(ex))
         {
             // No free database connection for the transaction (a crowded 08:00): nothing has been written yet (Faza 1.1).
-            _logger.LogWarning(ex, "Scan: no free database connection; answered ScanBusy");
+            ScanUnitOfWork.LogBusy(_logger, "pool", scanStarted, request.ClientScanId, request.Offline, traceId, ex);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
+        catch (Exception ex) when (ClientGone(ex))
+        {
+            // The phone hung up before the scan had its lock: thrown on as before (Mərhələ 3 — never «busy»).
+            ScanUnitOfWork.LogCancelled(_logger, "begin", scanStarted, request.ClientScanId, request.Offline, traceId);
+            throw;
+        }
+        catch (ScanConnectionLostException ex)
+        {
+            // Mərhələ 3: the connection went before the scan had its lock — it could not be opened, or broke under the
+            // transaction's first statements. Nothing has been written; the phone keeps the tap, as for the waits above.
+            ScanUnitOfWork.LogConnectionLost(_logger, "begin", scanStarted, request.ClientScanId, request.Offline, traceId, ex);
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
         try
@@ -965,16 +991,56 @@ public class AttendanceController : ControllerBase
         {
             // Faza 1.1, review N2: only the person's advisory lock used to become «busy». A row lock the scan gave up on
             // past the 8 s lock_timeout was a 500, which the phone does not keep. Nothing is committed (the transaction is
-            // rolled back below), the phone keeps the tap and sends it again with the same id. A command timeout or any
-            // other failure stays a 500: a 503 holds the phone's whole queue back, so it is kept for the waits that pass.
-            _logger.LogWarning(ex, "Scan: gave up waiting for a row lock; answered ScanBusy");
+            // rolled back below), the phone keeps the tap and sends it again with the same id. A command timeout the
+            // connection survives, or any other failure on a live connection, stays a 500: a 503 holds the phone's whole
+            // queue back, so it is kept for the waits that pass — and for a connection that went (below).
+            ScanUnitOfWork.LogBusy(_logger, "lock-timeout", scanStarted, request.ClientScanId, request.Offline, traceId, ex);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
+        }
+        catch (Exception ex) when (ClientGone(ex))
+        {
+            // The phone hung up mid-scan (Mərhələ 3). Not the database's doing, whatever the cancellation did to the
+            // connection on its way: never «busy», never counted as a lost connection, and thrown on as before.
+            _scanWork.NoteIfLost("before-commit");
+            ScanUnitOfWork.LogCancelled(_logger, _scanWork.Step, scanStarted, request.ClientScanId, request.Offline, traceId);
+            throw;
+        }
+        catch (Exception ex) when (_scanWork.LostWithNothingWritten(ex) is { } step)
+        {
+            // Mərhələ 3: the scan's connection went under its transaction, or before its COMMIT could be sent, and nothing
+            // went on without it — so nothing of the scan was written, and the phone may as well send it again: «busy»,
+            // which it keeps (a live tap too) and sends with the same id. Only this: a COMMIT that may have landed
+            // (UNCERTAIN), anything after a COMMIT that went through, and every other failure are answered as before.
+            _scanWork.NoteIfLost("before-commit");
+            ScanUnitOfWork.LogConnectionLost(_logger, step, scanStarted, request.ClientScanId, request.Offline, traceId, ex);
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "ScanBusy" });
         }
         finally
         {
-            await _scanWork.DisposeAsync();
-            _scanWork = null;
+            try
+            {
+                // Still open here means the scan ended in an exception: say whether its transaction had died under it.
+                _scanWork.NoteIfLost("before-commit");
+            }
+            finally
+            {
+                // Whatever that line does, the transaction ends here and the context is unpinned (ScanConnectionGuard).
+                await _scanWork.DisposeAsync();
+                _scanWork = null;
+            }
         }
+    }
+
+    /// <summary>The phone hung up — the request's own token is cancelled — and a cancellation is what the scan ended in
+    /// (Mərhələ 3): told apart from a lost connection, which a cancellation can also leave behind.</summary>
+    private bool ClientGone(Exception ex)
+    {
+        if (!HttpContext.RequestAborted.IsCancellationRequested)
+            return false;
+        for (var e = ex; e is not null; e = e.InnerException)
+            if (e is OperationCanceledException)
+                return true;
+        return false;
     }
 
     private async Task<IActionResult> ScanAsync(ScanRequest request, Guid employeeId, string? ip)
@@ -1951,6 +2017,7 @@ public class AttendanceController : ControllerBase
             return null;
 
         PendingPhotoUpload? pending = null;
+        var queueStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var bytes = DecodeImage(photoBase64);
@@ -1995,6 +2062,9 @@ public class AttendanceController : ControllerBase
         {
             _logger.LogWarning(ex,
                 "Photo audit: failed to queue check-in photo for employee {EmployeeId}, record {RecordId}", employee.Id, record.Id);
+            // A failure that took the scan's connection with it leaves a COMMIT that cannot be sent:
+            // said here, where it happened (SCAN TX LOST).
+            _scanWork?.NoteIfLost("photo-queue", queueStarted);
             // The row that would not save must not stay behind as a pending insert: the very next save in this request
             // — the audit line of a check-in that IS committed — would try it again, fail the same way, and answer 500
             // for an arrival that was recorded. "Never throws" has to hold for what this leaves in the context too.

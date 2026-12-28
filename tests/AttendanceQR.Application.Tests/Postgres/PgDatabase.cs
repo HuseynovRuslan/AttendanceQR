@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AttendanceQR.Api;
 using AttendanceQR.Infrastructure.Multitenancy;
 using AttendanceQR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +22,16 @@ namespace AttendanceQR.Application.Tests.Postgres;
 public sealed class PgFactAttribute : FactAttribute
 {
     public PgFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(PgDatabase.Server) && !PgDatabase.Required)
+            Skip = "Needs a real PostgreSQL: set QRLOG_TEST_PG, e.g. Host=127.0.0.1;Port=55432;Username=postgres";
+    }
+}
+
+/// <summary>A <see cref="PgFactAttribute"/> with cases: skipped, and required, exactly as it is.</summary>
+public sealed class PgTheoryAttribute : TheoryAttribute
+{
+    public PgTheoryAttribute()
     {
         if (string.IsNullOrWhiteSpace(PgDatabase.Server) && !PgDatabase.Required)
             Skip = "Needs a real PostgreSQL: set QRLOG_TEST_PG, e.g. Host=127.0.0.1;Port=55432;Username=postgres";
@@ -62,11 +73,16 @@ public sealed class PgDatabase : IAsyncDisposable
         return new PgDatabase(name);
     }
 
+    /// <summary>A context on this database set up as the API's own are — ScanConnectionGuard registered, as in Program.cs
+    /// — and with <paramref name="interceptors"/> after it.</summary>
     public AppDbContext Context(TenantContext tenant, params IInterceptor[] interceptors) =>
         new(new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(ConnectionString)
-            .AddInterceptors(interceptors)
+            .AddInterceptors(AsTheApiDoes(interceptors))
             .Options, tenant);
+
+    /// <summary>The API's own interceptor (Program.cs) first, then the test's.</summary>
+    public static IInterceptor[] AsTheApiDoes(IInterceptor[] interceptors) => [ScanConnectionGuard.Instance, .. interceptors];
 
     public async ValueTask DisposeAsync()
     {
