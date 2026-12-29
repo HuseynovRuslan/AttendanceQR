@@ -23,6 +23,7 @@ import { exitCheckView } from '../../lib/exitSelfie'
 import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { EmploymentDatesCard } from './EmploymentDatesCard'
+import { HrProfileCard } from './HrProfileCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
 import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
 import { companyDate, companyMonthStart, initials } from '../../lib/att'
@@ -90,6 +91,11 @@ export function EmployeeProfilePage() {
   // they move the payroll, so they are not a branch-level edit.
   const mayEditEmployment = !isManager
     && (access?.mode !== 'Enforced' || access.permissions.some((p) => p.key === 'employees.update' && p.company))
+  // The HR card (HR Faza 1A) is the Company administrator's alone, where the company has the HR module: the server
+  // keeps its endpoints to that role in every mode, so in Enforced the card is offered to them only — a timekeeper
+  // with the Admin role in the token would be shown a card that refuses.
+  const hrOn = useCompanyFeature(COMPANY_FEATURE.HrLeave)
+  const mayViewHr = !isManager && hrOn && (access?.mode !== 'Enforced' || !!access?.companyAdmin)
   /**
    * Whether this caller may ACT on the person whose card is open.
    *
@@ -633,6 +639,12 @@ export function EmployeeProfilePage() {
           canEdit={mayEditEmployment}
           onSaved={(hireDate, terminationDate) => setEmp((e) => (e ? { ...e, hireDate, terminationDate } : e))}
         />
+      )}
+
+      {/* «HR məlumatları» — what the dates above add up to, and the prior service from a document. Reloads when they
+          change above; hides itself if the server refuses it. */}
+      {mayViewHr && (
+        <HrProfileCard employeeId={emp.id} hireDate={emp.hireDate} terminationDate={emp.terminationDate} />
       )}
 
       {/* No standing photo card here on purpose: a selfie is opened only where there is a REASON to

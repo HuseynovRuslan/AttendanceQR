@@ -21,6 +21,8 @@ export const COMPANY_FEATURE = {
   SiteVisits: 'site_visits',
   HourlyLeave: 'hourly_leave',
   ExitFaceCheck: 'exit_face_check',
+  /** The HR module (HR Faza 1A): the HR card and list. Off until the operator switches it on. */
+  HrLeave: 'hr_leave',
 } as const
 export type CompanyFeature = (typeof COMPANY_FEATURE)[keyof typeof COMPANY_FEATURE]
 

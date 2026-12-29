@@ -27,6 +27,7 @@ import {
   IconClock,
   IconGift,
   IconHome,
+  IconIdCard,
   IconLaptop,
   IconKey,
   IconLogout,
@@ -65,6 +66,8 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/my-leaves': { title: 'Məzuniyyət / İcazə', sub: 'Öz işçiləriniz üçün icazə və məzuniyyət' },
   // EMPTY like the dashboard's: the page writes its own «Saatlıq icazələr» heading beside its «+ İcazə yaz».
   '/admin/hourly-leaves': { title: '', sub: 'İdarəetmə · saatlıq icazələr' },
+  // EMPTY like the dashboard's: the page writes its own «HR məlumatları» heading with what the figures mean.
+  '/admin/hr': { title: '', sub: 'İşçilər · HR məlumatları' },
   '/admin/site-visits': { title: 'Ziyarət qeydləri', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
   '/admin/positions': { title: 'Vəzifələr', sub: 'İşçi əlavə edərkən seçilən vəzifələrin siyahısı' },
   '/admin/access': { title: 'Səlahiyyətlər', sub: 'Kimə hansı rol, harada — verilən hüquq növbəti açılışdan qüvvədədir' },
@@ -130,6 +133,7 @@ function AdminLayoutFrame() {
   // Opt-in modules: off unless the platform operator switched them on for this company (lib/companyFeatures).
   const hourlyLeaveOn = useCompanyFeature(COMPANY_FEATURE.HourlyLeave)
   const siteVisitsOn = useCompanyFeature(COMPANY_FEATURE.SiteVisits)
+  const hrOn = useCompanyFeature(COMPANY_FEATURE.HrLeave)
 
   // The team board is no longer allowlisted — it is tenant-scoped, so every admin and manager of the
   // company shares theirs and sees no other. The /api/tasks/access probe it used to need is gone.
@@ -281,6 +285,8 @@ function AdminLayoutFrame() {
         // One staff list and one leave register for admins and managers alike since Phase 4 — what each
         // of them sees in it is the server's answer for them.
         { to: '/admin/employees', label: 'İşçilər', Icon: IconUsers },
+        // The HR card's list (HR Faza 1A) — the company administrator's, where the HR module is switched on.
+        ...(hrOn ? [{ to: '/admin/hr', label: 'HR məlumatları', Icon: IconIdCard }] : []),
         { to: '/admin/leaves', label: 'Məzuniyyət / İcazə', Icon: IconSun },
         { to: '/admin/schedules', label: 'Növbələr', Icon: IconRefresh },
         { to: '/admin/positions', label: 'Vəzifələr', Icon: IconBriefcase },
@@ -336,7 +342,8 @@ function AdminLayoutFrame() {
   // A module the company does not have is not «coming after the switch» either.
   const laterPages = PANEL_PAGES.filter((p) => p.menu !== false && later.has(p.path)
     && (p.path !== 'hourly-leaves' || hourlyLeaveOn)
-    && (p.path !== 'site-visits' || siteVisitsOn))
+    && (p.path !== 'site-visits' || siteVisitsOn)
+    && (p.path !== 'hr' || hrOn))
   // Their roles' names under the e-mail, for somebody the old two labels do not describe.
   // Shown in English under the owner's hierarchy (lib/roleNames): the server's displayRole for the person, or
   // the names of their roles for somebody today's two roles do not describe.

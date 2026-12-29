@@ -116,6 +116,9 @@ public class AppDbContext : DbContext
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
     public DbSet<NotificationBranchPreference> NotificationBranchPreferences => Set<NotificationBranchPreference>();
 
+    /// <summary>The HR card (HR Faza 1A) — one row per person, made the first time somebody saves one.</summary>
+    public DbSet<EmployeeHrProfile> EmployeeHrProfiles => Set<EmployeeHrProfile>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -159,6 +162,7 @@ public class AppDbContext : DbContext
             typeof(HourlyLeave),
             typeof(SiteVisit),
             typeof(PendingCheckOutPhoto),
+            typeof(EmployeeHrProfile),
         };
         foreach (var t in tenantScoped)
         {
@@ -345,6 +349,8 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<HourlyLeave>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         // Site visits («sahə ziyarəti») — indexes and keys in SiteVisitConfiguration.
         modelBuilder.Entity<SiteVisit>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        // The HR card (HR Faza 1A) — keys and the prior-service check in EmployeeHrProfileConfiguration.
+        modelBuilder.Entity<EmployeeHrProfile>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
 
         // Daily management report — recipients and what was sent to them (DailyReportConfiguration).
         modelBuilder.Entity<DailyReportRecipient>().HasQueryFilter(e => e.TenantId == CurrentTenantId);

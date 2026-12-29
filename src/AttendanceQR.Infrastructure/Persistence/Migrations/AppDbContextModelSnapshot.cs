@@ -1215,6 +1215,56 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                     b.ToTable("Employees", (string)null);
                 });
 
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.EmployeeHrProfile", b =>
+                {
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("PriorServiceConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PriorServiceConfirmedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<short?>("PriorServiceDays")
+                        .HasColumnType("smallint");
+
+                    b.Property<short?>("PriorServiceMonths")
+                        .HasColumnType("smallint");
+
+                    b.Property<int?>("PriorServiceSource")
+                        .HasColumnType("integer");
+
+                    b.Property<short?>("PriorServiceYears")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("EmployeeId");
+
+                    b.HasIndex("PriorServiceConfirmedById");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("UpdatedById");
+
+                    b.ToTable("EmployeeHrProfiles", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_EmployeeHrProfiles_PriorService", "(\"PriorServiceYears\" IS NULL AND \"PriorServiceMonths\" IS NULL AND \"PriorServiceDays\" IS NULL AND \"PriorServiceSource\" IS NULL AND \"PriorServiceConfirmedAtUtc\" IS NULL AND \"PriorServiceConfirmedById\" IS NULL) OR (\"PriorServiceYears\" IS NOT NULL AND \"PriorServiceMonths\" IS NOT NULL AND \"PriorServiceDays\" IS NOT NULL AND \"PriorServiceSource\" IS NOT NULL AND \"PriorServiceConfirmedAtUtc\" IS NOT NULL AND \"PriorServiceYears\" BETWEEN 0 AND 60 AND \"PriorServiceMonths\" BETWEEN 0 AND 11 AND \"PriorServiceDays\" BETWEEN 0 AND 30 AND \"PriorServiceSource\" IN (1, 2, 3))");
+                        });
+                });
+
             modelBuilder.Entity("AttendanceQR.Domain.Entities.EmployeeNotification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3757,6 +3807,31 @@ namespace AttendanceQR.Infrastructure.Persistence.Migrations
                         .HasForeignKey("TenantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("AttendanceQR.Domain.Entities.EmployeeHrProfile", b =>
+                {
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithOne()
+                        .HasForeignKey("AttendanceQR.Domain.Entities.EmployeeHrProfile", "EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("PriorServiceConfirmedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AttendanceQR.Domain.Entities.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AttendanceQR.Domain.Entities.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedById")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("AttendanceQR.Domain.Entities.EmployeeNotification", b =>

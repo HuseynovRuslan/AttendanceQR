@@ -99,6 +99,7 @@ const FieldVisitsAdminPage = lazyRoute(() => import('./pages/admin/FieldVisitsAd
 const FieldVisitsPage = lazyRoute(() => import('./pages/FieldVisitsPage').then(m => ({ default: m.FieldVisitsPage })))
 const HourlyLeavePage = lazyRoute(() => import('./pages/HourlyLeavePage').then(m => ({ default: m.HourlyLeavePage })))
 const HourlyLeavesAdminPage = lazyRoute(() => import('./pages/admin/HourlyLeavesAdminPage').then(m => ({ default: m.HourlyLeavesAdminPage })))
+const HrProfilesPage = lazyRoute(() => import('./pages/admin/HrProfilesPage').then(m => ({ default: m.HrProfilesPage })))
 const SiteVisitPage = lazyRoute(() => import('./pages/SiteVisitPage').then(m => ({ default: m.SiteVisitPage })))
 const SiteVisitsAdminPage = lazyRoute(() => import('./pages/admin/SiteVisitsAdminPage').then(m => ({ default: m.SiteVisitsAdminPage })))
 // Şirkət qeydiyyatını yeni müştəri açır, işçi yox — ona görə işçinin telefonuna yüklənən əsas paketə düşmür.
@@ -519,6 +520,9 @@ function AppRoutes() {
               </PanelPage>
           }
         />
+        {/* HR Faza 1A — the HR card's list. The company administrator's (lib/panelAccess); the server also refuses
+            it to a company without the HR module ([RequireFeature]), and the menu does not offer it there. */}
+        <Route path="hr" element={<PanelPage path="hr"><HrProfilesPage /></PanelPage>} />
         <Route
           path="site-visits"
           element={

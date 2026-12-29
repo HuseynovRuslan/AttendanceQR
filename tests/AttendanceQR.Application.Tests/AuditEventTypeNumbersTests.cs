@@ -67,6 +67,7 @@ public class AuditEventTypeNumbersTests
         ["LeaveRecordCreated"] = 56,         // HR Faza 0C — a day leave filed (LeaveRecordAudit); highest on every branch was 55
         ["LeaveRecordDeleted"] = 57,         // HR Faza 0C — a day leave removed
         ["FaceConsentAnswered"] = 58,        // iPhone app — the employee's own answer on face comparison (56 on its branch before HR Faza 0C met it)
+        ["EmployeeHrProfileChanged"] = 60,   // HR Faza 1A — the HR card's prior service changed (HrProfileAudit); 59 is CheckInSettingsChanged on main
     };
 
     private static readonly (int From, int To) StoreVisitsReserved = (28, 38);

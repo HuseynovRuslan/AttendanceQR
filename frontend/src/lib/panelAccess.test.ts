@@ -104,6 +104,7 @@ const ALL_KEYS = [
   'assignments.view', 'assignments.manage', 'assignments.cross_area', 'roles.manage', 'notifications.staff_alerts',
   'tasks.use', 'holidays.manage', 'positions.manage', 'announcements.manage', 'votes.manage', 'equipment.view',
   'equipment.manage', 'billing.view', 'diag.view', 'requests.create', 'requests.decide', 'requests.view',
+  'hr.profile.view', 'hr.profile.manage',
 ]
 
 /** Today's manager as the seeder writes them (AccessRoleTemplates.cs): «Filial meneceri (köhnə qayda)» over

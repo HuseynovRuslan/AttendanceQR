@@ -51,6 +51,12 @@ public static class AccessPermissions
     public const string LeavesView = "leaves.view";
     public const string LeavesManage = "leaves.manage";
 
+    /// <summary>The HR card and list (HR Faza 1A, 29.12.2026): time at the company, the work year, prior service. Rights
+    /// of their own rather than employees.view / employees.update, so that HR can later be given to somebody who runs
+    /// no branch, and a branch manager who sees their people does not see their HR file with it.</summary>
+    public const string HrProfileView = "hr.profile.view";
+    public const string HrProfileManage = "hr.profile.manage";
+
     public const string SchedulesView = "schedules.view";
     public const string SchedulesManage = "schedules.manage";
     public const string SchedulesAssign = "schedules.assign";
@@ -132,6 +138,8 @@ public static class AccessPermissions
         [FieldVisitsDiscard] = "Tamamlanmış ziyarəti silmək",
         [LeavesView] = "Məzuniyyətləri görmək",
         [LeavesManage] = "Məzuniyyət yazmaq",
+        [HrProfileView] = "HR məlumatlarını görmək",
+        [HrProfileManage] = "HR məlumatlarını dəyişmək",
         [SchedulesView] = "Növbələri görmək",
         [SchedulesManage] = "Növbə yaratmaq və dəyişmək",
         [SchedulesAssign] = "Növbə təyin etmək",
@@ -176,6 +184,8 @@ public static class AccessPermissions
         AttendanceMaintenance, EmployeesResetAttendance, LocationsCreate, LocationsActivate, StructuresManage,
         RolesManage, AssignmentsCrossArea, HolidaysManage, PositionsManage, AnnouncementsManage, VotesManage,
         EquipmentView, EquipmentManage, BillingView, DiagView,
+        // HR Faza 1A: the HR file is the company's, not a branch's.
+        HrProfileView, HrProfileManage,
     };
 
     /// <summary>

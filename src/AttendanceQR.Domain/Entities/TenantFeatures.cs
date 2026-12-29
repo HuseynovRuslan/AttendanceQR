@@ -37,6 +37,11 @@ public static class TenantFeatures
     /// <summary>«Çıxışda üz yoxlaması» — the check-out takes a selfie too, face-checked like the check-in's.</summary>
     public const string ExitFaceCheck = "exit_face_check";
 
+    /// <summary>The HR module's first package, leave management (HR Faza 1A, 29.12.2026). Today: the HR card on a
+    /// person's profile and the HR list — time at the company, the work year, prior service. Switching it off hides
+    /// them and 403s their endpoints; it deletes nothing.</summary>
+    public const string HrLeave = "hr_leave";
+
     /// <summary>Every opt-OUT feature, with a human (Azerbaijani) label for the super-admin UI.</summary>
     public static readonly IReadOnlyList<(string Key, string Label)> All = new[]
     {
@@ -51,6 +56,7 @@ public static class TenantFeatures
         (SiteVisits, "Ziyarət qeydləri", "İşçi ziyarəti selfi (üz yoxlaması) və GPS ilə qeyd edir. Davamiyyətə təsir etmir."),
         (HourlyLeave, "Saatlıq icazə", "İşçi bir neçə saatlıq icazə istəyir, səlahiyyətli rəhbər təsdiqləyir."),
         (ExitFaceCheck, "Çıxışda üz yoxlaması", "İşdən çıxışda da selfi çəkilir və üz yoxlanılır."),
+        (HrLeave, "HR: məzuniyyət idarəetməsi", "İşçilərin HR kartı və siyahısı: şirkətdəki müddət, iş ili, əvvəlki iş stajı."),
     };
 
     /// <summary>Is <paramref name="key"/> one of the opt-in features?</summary>
