@@ -6,10 +6,10 @@ import { BillingPage } from './BillingPage'
 
 /**
  * «Hesabatı çıxar»: one press downloads the month on the screen — all of it, or exactly the rows left after a search or
- * a filter — and a file that did not come says so.
+ * a filter — as the PDF page for management; «Excel» gives the same rows as a workbook. A file that did not come says so.
  */
 
-const api = vi.hoisted(() => ({ getBilling: vi.fn(), downloadBillingExport: vi.fn() }))
+const api = vi.hoisted(() => ({ getBilling: vi.fn(), downloadBillingReport: vi.fn() }))
 vi.mock('../../api/admin', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/admin')>()),
   ...api,
@@ -38,12 +38,13 @@ function month(rows: BillingRow[]): { status: number; data: BillingResponse } {
 }
 
 const button = () => screen.getByRole('button', { name: /Hesabatı çıxar/ }) as HTMLButtonElement
+const excel = () => screen.getByRole('button', { name: 'Excel' }) as HTMLButtonElement
 const now = new Date()
 const thisMonth = [now.getUTCFullYear(), now.getUTCMonth() + 1] as const
 
 beforeEach(() => {
   api.getBilling.mockResolvedValue(month([row('a', 'Alfa', true), row('b', 'Beta', false)]))
-  api.downloadBillingExport.mockResolvedValue(true)
+  api.downloadBillingReport.mockResolvedValue(true)
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -52,8 +53,8 @@ describe('Ödənişlər — hesabat çıxarışı', () => {
     render(<BillingPage />)
     await screen.findByText('Alfa')
     fireEvent.click(button())
-    await waitFor(() => expect(api.downloadBillingExport).toHaveBeenCalledTimes(1))
-    expect(api.downloadBillingExport).toHaveBeenCalledWith(...thisMonth, undefined)
+    await waitFor(() => expect(api.downloadBillingReport).toHaveBeenCalledTimes(1))
+    expect(api.downloadBillingReport).toHaveBeenCalledWith('pdf', ...thisMonth, undefined)
   })
 
   it('downloads only the rows left on the screen when the list is narrowed', async () => {
@@ -61,7 +62,15 @@ describe('Ödənişlər — hesabat çıxarışı', () => {
     await screen.findByText('Alfa')
     fireEvent.click(screen.getByRole('button', { name: /^Gözləyir/ }))
     fireEvent.click(button())
-    await waitFor(() => expect(api.downloadBillingExport).toHaveBeenCalledWith(...thisMonth, ['b']))
+    await waitFor(() => expect(api.downloadBillingReport).toHaveBeenCalledWith('pdf', ...thisMonth, ['b']))
+  })
+
+  it('gives the same rows as a workbook from «Excel»', async () => {
+    render(<BillingPage />)
+    await screen.findByText('Alfa')
+    fireEvent.click(screen.getByRole('button', { name: /^Gözləyir/ }))
+    fireEvent.click(excel())
+    await waitFor(() => expect(api.downloadBillingReport).toHaveBeenCalledWith('xlsx', ...thisMonth, ['b']))
   })
 
   it('cannot be pressed while nothing is on the screen — an empty selection must not mean everybody', async () => {
@@ -70,16 +79,17 @@ describe('Ödənişlər — hesabat çıxarışı', () => {
     await screen.findByText('Alfa')
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'yoxdur belə' } })
     expect(button().disabled).toBe(true)
+    expect(excel().disabled).toBe(true)
   })
 
   it('says so when the file did not come', async () => {
-    api.downloadBillingExport.mockResolvedValueOnce(false)
+    api.downloadBillingReport.mockResolvedValueOnce(false)
     render(<BillingPage />)
     await screen.findByText('Alfa')
     fireEvent.click(button())
     expect(await screen.findByText('Hesabat hazırlanmadı')).toBeTruthy()
 
-    api.downloadBillingExport.mockRejectedValueOnce(new Error('offline'))
+    api.downloadBillingReport.mockRejectedValueOnce(new Error('offline'))
     fireEvent.click(button())
     expect(await screen.findByText(/internet bağlantısını yoxlayın/)).toBeTruthy()
     expect(button().disabled).toBe(false)

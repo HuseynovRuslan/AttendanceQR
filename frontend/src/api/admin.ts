@@ -1862,18 +1862,23 @@ export function getBilling(year: number, month: number) {
   return apiRequest<BillingResponse | { error: string }>(`/api/super/billing?year=${year}&month=${month}`)
 }
 
-/** GET /api/super/billing/export — the month on the screen as .xlsx (every company, or just `ids`). Saves the file. */
-export async function downloadBillingExport(year: number, month: number, ids?: string[]): Promise<boolean> {
+/** The month on the screen (every company, or just `ids`) as a file, saved: `pdf` — GET /api/super/billing/report, the
+ *  A4 page for management; `xlsx` — GET /api/super/billing/export, the workbook. */
+export async function downloadBillingReport(
+  format: 'pdf' | 'xlsx', year: number, month: number, ids?: string[],
+): Promise<boolean> {
   const only = ids && ids.length > 0 ? `&ids=${encodeURIComponent(ids.join(','))}` : ''
   const token = getToken()
-  const res = await fetch(`${API_BASE_URL}/api/super/billing/export?year=${year}&month=${month}${only}`, {
+  const path = format === 'pdf' ? 'report' : 'export'
+  const res = await fetch(`${API_BASE_URL}/api/super/billing/${path}?year=${year}&month=${month}${only}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
   if (!res.ok) return false
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url
-  a.download = `odenisler_${year}-${String(month).padStart(2, '0')}.xlsx`
+  const period = `${year}-${String(month).padStart(2, '0')}`
+  a.download = format === 'pdf' ? `QRLog-odenisler-${period}.pdf` : `odenisler_${period}.xlsx`
   document.body.appendChild(a)
   a.click()
   a.remove()
