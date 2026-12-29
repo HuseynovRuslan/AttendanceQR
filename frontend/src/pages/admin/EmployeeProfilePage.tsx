@@ -636,6 +636,8 @@ export function EmployeeProfilePage() {
           hireDate={emp.hireDate}
           terminationDate={emp.terminationDate}
           isActive={emp.isActive}
+          fullName={emp.fullName}
+          locationName={emp.locationName}
           canEdit={mayEditEmployment}
           onSaved={(hireDate, terminationDate) => setEmp((e) => (e ? { ...e, hireDate, terminationDate } : e))}
         />
@@ -644,7 +646,14 @@ export function EmployeeProfilePage() {
       {/* «HR məlumatları» — what the dates above add up to, and the prior service from a document. Reloads when they
           change above; hides itself if the server refuses it. */}
       {mayViewHr && (
-        <HrProfileCard employeeId={emp.id} hireDate={emp.hireDate} terminationDate={emp.terminationDate} />
+        <HrProfileCard
+          employeeId={emp.id}
+          hireDate={emp.hireDate}
+          terminationDate={emp.terminationDate}
+          fullName={emp.fullName}
+          position={emp.position}
+          locationName={emp.locationName}
+        />
       )}
 
       {/* No standing photo card here on purpose: a selfie is opened only where there is a REASON to

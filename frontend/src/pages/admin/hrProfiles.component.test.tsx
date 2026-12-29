@@ -19,6 +19,18 @@ vi.mock('../../api/hr', async (orig) => ({
 }))
 vi.mock('../../api/admin', () => ({ getMyLocations: api.getMyLocations }))
 
+// The signed-in person: the token's role and id, and the permission model's answer (null — not read yet, or a company
+// that is not Enforced, where the role decides).
+type Grant = { key: string; label: string; company: boolean; locationIds: string[] }
+const who = vi.hoisted(() => ({
+  role: 'Admin' as 'Admin' | 'Manager' | 'Employee',
+  me: 'admin-1',
+  access: null as null | { mode: 'Legacy' | 'Shadow' | 'Enforced'; companyAdmin: boolean; permissions: Grant[] },
+}))
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ employeeId: who.me, role: who.role }) }))
+vi.mock('../../auth/AccessContext', () => ({ useAccess: () => ({ access: who.access, loading: false, reload: () => {} }) }))
+const grant = (key: string, company = true): Grant => ({ key, label: key, company, locationIds: company ? [] : ['b1'] })
+
 function row(over: Partial<HrListRow> = {}): HrListRow {
   return {
     id: 'e1', fullName: 'İsmayılov Vüsal', position: 'Operator', locationId: 'b1', locationName: 'Mərkəz', isActive: true,
@@ -69,6 +81,9 @@ const lastQuery = () => api.getHrList.mock.calls[api.getHrList.mock.calls.length
 const group = (name: string) => within(screen.getByRole('group', { name }))
 
 beforeEach(() => {
+  who.role = 'Admin'
+  who.me = 'admin-1'
+  who.access = null
   api.getHrList.mockResolvedValue(answer(PEOPLE))
   api.getMyLocations.mockResolvedValue({ status: 200, data: [{ id: 'b1', name: 'Mərkəz' }, { id: 'b2', name: 'Sahil' }] })
 })
@@ -83,7 +98,9 @@ describe('the HR list', () => {
     renderPage()
     await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
     expect(screen.getByRole('heading', { level: 1, name: 'HR məlumatları' })).toBeTruthy()
-    expect(screen.getByText(/\(29\.12\.2026 tarixinə\)/)).toBeTruthy()
+    expect(screen.getByText(/29\.12\.2026 tarixinə/)).toBeTruthy()
+    // How it is counted is there, folded — not a paragraph over the list.
+    expect(screen.getByText('Necə hesablanır?').closest('details')!.open).toBe(false)
     expect(screen.getByRole('link', { name: 'İsmayılov Vüsal' }).getAttribute('href')).toBe('/admin/employees/e1#hr')
 
     const vusal = within(rowOf('İsmayılov Vüsal'))
@@ -91,11 +108,17 @@ describe('the HR list', () => {
     expect(vusal.getByText('5 il 9 ay 15 gün')).toBeTruthy()
     expect(vusal.getByText('6-cı')).toBeTruthy()
     expect(vusal.getByText('Məlum deyil')).toBeTruthy()
+    // «Məlum deyil» is the way to fill it in: the card, opened on the prior service.
+    expect(vusal.getByRole('link', { name: /İsmayılov Vüsal: əvvəlki iş stajını daxil et/ }).getAttribute('href'))
+      .toBe('/admin/employees/e1#hr-prior')
 
-    // No hire date: said, and nothing counted from a date that is not there.
+    // No hire date: said once, in its column, as the link to the field — not a second time as a tag over the row —
+    // and nothing counted from a date that is not there.
     const elcin = within(rowOf('Babayev Elçin'))
     expect(elcin.getByText('Yoxdur')).toBeTruthy()
-    expect(elcin.getByText('İşə qəbul tarixi yoxdur')).toBeTruthy()
+    expect(elcin.queryByText('İşə qəbul tarixi yoxdur')).toBeNull()
+    expect(elcin.getByRole('link', { name: /Babayev Elçin: işə qəbul tarixini yaz/ }).getAttribute('href'))
+      .toBe('/admin/employees/e2#employment')
     expect(elcin.getByText('Vəzifə yazılmayıb')).toBeTruthy()
     expect(elcin.queryByText(/\d+ il/)).toBeNull()
 
@@ -119,8 +142,41 @@ describe('the HR list', () => {
     expect(api.getHrList).toHaveBeenCalledTimes(1)
     expect(lastQuery()).toEqual({ search: '', locationId: undefined, status: 'active', gap: undefined, page: 1, pageSize: 25 })
     expect(group('Hesab').getByRole('button', { name: 'Aktiv' }).getAttribute('aria-pressed')).toBe('true')
-    const gaps = group('Məlumatın tamlığı').getAllByRole('button').map((b) => b.textContent)
-    expect(gaps).toEqual(['Hamısı7', 'İşə qəbul tarixi yoxdur3', 'Məlumatı natamam5'])
+    const gaps = group('Məlumatın tamlığı').getAllByRole('button')
+    expect(gaps.map((b) => b.textContent)).toEqual(['7Hamısı', '3İşə qəbul tarixi yoxdur', '5Məlumatı natamam'])
+    expect(gaps.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+  })
+
+  it('the count cards are there before the first answer, and a second tap on one shows everybody again', async () => {
+    let first!: (v: unknown) => void
+    api.getHrList.mockImplementationOnce(() => new Promise((resolve) => { first = resolve }))
+    renderPage()
+    // Drawn while the figures are on their way, so the page does not jump when they arrive.
+    expect(group('Məlumatın tamlığı').getAllByRole('button').map((b) => b.textContent))
+      .toEqual(['Hamısı', 'İşə qəbul tarixi yoxdur', 'Məlumatı natamam'])
+    first(answer(PEOPLE))
+    await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
+
+    const card = () => group('Məlumatın tamlığı').getByRole('button', { name: /İşə qəbul tarixi yoxdur/ })
+    fireEvent.click(card())
+    await waitFor(() => expect(lastQuery()).toMatchObject({ gap: 'noHireDate' }))
+    expect(card().getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(card())
+    await waitFor(() => expect(lastQuery()).toMatchObject({ gap: undefined }))
+    expect(group('Məlumatın tamlığı').getByRole('button', { name: /Hamısı/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('dates that contradict each other are said in the time column, as the way to the dates', async () => {
+    api.getHrList.mockResolvedValue(answer([row({
+      id: 'e5', fullName: 'Ziddiyyətli Tarix', hireDate: '2025-06-01', terminationDate: '2025-01-31',
+      state: 'DatesInconsistent', timeAtCompany: null, workYear: null, gaps: ['Dates', 'PriorService'],
+    })]))
+    renderPage()
+    await screen.findByRole('link', { name: 'Ziddiyyətli Tarix' })
+    const r = within(rowOf('Ziddiyyətli Tarix'))
+    expect(r.getByRole('link', { name: /Ziddiyyətli Tarix: tarixləri yoxla/ }).getAttribute('href'))
+      .toBe('/admin/employees/e5#employment')
+    expect(r.getAllByText('Tarixlər ziddiyyətlidir')).toHaveLength(1)
   })
 
   it('each filter is one request, the others kept, back to the first page', async () => {
@@ -196,5 +252,86 @@ describe('the HR list', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/Siyahı yüklənmədi/)
     fireEvent.click(screen.getByRole('button', { name: 'Yenidən yüklə' }))
     expect(await screen.findByRole('link', { name: 'İsmayılov Vüsal' })).toBeTruthy()
+  })
+})
+
+describe('the HR list offers only what its viewer may change', () => {
+  /** The signed-in admin's own row: no hire date, prior service not known. */
+  const OWN = row({
+    id: 'admin-1', fullName: 'Əliyev Rauf', hireDate: null, state: 'NoHireDate', timeAtCompany: null, workYear: null,
+    gaps: ['HireDate', 'PriorService'],
+  })
+  const DATES = row({
+    id: 'e5', fullName: 'Ziddiyyətli Tarix', hireDate: '2025-06-01', terminationDate: '2025-01-31',
+    state: 'DatesInconsistent', timeAtCompany: null, workYear: null, gaps: ['Dates', 'PriorService'],
+  })
+  const fixLinks = () => [...document.querySelectorAll('a.hrp-fix')]
+
+  it('one’s own prior service has no pencil — the card would refuse it — and says who fills it in', async () => {
+    api.getHrList.mockResolvedValue(answer([...PEOPLE, OWN]))
+    renderPage()
+    await screen.findByRole('link', { name: 'Əliyev Rauf' })
+    const own = within(rowOf('Əliyev Rauf'))
+    expect(own.getByText('Məlum deyil').closest('a')).toBeNull()
+    expect(own.queryByRole('link', { name: /əvvəlki iş stajını daxil et/ })).toBeNull()
+    expect(own.getByText('Öz kartınız — başqa administrator daxil edir')).toBeTruthy()
+    // The dates are not the HR card's: the server takes them from an admin for their own record too.
+    expect(own.getByRole('link', { name: /Əliyev Rauf: işə qəbul tarixini yaz/ })).toBeTruthy()
+    // Everybody else's prior service is still one tap away.
+    expect(within(rowOf('İsmayılov Vüsal')).getByRole('link', { name: /əvvəlki iş stajını daxil et/ })).toBeTruthy()
+    expect(within(rowOf('İsmayılov Vüsal')).queryByText(/Öz kartınız/)).toBeNull()
+  })
+
+  it('Enforced: without «hr.profile.manage» company-wide no prior service is offered, the dates still are', async () => {
+    who.access = { mode: 'Enforced', companyAdmin: true, permissions: [grant('hr.profile.view'), grant('employees.update')] }
+    api.getHrList.mockResolvedValue(answer([...PEOPLE, DATES]))
+    renderPage()
+    await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
+    const vusal = within(rowOf('İsmayılov Vüsal'))
+    expect(vusal.getByText('Məlum deyil').closest('a')).toBeNull()
+    expect(vusal.queryByText(/Öz kartınız/)).toBeNull()
+    expect(screen.queryByRole('link', { name: /əvvəlki iş stajını daxil et/ })).toBeNull()
+    expect(within(rowOf('Babayev Elçin')).getByRole('link', { name: /işə qəbul tarixini yaz/ })).toBeTruthy()
+    expect(within(rowOf('Ziddiyyətli Tarix')).getByRole('link', { name: /tarixləri yoxla/ })).toBeTruthy()
+  })
+
+  it('Enforced: «employees.update» held only at a branch is not the company-wide right the dates need', async () => {
+    who.access = {
+      mode: 'Enforced', companyAdmin: true,
+      permissions: [grant('hr.profile.view'), grant('hr.profile.manage'), grant('employees.update', false)],
+    }
+    api.getHrList.mockResolvedValue(answer([...PEOPLE, DATES]))
+    renderPage()
+    await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
+    const elcin = within(rowOf('Babayev Elçin'))
+    expect(elcin.getByText('Yoxdur').closest('a')).toBeNull()
+    expect(screen.queryByRole('link', { name: /işə qəbul tarixini yaz/ })).toBeNull()
+    const dates = within(rowOf('Ziddiyyətli Tarix'))
+    expect(dates.getByText('Tarixlər ziddiyyətlidir').closest('a')).toBeNull()
+    expect(dates.queryByRole('link', { name: /tarixləri yoxla/ })).toBeNull()
+    // The prior service is theirs to fill.
+    expect(within(rowOf('İsmayılov Vüsal')).getByRole('link', { name: /əvvəlki iş stajını daxil et/ })).toBeTruthy()
+  })
+
+  it('Enforced with every right: the same pencils as an admin elsewhere — the token’s role is not asked', async () => {
+    who.role = 'Employee'
+    who.access = {
+      mode: 'Enforced', companyAdmin: true,
+      permissions: [grant('hr.profile.view'), grant('hr.profile.manage'), grant('employees.update')],
+    }
+    renderPage()
+    await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
+    // Vüsal's and Kamran's prior service, Elçin's hire date and prior service.
+    expect(fixLinks()).toHaveLength(4)
+  })
+
+  it('outside Enforced the role decides: a token that is not Admin is offered nothing', async () => {
+    who.role = 'Manager'
+    who.access = { mode: 'Shadow', companyAdmin: false, permissions: [grant('hr.profile.manage'), grant('employees.update')] }
+    renderPage()
+    await screen.findByRole('link', { name: 'İsmayılov Vüsal' })
+    expect(fixLinks()).toHaveLength(0)
+    expect(within(rowOf('Babayev Elçin')).getByText('Yoxdur')).toBeTruthy()
+    expect(within(rowOf('İsmayılov Vüsal')).getByText('Məlum deyil')).toBeTruthy()
   })
 })

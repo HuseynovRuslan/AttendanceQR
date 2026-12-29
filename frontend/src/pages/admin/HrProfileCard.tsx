@@ -11,7 +11,7 @@ import {
   type PriorService,
   type PriorServiceSource,
 } from '../../api/hr'
-import { IconX } from '../../components/icons'
+import { IconPencil, IconX } from '../../components/icons'
 import { fmtDate } from '../../lib/format'
 import {
   fmtPrior,
@@ -25,6 +25,8 @@ import {
   PRIOR_SOURCES,
   priorFormError,
 } from '../../lib/serviceLength'
+import { HistoryToggle } from './HistoryToggle'
+import { HrHowCounted } from './HrHowCounted'
 
 const ERROR_TEXT: Record<string, string> = {
   PriorServiceOutOfRange: `İl 0–${PRIOR_YEARS_MAX}, ay 0–11, gün 0–30 aralığında olmalıdır`,
@@ -38,9 +40,6 @@ const ERROR_TEXT: Record<string, string> = {
   FeatureDisabled: 'HR modulu bu şirkət üçün bağlıdır',
 }
 
-/** How many recorded changes the card lists before «Hamısını göstər». */
-const HISTORY_PREVIEW = 3
-
 type Mode = 'view' | 'edit' | 'clear'
 
 /**
@@ -53,17 +52,29 @@ type Mode = 'view' | 'edit' | 'clear'
  * computed at all.
  *
  * The two lengths are shown side by side and never added together: the time at the company is calendar time, for
- * information, and the service a leave is counted from is the leave rules' to define.
+ * information, and the service a leave is counted from is the leave rules' to define. How each figure is counted is
+ * one tap away under «Necə hesablanır?», not a paragraph read on every visit.
+ *
+ * The form opens in place, under the figures it changes, and starts with whose record it is — name, position, branch —
+ * because the page above it may be scrolled out of sight by then. Reached as …#hr-prior (the HR list's «Məlum deyil»),
+ * it opens by itself on the first field.
  */
 export function HrProfileCard({
   employeeId,
   hireDate,
   terminationDate,
+  fullName,
+  position,
+  locationName,
 }: {
   employeeId: string
   /** The dates as the profile holds them — a change there reloads the card. */
   hireDate: string | null | undefined
   terminationDate: string | null | undefined
+  /** Whose card it is, said again at the head of the form. */
+  fullName?: string | null
+  position?: string | null
+  locationName?: string | null
 }) {
   const [card, setCard] = useState<HrCard | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'failed' | 'hidden'>('loading')
@@ -82,6 +93,11 @@ export function HrProfileCard({
   const [reasonMissing, setReasonMissing] = useState(false)
   const [saved, setSaved] = useState(false)
   const root = useRef<HTMLElement>(null)
+  const formRef = useRef<HTMLDivElement>(null)
+  const editBtn = useRef<HTMLButtonElement>(null)
+  // Where the keyboard goes after the form opens or closes: the button that opened it is gone from the page by then,
+  // and focus left on nothing drops a keyboard or screen-reader user back at the top of the document.
+  const focusNext = useRef<'form' | 'button' | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -115,13 +131,29 @@ export function HrProfileCard({
     void loadHistory()
   }, [loadHistory])
 
-  // Opened from the HR list (…#hr): bring the card into view once it is there.
-  const scrolled = useRef(false)
   useEffect(() => {
-    if (state !== 'ready' || scrolled.current || window.location.hash !== '#hr') return
-    scrolled.current = true
+    if (focusNext.current === 'form' && mode !== 'view') {
+      focusNext.current = null
+      formRef.current?.scrollIntoView?.({ block: 'nearest' })
+      formRef.current?.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled)')?.focus({ preventScroll: true })
+    } else if (focusNext.current === 'button' && mode === 'view') {
+      focusNext.current = null
+      editBtn.current?.focus()
+    }
+  }, [mode])
+
+  // Opened from the HR list: …#hr brings the card into view once it is there; …#hr-prior — «Məlum deyil» in the list —
+  // also opens the form, if there is still nothing entered and this caller may enter it.
+  const arrived = useRef(false)
+  useEffect(() => {
+    if (state !== 'ready' || !card || arrived.current) return
+    const hash = window.location.hash
+    if (hash !== '#hr' && hash !== '#hr-prior') return
+    arrived.current = true
     root.current?.scrollIntoView?.({ block: 'start' })
-  }, [state])
+    if (hash === '#hr-prior' && card.tracked && card.canEdit && !card.priorService) startEdit(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, card])
 
   function startEdit(prior: PriorService | null) {
     setYears(prior ? String(prior.years) : '')
@@ -133,10 +165,12 @@ export function HrProfileCard({
     setErr(null)
     setReasonMissing(false)
     setSaved(false)
+    focusNext.current = 'form'
     setMode('edit')
   }
 
   function cancel() {
+    focusNext.current = 'button'
     setMode('view')
     setErr(null)
     setReasonMissing(false)
@@ -215,6 +249,7 @@ export function HrProfileCard({
       const r = await setPriorService(employeeId, value, why, card.version)
       if (r.status === 200 && r.data && 'tracked' in r.data) {
         setCard(r.data)
+        focusNext.current = 'button'
         setMode('view')
         setSaved(true)
         setReason('')
@@ -237,17 +272,20 @@ export function HrProfileCard({
     }
   }
 
-  const shown = history && !showAll ? history.slice(0, HISTORY_PREVIEW) : history
+  // The newest change first and on its own; the rest behind one button. The server sends them newest first already —
+  // sorted again here so the order never rests on that.
+  const sorted = history ? [...history].sort((a, b) => Date.parse(b.atUtc) - Date.parse(a.atUtc)) : null
+  const shown = sorted && !showAll ? sorted.slice(0, 1) : sorted
+  const histId = `hrp-hist-${employeeId}`
+  const formTitleId = `hrp-form-t-${employeeId}`
 
   return (
     <section ref={root} id="hr" className="card card-pad hrp-card" aria-labelledby={titleId}>
-      <h2 className="card-title hrp-title" id={titleId}>HR məlumatları</h2>
-      {card.tracked ? (
-        <p className="hrp-lead">
-          İşə qəbul və işdən çıxma tarixlərindən {fmtDate(card.asOf)} tarixinə hesablanır. Tarixlər yuxarıdakı
-          «Əmək müddəti» kartında dəyişdirilir.
-        </p>
-      ) : (
+      <div className="hrp-card-head">
+        <h2 className="card-title hrp-title" id={titleId}>HR məlumatları</h2>
+        {card.tracked && <span className="hrp-asof">{fmtDate(card.asOf)} tarixinə</span>}
+      </div>
+      {!card.tracked && (
         <p className="hrp-quiet">
           Bu hesab yalnız panel üçündür və HR uçotuna düşmür: onun üçün müddət hesablanmır, staj daxil edilmir.
         </p>
@@ -258,7 +296,7 @@ export function HrProfileCard({
           <div className="hrp-tiles">
             <TimeTile card={card} />
             <YearTile card={card} />
-            <div className={`hrp-tile${prior ? '' : ' is-warn'}`}>
+            <div id="hr-prior" className={`hrp-tile${prior ? '' : ' is-warn'}`}>
               <div className="hrp-tile-l">Əvvəlki iş stajı</div>
               <div className="hrp-tile-v">{fmtPrior(prior)}</div>
               <div className="hrp-tile-s">
@@ -275,10 +313,7 @@ export function HrProfileCard({
               </div>
             </div>
           </div>
-          <p className="hrp-note">
-            Bu iki müddət ayrıca göstərilir və toplanmır. Şirkətdəki müddət təqvim müddətidir — məzuniyyət hüququ verən
-            staj deyil. İş ili işə qəbul tarixinin ildönümündən sayılır və məlumat xarakterlidir.
-          </p>
+          <HrHowCounted onCard />
 
           {saved && mode === 'view' && (
             <div className="fb fb-ok hrp-fb" role="status">
@@ -288,7 +323,8 @@ export function HrProfileCard({
 
           {mode === 'view' && card.canEdit && (
             <div className="hrp-actions">
-              <button type="button" className="btn btn-sm" onClick={() => startEdit(prior)}>
+              <button ref={editBtn} type="button" className="btn btn-sm" onClick={() => startEdit(prior)}>
+                <IconPencil aria-hidden="true" />
                 {prior ? 'Əvvəlki stajı dəyiş' : 'Əvvəlki stajı daxil et'}
               </button>
             </div>
@@ -298,7 +334,20 @@ export function HrProfileCard({
           )}
 
           {mode !== 'view' && (
-            <div className="hrp-form">
+            <div ref={formRef} className="hrp-form" role="group" aria-labelledby={formTitleId}>
+              <div className="hrp-form-head">
+                <h3 className="hrp-form-t" id={formTitleId}>
+                  {mode === 'clear'
+                    ? 'Əvvəlki iş stajını «Məlum deyil» et'
+                    : prior ? 'Əvvəlki iş stajını dəyiş' : 'Əvvəlki iş stajını daxil et'}
+                </h3>
+                {fullName && (
+                  <p className="hrp-form-who">
+                    <b>{fullName}</b>
+                    {(position || locationName) && <span>{[position, locationName].filter(Boolean).join(' · ')}</span>}
+                  </p>
+                )}
+              </div>
               {mode === 'edit' ? (
                 <>
                   <fieldset className="hrp-fs">
@@ -371,7 +420,7 @@ export function HrProfileCard({
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm hrp-push"
-                    onClick={() => { setMode('clear'); setErr(null) }}
+                    onClick={() => { focusNext.current = 'form'; setMode('clear'); setErr(null) }}
                     disabled={busy}
                   >
                     «Məlum deyil» kimi qeyd et
@@ -383,10 +432,10 @@ export function HrProfileCard({
         </>
       )}
 
-      {shown && shown.length > 0 && (
+      {sorted && shown && sorted.length > 0 && (
         <div className="hrp-hist">
           <h3 className="form-label hrp-hist-t">Dəyişiklik tarixçəsi</h3>
-          <ul>
+          <ul id={histId}>
             {shown.map((c, i) => (
               <li key={`${c.atUtc}-${i}`}>
                 <div className="hrp-hist-m">
@@ -397,10 +446,8 @@ export function HrProfileCard({
               </li>
             ))}
           </ul>
-          {history && history.length > HISTORY_PREVIEW && (
-            <button type="button" className="btn btn-ghost btn-sm hrp-more" onClick={() => setShowAll((v) => !v)}>
-              {showAll ? 'Qısalt' : `Hamısını göstər (${history.length})`}
-            </button>
+          {sorted.length > 1 && (
+            <HistoryToggle open={showAll} older={sorted.length - 1} controls={histId} onToggle={() => setShowAll((v) => !v)} />
           )}
         </div>
       )}
@@ -415,13 +462,15 @@ function describe(p: PriorService | null): string {
 const TIME_NOTE: Record<string, string> = {
   Left: 'İşdən çıxma tarixində dayanıb',
   NotStarted: 'İşə qəbul tarixi hələ gəlməyib',
-  NoHireDate: 'İşə qəbul tarixi yazılmayıb — hesablanmır',
+  NoHireDate: 'İşə qəbul tarixi yoxdur',
   DatesInconsistent: 'İşdən çıxma tarixi işə qəbuldan əvvəldir — tarixləri yoxlayın',
 }
 
 function TimeTile({ card }: { card: HrCard }) {
   const time = card.timeAtCompany
-  const warn = card.state === 'NoHireDate' || card.state === 'DatesInconsistent'
+  // A missing hire date is already the warning on «Əmək müddəti» right above, next to the field that fixes it; said
+  // in amber here too it would be the same news twice. Dates that contradict each other are this card's own finding.
+  const warn = card.state === 'DatesInconsistent'
   return (
     <div className={`hrp-tile${warn ? ' is-warn' : ''}`}>
       <div className="hrp-tile-l">Şirkətdə müddət</div>

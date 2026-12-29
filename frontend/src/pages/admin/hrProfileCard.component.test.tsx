@@ -32,8 +32,23 @@ function card(over: Partial<HrCard> = {}): HrCard {
 const ok = <T,>(data: T) => ({ status: 200, data })
 const EMAS: PriorService = { years: 3, months: 2, days: 10, source: 'Emas' }
 
-function renderCard(over: { hireDate?: string | null; terminationDate?: string | null } = {}) {
-  return render(<HrProfileCard employeeId="e1" hireDate={over.hireDate ?? '2021-03-15'} terminationDate={over.terminationDate ?? null} />)
+function renderCard(over: {
+  hireDate?: string | null
+  terminationDate?: string | null
+  fullName?: string
+  position?: string | null
+  locationName?: string | null
+} = {}) {
+  return render(
+    <HrProfileCard
+      employeeId="e1"
+      hireDate={over.hireDate ?? '2021-03-15'}
+      terminationDate={over.terminationDate ?? null}
+      fullName={over.fullName}
+      position={over.position}
+      locationName={over.locationName}
+    />,
+  )
 }
 
 /** The three tiles' values, left to right. */
@@ -59,9 +74,12 @@ describe('what the card says', () => {
     expect(screen.getByText('15.03.2026 – 14.03.2027')).toBeTruthy()
     expect(tileValues(container)).toEqual(['5 il 9 ay 15 gün', '6-cı il', 'Məlum deyil'])
     expect(screen.getByText('Məlum deyil').closest('.hrp-tile')!.className).toContain('is-warn')
-    expect(screen.getByText(/29\.12\.2026 tarixinə hesablanır/)).toBeTruthy()
-    // The two lengths are never added up, and the calendar time is not the leave's service.
+    expect(screen.getByText('29.12.2026 tarixinə')).toBeTruthy()
+    // The two lengths are never added up, and the calendar time is not the leave's service — said under
+    // «Necə hesablanır?», folded, rather than as a paragraph read on every visit.
     expect(screen.getByText(/toplanmır/).textContent).toMatch(/məzuniyyət hüququ verən staj deyil/)
+    expect(screen.getByText(/toplanmır/).closest('details')!.open).toBe(false)
+    expect(screen.getByText('Necə hesablanır?')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Əvvəlki stajı daxil et' })).toBeTruthy()
   })
 
@@ -96,9 +114,20 @@ describe('what the card says', () => {
       state: 'NoHireDate', timeAtCompany: null, workYear: null, gaps: ['HireDate', 'PriorService'],
     })))
     const { container } = renderCard({ hireDate: null })
-    expect(await screen.findByText('İşə qəbul tarixi yazılmayıb — hesablanmır')).toBeTruthy()
+    expect(await screen.findByText('İşə qəbul tarixi yoxdur')).toBeTruthy()
     expect(tileValues(container)).toEqual(['—', '—', 'Məlum deyil'])
     expect(screen.getByText('Hesablanmır')).toBeTruthy()
+    // Not a second amber warning: «Əmək müddəti» right above already says it, next to the field that fixes it.
+    expect(screen.getByText('İşə qəbul tarixi yoxdur').closest('.hrp-tile')!.className).not.toContain('is-warn')
+  })
+
+  it('dates that contradict each other are this card’s own warning', async () => {
+    api.getHrCard.mockResolvedValue(ok(card({
+      state: 'DatesInconsistent', timeAtCompany: null, workYear: null, gaps: ['Dates', 'PriorService'],
+    })))
+    renderCard({ hireDate: '2025-06-01', terminationDate: '2025-01-31' })
+    const note = await screen.findByText(/tarixləri yoxlayın/)
+    expect(note.closest('.hrp-tile')!.className).toContain('is-warn')
   })
 
   it('a switched-off module: the card is not there at all', async () => {
@@ -145,6 +174,17 @@ describe('entering prior service', () => {
   async function openForm(name = 'Əvvəlki stajı daxil et') {
     fireEvent.click(await screen.findByRole('button', { name }))
   }
+
+  it('the form says whose record it is, and the keyboard lands on its first field and back on the button', async () => {
+    renderCard({ fullName: 'Məmmədova Aysel', position: 'Mühasib', locationName: 'Baş ofis' })
+    await openForm()
+    const form = screen.getByRole('group', { name: 'Əvvəlki iş stajını daxil et' })
+    expect(form.querySelector('.hrp-form-who')!.textContent).toBe('Məmmədova AyselMühasib · Baş ofis')
+    expect(document.activeElement).toBe(screen.getByLabelText('İl'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ləğv et' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Əvvəlki stajı daxil et' }))
+  })
 
   it('asks for a reason, then saves the figures with the version the card was read at', async () => {
     api.setPriorService.mockResolvedValue(ok(card({
@@ -285,24 +325,74 @@ describe('the history', () => {
     ...over,
   })
 
-  it('newest first as the server sends it, support named as support, folded after three', async () => {
+  it('the newest change first and on its own, support named as support, the rest one tap away', async () => {
+    // Sent out of order on purpose: the card puts the newest first itself.
     api.getHrHistory.mockResolvedValue(ok([
-      item({ atUtc: '2026-12-29T09:15:00Z', byName: 'Admin Əliyev', bySupport: true, from: EMAS, to: null, reason: 'Səhv işçi' }),
       item({}),
-      item({ atUtc: '2026-12-28T08:00:00Z', from: { years: 1, months: 0, days: 0, source: 'OtherDocument' }, to: null }),
       item({ atUtc: '2026-12-27T08:00:00Z', from: null, to: { years: 1, months: 0, days: 0, source: 'OtherDocument' } }),
+      item({ atUtc: '2026-12-29T09:15:00Z', byName: 'Admin Əliyev', bySupport: true, from: EMAS, to: null, reason: 'Səhv işçi' }),
+      item({ atUtc: '2026-12-28T08:00:00Z', from: { years: 1, months: 0, days: 0, source: 'OtherDocument' }, to: null }),
     ]))
     const { container } = renderCard()
     await screen.findByText('Dəyişiklik tarixçəsi')
     const rows = () => [...container.querySelectorAll('.hrp-hist li')]
-    expect(rows()).toHaveLength(3)
+    expect(rows()).toHaveLength(1)
     expect(rows()[0].textContent).toContain('29.12.2026 13:15 · Dəstək xidməti')
     expect(rows()[0].textContent).toContain('Əvvəlki iş stajı: 3 il 2 ay 10 gün (ƏMAS çıxarışı) → Məlum deyil')
     expect(rows()[0].textContent).toContain('Səbəb: Səhv işçi')
-    expect(rows()[1].textContent).toContain('29.12.2026 12:00 · Admin Əliyev')
-    expect(rows()[1].textContent).toContain('Əvvəlki iş stajı: Məlum deyil → 3 il 2 ay 10 gün (ƏMAS çıxarışı)')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hamısını göstər (4)' }))
+    const more = screen.getByRole('button', { name: 'Əvvəlki dəyişikliklər (3)' })
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(more)
     expect(rows()).toHaveLength(4)
+    expect(rows().map((r) => r.querySelector('.hrp-hist-m')!.textContent!.slice(0, 16))).toEqual([
+      '29.12.2026 13:15', '29.12.2026 12:00', '28.12.2026 12:00', '27.12.2026 12:00',
+    ])
+    expect(rows()[1].textContent).toContain('Əvvəlki iş stajı: Məlum deyil → 3 il 2 ay 10 gün (ƏMAS çıxarışı)')
+    const less = screen.getByRole('button', { name: 'Əvvəlki dəyişiklikləri gizlət' })
+    expect(less.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(less)
+    expect(rows()).toHaveLength(1)
+  })
+
+  it('a single change has nothing to fold', async () => {
+    api.getHrHistory.mockResolvedValue(ok([item({})]))
+    const { container } = renderCard()
+    await screen.findByText('Dəyişiklik tarixçəsi')
+    expect(container.querySelectorAll('.hrp-hist li')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Əvvəlki dəyişikliklər/ })).toBeNull()
+  })
+})
+
+describe('arriving from the HR list', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('…#hr-prior opens the form on its first field when nothing is entered yet', async () => {
+    window.history.replaceState(null, '', '/admin/employees/e1#hr-prior')
+    renderCard({ fullName: 'Məmmədova Aysel', locationName: 'Baş ofis' })
+    const form = await screen.findByRole('group', { name: 'Əvvəlki iş stajını daxil et' })
+    expect(form.querySelector('.hrp-form-who')!.textContent).toBe('Məmmədova AyselBaş ofis')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('İl')))
+  })
+
+  it('…#hr-prior only shows the card to somebody who may not change it, or when it is already entered', async () => {
+    window.history.replaceState(null, '', '/admin/employees/e1#hr-prior')
+    api.getHrCard.mockResolvedValue(ok(card({ isSelf: true, canEdit: false })))
+    renderCard()
+    await screen.findByText(/Öz HR məlumatlarınızı dəyişə bilməzsiniz/)
+    expect(screen.queryByRole('group', { name: /Əvvəlki iş stajını/ })).toBeNull()
+    cleanup()
+
+    api.getHrCard.mockResolvedValue(ok(card({ priorService: EMAS, gaps: [] })))
+    renderCard()
+    await screen.findByText('3 il 2 ay 10 gün')
+    expect(screen.queryByRole('group', { name: /Əvvəlki iş stajını/ })).toBeNull()
+  })
+
+  it('…#hr does not open the form', async () => {
+    window.history.replaceState(null, '', '/admin/employees/e1#hr')
+    renderCard()
+    await screen.findByText('5 il 9 ay 15 gün')
+    expect(screen.queryByRole('group', { name: /Əvvəlki iş stajını/ })).toBeNull()
   })
 })

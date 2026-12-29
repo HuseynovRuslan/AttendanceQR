@@ -8,8 +8,12 @@ import {
   type HrListRow,
   type HrStatusFilter,
 } from '../../api/hr'
-import { IconChevronLeft, IconChevronRight, IconSearch, IconUsers, IconX } from '../../components/icons'
+import type { MyAccess } from '../../api/me'
+import { useAccess } from '../../auth/AccessContext'
+import { useAuth } from '../../auth/AuthContext'
+import { IconChevronLeft, IconChevronRight, IconPencil, IconSearch, IconUsers, IconX } from '../../components/icons'
 import { fmtDate } from '../../lib/format'
+import type { Role } from '../../lib/jwt'
 import {
   fmtPrior,
   fmtRange,
@@ -19,14 +23,42 @@ import {
   PRIOR_SOURCE_LABEL,
   STATE_LABEL,
 } from '../../lib/serviceLength'
+import { HrHowCounted } from './HrHowCounted'
 
 const PAGE_SIZE = 25
+
+/** The three figures over the list, each a filter. The tone says how much a gap costs: a missing hire date moves the
+ *  payroll (clay), the rest is still to be filled in (amber). */
+const GAP_CARDS: { key: HrGapFilter | null; label: string; tone: string }[] = [
+  { key: null, label: 'Hamısı', tone: 'slate' },
+  { key: 'noHireDate', label: 'İşə qəbul tarixi yoxdur', tone: 'clay' },
+  { key: 'incomplete', label: 'Məlumatı natamam', tone: 'amber' },
+]
 
 const STATUS: { key: HrStatusFilter; label: string }[] = [
   { key: 'active', label: 'Aktiv' },
   { key: 'inactive', label: 'Deaktiv' },
   { key: 'all', label: 'Hamısı' },
 ]
+
+/**
+ * What the list may offer to fill in, asked the way the server asks it: a pencil on a value whose save would be
+ * refused is a promise the card then breaks. Drawing only — the server still decides every save on its own.
+ *
+ * Prior service is written by PUT …/prior-service: «hr.profile.manage» company-wide, and never on one's own card (the
+ * owner's decision 4). The hire and leaving dates by PUT …/employment-dates: «employees.update» company-wide, the
+ * profile's own rule for its dates card. Outside Enforced (Legacy, Shadow) both are the Admin role's.
+ */
+function hrListRights(role: Role | null, me: string | null, access: MyAccess | null) {
+  const held = (key: string) => (access?.mode === 'Enforced'
+    ? access.permissions.some((p) => p.key === key && p.company)
+    : role === 'Admin')
+  const prior = held('hr.profile.manage')
+  return {
+    prior: (employeeId: string) => prior && employeeId !== me,
+    dates: held('employees.update'),
+  }
+}
 
 /**
  * «HR məlumatları» — the company's people with what their HR card says (HR Faza 1A): the time at the company, the work
@@ -53,6 +85,9 @@ export function HrProfilesPage() {
   const [refused, setRefused] = useState<'feature' | 'forbidden' | null>(null)
   const [branches, setBranches] = useState<LocationDto[]>([])
   const [reload, setReload] = useState(0)
+  const { role, employeeId: me } = useAuth()
+  const { access } = useAccess()
+  const may = hrListRights(role, me, access)
 
   /** One change of filter: the rest kept, back to the first page. */
   function setFilter(key: string, value: string | null, keepPage = false) {
@@ -110,11 +145,10 @@ export function HrProfilesPage() {
   const first = list && list.total > 0 ? (page - 1) * PAGE_SIZE + 1 : 0
   const last = list ? Math.min(list.total, page * PAGE_SIZE) : 0
 
-  const gapTabs = useMemo(() => [
-    { key: null, label: 'Hamısı', n: list?.counts.all },
-    { key: 'noHireDate' as const, label: 'İşə qəbul tarixi yoxdur', n: list?.counts.noHireDate },
-    { key: 'incomplete' as const, label: 'Məlumatı natamam', n: list?.counts.incomplete },
-  ], [list])
+  const counts = list?.counts
+  const countOf = useMemo(() => (key: HrGapFilter | null) =>
+    !counts ? undefined : key === 'noHireDate' ? counts.noHireDate : key === 'incomplete' ? counts.incomplete : counts.all,
+  [counts])
 
   if (refused) {
     return (
@@ -142,11 +176,33 @@ export function HrProfilesPage() {
         <div>
           <h1 className="att-title" id="hrp-list-title">HR məlumatları</h1>
           <p className="hrp-sub">
-            Şirkətdəki müddət işə qəbul və işdən çıxma tarixlərindən hesablanır
-            {list ? ` (${fmtDate(list.asOf)} tarixinə)` : ''}. Bu, təqvim müddətidir — məzuniyyət hüququ verən staj
-            deyil və əvvəlki iş stajı ilə toplanmır.
+            Hər işçinin şirkətdə müddəti, iş ili və əvvəlki iş stajı{list ? `, ${fmtDate(list.asOf)} tarixinə` : ''}.
           </p>
+          <HrHowCounted />
         </div>
+      </div>
+
+      {/* The counts are the filter: one tap shows who is missing what, a second tap on the same card shows everybody
+          again. Drawn before the first answer too, so the page does not jump when the figures arrive. */}
+      <div className="hrs-strip hrp-kpis" role="group" aria-label="Məlumatın tamlığı">
+        {GAP_CARDS.map((c) => {
+          const n = countOf(c.key)
+          const on = (gap ?? null) === c.key
+          return (
+            <button
+              key={c.key ?? 'all'}
+              type="button"
+              className={`hrs-kpi hrs-t-${c.tone}`}
+              aria-pressed={on}
+              onClick={() => setFilter('gap', on ? null : c.key)}
+            >
+              <span className="hrs-kpi-v">
+                {n ?? <span className="hrs-sk hrp-kpi-sk" aria-hidden="true" />}
+              </span>
+              <span className="hrs-kpi-l"><i className="hrs-dot" aria-hidden="true" />{c.label}</span>
+            </button>
+          )
+        })}
       </div>
 
       <section className="hrs-box" aria-labelledby="hrp-list-title">
@@ -182,22 +238,6 @@ export function HrProfilesPage() {
             ))}
           </div>
         </div>
-        <div className="hrs-tools hrp-gaps">
-          <div className="hrs-seg" role="group" aria-label="Məlumatın tamlığı">
-            {gapTabs.map((t) => (
-              <button
-                key={t.key ?? 'all'}
-                type="button"
-                aria-pressed={(gap ?? null) === t.key}
-                onClick={() => setFilter('gap', t.key)}
-              >
-                {t.label}
-                {t.n !== undefined && <span className="hrp-n">{t.n}</span>}
-              </button>
-            ))}
-          </div>
-        </div>
-
         {failed && (
           <div className="hrp-fail">
             <div className="fb fb-err" role="alert">
@@ -243,7 +283,9 @@ export function HrProfilesPage() {
               <span>Əvvəlki iş stajı</span>
             </div>
             <ul className="hrp-list">
-              {list.items.map((row) => <Row key={row.id} row={row} />)}
+              {list.items.map((row) => (
+                <Row key={row.id} row={row} mayDates={may.dates} mayPrior={may.prior(row.id)} own={row.id === me} />
+              ))}
             </ul>
           </div>
         )}
@@ -281,20 +323,24 @@ export function HrProfilesPage() {
   )
 }
 
-function Row({ row }: { row: HrListRow }) {
+/**
+ * One person. A missing value is said once, in its own column — as the link that goes and fills it in where the
+ * viewer may (hrListRights), as plain text where they may not: no pencil on a field whose save would be refused.
+ */
+function Row({ row, mayDates, mayPrior, own }: { row: HrListRow; mayDates: boolean; mayPrior: boolean; own: boolean }) {
+  // Only what no column says over the row: the account and the employment state.
   const tags: { text: string; tone: string }[] = []
   if (!row.isActive) tags.push({ text: 'Deaktiv hesab', tone: 'slate' })
   const state = STATE_LABEL[row.state]
   if (state) tags.push({ text: state, tone: row.state === 'Left' ? 'slate' : 'blue' })
-  // Prior service has its own column, which says «Məlum deyil»; the tags carry only what the columns cannot.
-  for (const g of row.gaps) if (g !== 'PriorService') tags.push({ text: GAP_LABEL[g], tone: 'amber' })
 
+  const card = `/admin/employees/${row.id}`
   const year = row.workYear
   return (
     <li className="hrp-row">
       <div className="hrp-who">
         <div className="hrs-name">
-          <Link className="hrs-lnk" to={`/admin/employees/${row.id}#hr`}>{row.fullName}</Link>
+          <Link className="hrs-lnk" to={`${card}#hr`}>{row.fullName}</Link>
         </div>
         <div className="hrs-meta">
           {row.position ?? 'Vəzifə yazılmayıb'}
@@ -308,10 +354,18 @@ function Row({ row }: { row: HrListRow }) {
       </div>
       <Cell cls="loc" k="Filial">{row.locationName ?? <span className="hrs-none">—</span>}</Cell>
       <Cell cls="hire" k="İşə qəbul">
-        {row.hireDate ? fmtDate(row.hireDate) : <span className="hrp-miss">Yoxdur</span>}
+        {row.hireDate
+          ? fmtDate(row.hireDate)
+          : mayDates
+            ? <FixLink to={`${card}#employment`} text="Yoxdur" what={`${row.fullName}: işə qəbul tarixini yaz`} />
+            : <span className="hrp-miss">Yoxdur</span>}
       </Cell>
       <Cell cls="time" k="Şirkətdə müddət">
-        {row.timeAtCompany ? (
+        {row.gaps.includes('Dates') ? (
+          mayDates
+            ? <FixLink to={`${card}#employment`} text={GAP_LABEL.Dates} what={`${row.fullName}: tarixləri yoxla`} />
+            : <span className="hrp-miss">{GAP_LABEL.Dates}</span>
+        ) : row.timeAtCompany ? (
           <>
             {fmtSpan(row.timeAtCompany)}
             {row.state === 'Left' && row.terminationDate && <small>{fmtDate(row.terminationDate)} tarixinədək</small>}
@@ -332,9 +386,31 @@ function Row({ row }: { row: HrListRow }) {
             {fmtPrior(row.priorService)}
             <small>{PRIOR_SOURCE_LABEL[row.priorService.source]}</small>
           </>
-        ) : <span className="hrp-miss">Məlum deyil</span>}
+        ) : mayPrior ? (
+          <FixLink to={`${card}#hr-prior`} text="Məlum deyil" what={`${row.fullName}: əvvəlki iş stajını daxil et`} />
+        ) : (
+          <>
+            <span className="hrp-miss">Məlum deyil</span>
+            {/* Without it the one row with no pencil looks like a fault: one's own card is another admin's to fill. */}
+            {own && <small>Öz kartınız — başqa administrator daxil edir</small>}
+          </>
+        )}
       </Cell>
     </li>
+  )
+}
+
+/**
+ * A missing value that is also the way to fill it in: it opens the card at that very field. Read aloud it names the
+ * person and the job, since a list of «Yoxdur» links would otherwise all sound the same.
+ */
+function FixLink({ to, text, what }: { to: string; text: string; what: string }) {
+  return (
+    <Link className="hrp-fix" to={to}>
+      <span>{text}</span>
+      <IconPencil aria-hidden="true" />
+      <span className="hrp-sr"> — {what}</span>
+    </Link>
   )
 }
 
