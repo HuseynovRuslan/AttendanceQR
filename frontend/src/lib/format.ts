@@ -92,6 +92,22 @@ export function fmtDayMonth(dateOnly: string): string {
 }
 
 /**
+ * A calendar date → "11 fevral 2019", or null when it is not a whole date yet.
+ *
+ * For the line under a date picker. The picker's own face belongs to the browser and the phone: one shows
+ * 11.02.2019, another 02/11/2019 — the 2nd of November to anybody who reads the day first. Said in words it
+ * cannot be read the other way round. Split as text, like fmtDate — the value itself is never touched.
+ */
+export function fmtDateWords(dateOnly: string): string | null {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly)
+  if (!parts) return null
+  const month = AZ_MONTHS[Number(parts[2]) - 1]
+  const day = Number(parts[3])
+  if (!month || day < 1 || day > 31) return null
+  return `${day} ${month} ${parts[1]}`
+}
+
+/**
  * An instant → "DD.MM HH:mm" in the company's timezone.
  *
  * Put together from the company's wall clock rather than asked of `toLocaleString('az-AZ', …)`, for the reason the

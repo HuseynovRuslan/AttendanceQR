@@ -216,6 +216,13 @@ public enum AuditEventType
     // they were shown and the app they gave it in. The latest answer is on the employee; this is the history.
     FaceConsentAnswered = 58,
 
+    // A person's HR card changed (HR Faza 1A, 29.12.2026 — EmployeeHrProfile): their prior service — years, months and
+    // days, and the document it was read from — set, changed or cleared. Written against the person, in the same save as
+    // the change. Reason is JSON (HrProfileAudit): before and after, the reason given, who made it (and the operator
+    // behind a support session) and from where — never a name, a phone number or an identity number.
+    // 60, not 59: 59 is CheckInSettingsChanged on main. Every branch was checked on 29.12.2026; the highest anywhere was 59.
+    EmployeeHrProfileChanged = 60,
+
     // Every value above is stored as a NUMBER (AuditLogs.EventType). Never change one, never reuse one, never fill a gap
     // (28–38 belong to the store-visits branch): a new event takes the next number after the highest. AuditEventTypeNumbersTests
     // and AuditEventTypeTests pin every value, so a clash or a renumbering fails CI instead of mixing two kinds of event in

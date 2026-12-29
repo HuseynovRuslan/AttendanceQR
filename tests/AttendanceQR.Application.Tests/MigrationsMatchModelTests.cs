@@ -54,7 +54,9 @@ public class MigrationsMatchModelTests
         Assert.True(ids.IndexOf("20261208124957_AttendanceReview") < ids.IndexOf("20261208160000_OperatorUnlockCodes"));
         Assert.True(ids.IndexOf("20261208160000_OperatorUnlockCodes") < ids.IndexOf("20261208170000_KeptScans"));
         Assert.True(ids.IndexOf("20261208170000_KeptScans") < ids.IndexOf("20261225080835_FaceConsent"));
-        Assert.Equal("20261225103821_KeptScanPhotoNotCompared", ids[^1]);
+        // HR Faza 1A (29.12.2026): the HR card's table, after all of them.
+        Assert.True(ids.IndexOf("20261225103821_KeptScanPhotoNotCompared") < ids.IndexOf("20261229115314_AddEmployeeHrProfiles"));
+        Assert.Equal("20261229115314_AddEmployeeHrProfiles", ids[^1]);
     }
 
     /// <summary>
@@ -71,6 +73,7 @@ public class MigrationsMatchModelTests
     [InlineData("20261208170000_KeptScans", new[] { "CreateIndex", "CreateTable" })]
     [InlineData("20261225080835_FaceConsent", new[] { "AddColumn" })]
     [InlineData("20261225103821_KeptScanPhotoNotCompared", new[] { "AddColumn" })]
+    [InlineData("20261229115314_AddEmployeeHrProfiles", new[] { "CreateIndex", "CreateTable" })]
     public void The_migrations_of_this_phase_only_add(string migration, string[] expected)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

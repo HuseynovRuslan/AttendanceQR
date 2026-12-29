@@ -403,3 +403,49 @@ describe('an opt-in module in the menu', () => {
     expect(visits.count).not.toHaveBeenCalled()
   })
 })
+
+describe('the HR module in the menu (HR Faza 1A)', () => {
+  const HR = ['hr.profile.view', 'hr.profile.manage']
+  const hrLink = (container: HTMLElement) => container.querySelector('.sidebar-nav a.nav-item[href="/admin/hr"]')
+
+  it('stays out of the menu while the company does not have it — even for the company administrator', async () => {
+    const { container } = await renderPanel('Admin', access('Admin', [...ALL, ...HR], 'Şirkət administratoru', 'company_admin', [B1, B2], 'Company'))
+    await waitFor(() => expect(sidebar(container).links).toContain('Abunəlik'))
+    expect(hrLink(container)).toBeNull()
+    // Nor on «Mənim sahəm»: no link to the page anywhere. (The rights the role carries are still listed there, under
+    // their own group — a role holds them whether or not the company has the module.)
+    expect(container.querySelectorAll('a[href="/admin/hr"]')).toHaveLength(0)
+    expect(screen.queryByRole('link', { name: 'HR məlumatları' })).toBeNull()
+  })
+
+  it('switched on: the admin gets the row under the people, a branch manager does not', async () => {
+    state.features = ['hr_leave']
+    const admin = await renderPanel('Admin', access('Admin', [...ALL, ...HR], 'Şirkət administratoru', 'company_admin', [B1, B2], 'Company'))
+    await waitFor(() => expect(hrLink(admin.container)?.textContent).toBe('HR məlumatları'))
+    const { links } = sidebar(admin.container)
+    expect(links.indexOf('HR məlumatları')).toBe(links.indexOf('İşçilər') + 1)
+    cleanup()
+
+    const manager = await renderPanel('Manager', access('Manager', LEGACY_MANAGER, 'Filial meneceri (köhnə qayda)', 'legacy_manager', [B1]))
+    await waitFor(() => expect(sidebar(manager.container).links).toContain('İşçilər'))
+    expect(hrLink(manager.container)).toBeNull()
+    expect(sidebar(manager.container).later).not.toContain('HR məlumatları')
+  })
+
+  it('switched on in Enforced: the Company administrator only — not somebody else holding the HR right', async () => {
+    state.features = ['hr_leave']
+    const enforced = (a: MyAccess): MyAccess => ({ ...a, mode: 'Enforced' })
+    const admin = await renderPanel('Admin', enforced(access('Admin', [...ALL, ...HR], 'Şirkət administratoru', 'company_admin', [B1, B2], 'Company')))
+    await waitFor(() => expect(hrLink(admin.container)).not.toBeNull())
+    cleanup()
+
+    // A company-wide role that somehow carries the HR right but is not the Company administrator: the server keeps the
+    // endpoints to that role, so the menu does not offer a page that would refuse.
+    const other = await renderPanel('Admin', enforced({
+      ...access('Admin', [...TIMEKEEPER, ...HR], 'Tabelçi', 'timekeeper', [B1, B2], 'Company'),
+      companyAdmin: false,
+    }))
+    await waitFor(() => expect(sidebar(other.container).links.length).toBeGreaterThan(0))
+    expect(hrLink(other.container)).toBeNull()
+  })
+})

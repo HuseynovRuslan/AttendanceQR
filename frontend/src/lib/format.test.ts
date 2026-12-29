@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  fmtDate, fmtDateOfInstant, fmtDateTime, fmtDayMonth, fmtDuration, fmtHM, fmtPhone, fmtShortDate, fmtTime,
-  minutesBetween, fmtLongDate,
+  fmtDate, fmtDateOfInstant, fmtDateTime, fmtDateWords, fmtDayMonth, fmtDuration, fmtHM, fmtPhone, fmtShortDate,
+  fmtTime, minutesBetween, fmtLongDate,
 } from './format'
 
 // These are shared by fifteen screens now, so a mistake here is a mistake everywhere. The cases that
@@ -51,6 +51,26 @@ describe('fmtDayMonth', () => {
   it('covers every month', () => {
     expect(fmtDayMonth('2026-01-31')).toBe('31 yanvar')
     expect(fmtDayMonth('2026-12-01')).toBe('1 dekabr')
+  })
+})
+
+describe('fmtDateWords', () => {
+  it('says a date picker value in words, with the year', () => {
+    expect(fmtDateWords('2019-02-11')).toBe('11 fevral 2019')
+    expect(fmtDateWords('2024-03-01')).toBe('1 mart 2024')
+    expect(fmtDateWords('2026-12-31')).toBe('31 dekabr 2026')
+  })
+
+  it('is split as text — the last day of a year stays in that year, whatever the device clock', () => {
+    expect(fmtDateWords('2025-12-31')).toBe('31 dekabr 2025')
+    expect(fmtDateWords('2026-01-01')).toBe('1 yanvar 2026')
+  })
+
+  it('says nothing for an empty or half-typed picker', () => {
+    expect(fmtDateWords('')).toBeNull()
+    expect(fmtDateWords('2019-02')).toBeNull()
+    expect(fmtDateWords('2019-13-01')).toBeNull()
+    expect(fmtDateWords('2019-02-00')).toBeNull()
   })
 })
 

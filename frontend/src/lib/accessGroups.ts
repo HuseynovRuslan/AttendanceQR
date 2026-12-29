@@ -11,6 +11,7 @@ export interface PermissionGroup {
 const GROUPS: { title: string; prefixes: string[] }[] = [
   { title: 'Panel və davamiyyət', prefixes: ['dashboard', 'attendance'] },
   { title: 'İşçilər', prefixes: ['employees'] },
+  { title: 'HR məlumatları', prefixes: ['hr'] },
   { title: 'Telefonlar', prefixes: ['devices'] },
   { title: 'Səyyar iş və giriş qaydaları', prefixes: ['field_checkin', 'checkin_rules', 'field_visits'] },
   { title: 'Məzuniyyət', prefixes: ['leaves'] },

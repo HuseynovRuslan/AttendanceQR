@@ -28,7 +28,7 @@ namespace AttendanceQR.Application.Tests;
 public class CompanyFeatureFlagsTests
 {
     private static readonly string[] OptInKeys =
-        [TenantFeatures.SiteVisits, TenantFeatures.HourlyLeave, TenantFeatures.ExitFaceCheck];
+        [TenantFeatures.SiteVisits, TenantFeatures.HourlyLeave, TenantFeatures.ExitFaceCheck, TenantFeatures.HrLeave];
 
     // ---- the resolver -------------------------------------------------------------------------------------------
 
@@ -184,11 +184,11 @@ public class CompanyFeatureFlagsTests
         using var h = new ConsoleRig();
         foreach (var key in OptInKeys)
             await h.Controller.SetFeature(h.CustomerId, key, new TenantFeatureRequest(true));
-        Assert.Equal("site_visits,hourly_leave,exit_face_check", h.Customer().EnabledFeatures);
+        Assert.Equal("site_visits,hourly_leave,exit_face_check,hr_leave", h.Customer().EnabledFeatures);
 
         await h.Controller.SetFeature(h.CustomerId, TenantFeatures.HourlyLeave, new TenantFeatureRequest(false));
-        Assert.Equal("site_visits,exit_face_check", h.Customer().EnabledFeatures);
-        Assert.Equal(4, h.CompanyAudit().Count);
+        Assert.Equal("site_visits,exit_face_check,hr_leave", h.Customer().EnabledFeatures);
+        Assert.Equal(OptInKeys.Length + 1, h.CompanyAudit().Count);
         Assert.Contains(h.CompanyAudit(), r => r.Reason!.Contains("Saatlıq icazə: bağlandı"));
         // The opt-out list is not touched by any of it.
         Assert.Null(h.Customer().DisabledFeatures);

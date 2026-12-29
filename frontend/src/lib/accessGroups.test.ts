@@ -17,6 +17,12 @@ describe('groupPermissions', () => {
     expect(groups[0].keys).toEqual(['attendance.view', 'dashboard.view'])
   })
 
+  it('gives the HR card\'s two rights their own group, right after the people', () => {
+    const groups = groupPermissions(['hr.profile.manage', 'employees.view', 'hr.profile.view', 'devices.view'])
+    expect(groups.map((g) => g.title)).toEqual(['İşçilər', 'HR məlumatları', 'Telefonlar'])
+    expect(groups[1].keys).toEqual(['hr.profile.manage', 'hr.profile.view'])
+  })
+
   it('never drops a key it does not know — it goes to «Digər»', () => {
     const groups = groupPermissions(['attendance.view', 'future.thing'])
     expect(groups[groups.length - 1]).toEqual({ title: 'Digər', keys: ['future.thing'] })

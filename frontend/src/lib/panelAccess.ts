@@ -83,6 +83,11 @@ export const PANEL_PAGES: PanelPage[] = [
   // The headline gap: a manager could not open one of their own people's cards at all. Served by
   // GET /api/manager/employees/{id}, which carries no salary and no role.
   { path: 'employees/:id', label: 'İşçi profili', menu: false, roles: BOTH, perms: ['employees.view'] },
+  // The HR card's list (HR Faza 1A): the time at the company, the work year and the prior service. The company
+  // administrator's alone, in every mode: it is the company-wide shape of the staff file, and the server keeps its
+  // endpoints to the Company administrator role. Only companies with the HR module switched on see the row
+  // (AdminLayout); the server refuses the rest ([RequireFeature]).
+  { path: 'hr', label: 'HR məlumatları', roles: ADMIN, perms: ['hr.profile.view'] },
   // Open to a manager now that the page reads the register through their own endpoints — their
   // branches, plain staff, and the leave rows that belong to them. It was ADMIN because a 403 here
   // renders as "Qeyd yoxdur", a confident empty register rather than an error, and this is the

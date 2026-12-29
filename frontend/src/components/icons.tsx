@@ -458,3 +458,14 @@ export const IconThermometer = (p: SVGProps<SVGSVGElement>) => (
     <path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z" />
   </svg>
 )
+
+/** An identity card — the HR card's place in the menu: a person's file, as opposed to the staff list (IconUsers). */
+export const IconIdCard = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base} {...p}>
+    <rect x="2" y="5" width="20" height="14" rx="2" />
+    <circle cx="9" cy="11" r="2" />
+    <path d="M6.17 15a3 3 0 0 1 5.66 0" />
+    <path d="M15 10h3" />
+    <path d="M15 14h3" />
+  </svg>
+)
