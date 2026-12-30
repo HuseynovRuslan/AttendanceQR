@@ -3,7 +3,8 @@ using ClosedXML.Excel;
 namespace AttendanceQR.Api;
 
 /// <summary>
-/// One month of «Ödənişlər» as a workbook — «Hesabatı çıxar».
+/// One month of «Ödənişlər» as a workbook — «Excel», for whoever counts on; the page to hand over is
+/// <see cref="BillingReportHtml"/>.
 ///
 /// Pure, like <see cref="TenantListSheet"/>, so the file can be tested without a database. It prints the figures the
 /// screen shows (the rows come from the same method), with the same four totals on top, and says in its second line
@@ -29,7 +30,7 @@ public static class BillingSheet
         string? Note,
         bool Exempt = false);
 
-    private static readonly string[] Months =
+    internal static readonly string[] Months =
     [
         "Yanvar", "Fevral", "Mart", "Aprel", "May", "İyun",
         "İyul", "Avqust", "Sentyabr", "Oktyabr", "Noyabr", "Dekabr",

@@ -12,6 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The typefaces of the billing report (BillingReportHtml): the PDF is printed offline. -->
+    <EmbeddedResource Include="Fonts\*.woff2" LogicalName="Fonts.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- So a test can compile the real roster query against the real Npgsql provider. See
          EmployeeListQueryTranslationTests: the rest of the suite runs on EF Core InMemory, which
          happily executes LINQ that Postgres cannot translate at all. -->

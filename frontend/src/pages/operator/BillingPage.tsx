@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  NON_PAYING_PLAN, downloadBillingExport, getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
+  NON_PAYING_PLAN, downloadBillingReport, getBilling, markBilling, setBillingPackage, type BillingPackage, type BillingResponse, type BillingRow,
 } from '../../api/admin'
 import { ConsoleToolbar, EmptyState, TableSkeleton, TenantAvatar, matches, useTableSort } from './console'
 import { parseMoney, formatMoney as money, moneyInputFilter, MONEY_MAX } from '../../lib/money'
@@ -43,7 +43,7 @@ export function BillingPage() {
   // The «Fərdi qiymət» amount being typed for one company — typed in its row, saved with «Saxla».
   const [fixedEdit, setFixedEdit] = useState<{ id: string; value: string } | null>(null)
   const canBill = useCan('Billing')
-  const [exporting, setExporting] = useState(false)
+  const [exporting, setExporting] = useState<'pdf' | 'xlsx' | null>(null)
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState('all')
   // Biggest invoice first: the money is what this page is read for.
@@ -158,19 +158,24 @@ export function BillingPage() {
   }, [data, query, only, sortKey, sortDir])
 
   // One press, no questions: the month on the screen. When the list is narrowed (a search, «Gözləyir»), the file is
-  // the same narrowed list — and says so in its own second line.
+  // the same narrowed list — and says so in its own second line. «Hesabatı çıxar» is the page for management (PDF);
+  // «Excel» is the same rows to count on with.
   const narrowed = only !== 'all' || query.trim() !== ''
-  async function exportMonth() {
-    setExporting(true); setError(null)
+  async function exportMonth(format: 'pdf' | 'xlsx') {
+    setExporting(format); setError(null)
     try {
-      const ok = await downloadBillingExport(year, month, narrowed ? shown.map((r) => r.tenantId) : undefined)
+      const ok = await downloadBillingReport(format, year, month, narrowed ? shown.map((r) => r.tenantId) : undefined)
       if (!ok) setError('Hesabat hazırlanmadı')
     } catch {
       setError('Hesabat hazırlanmadı — internet bağlantısını yoxlayın')
     } finally {
-      setExporting(false)
+      setExporting(null)
     }
   }
+
+  const exportWhat = narrowed
+    ? 'Siyahıda görünən şirkətlərin hesabatını'
+    : `${MONTHS_AZ[month - 1]} ${year} hesabatını`
 
   const FILTERS = [
     { key: 'all', label: 'Hamısı', count: data?.rows.length ?? 0 },
@@ -215,14 +220,21 @@ export function BillingPage() {
           <button
             type="button"
             className="opx-btn icon-left"
-            disabled={exporting || loading || shown.length === 0}
-            onClick={() => void exportMonth()}
-            title={narrowed
-              ? 'Siyahıda görünən şirkətlərin hesabatını Excel faylı kimi yüklə'
-              : `${MONTHS_AZ[month - 1]} ${year} hesabatını Excel faylı kimi yüklə`}
+            disabled={exporting !== null || loading || shown.length === 0}
+            onClick={() => void exportMonth('pdf')}
+            title={`${exportWhat} PDF kimi yüklə`}
           >
             <Icon name="download" />
-            {exporting ? 'Hazırlanır…' : 'Hesabatı çıxar'}
+            {exporting === 'pdf' ? 'Hazırlanır…' : 'Hesabatı çıxar'}
+          </button>
+          <button
+            type="button"
+            className="opx-btn"
+            disabled={exporting !== null || loading || shown.length === 0}
+            onClick={() => void exportMonth('xlsx')}
+            title={`${exportWhat} Excel faylı kimi yüklə`}
+          >
+            {exporting === 'xlsx' ? 'Hazırlanır…' : 'Excel'}
           </button>
         </ConsoleToolbar>
         <table className="tbl">

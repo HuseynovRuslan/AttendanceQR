@@ -1,4 +1,5 @@
 using AttendanceQR.Api.Contracts;
+using AttendanceQR.Api.DailyReport;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Entities;
 using AttendanceQR.Infrastructure.Persistence;
@@ -87,13 +88,43 @@ public partial class SuperAdminController
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotSuperAdmin" });
 
         var (y, m) = BillingPeriod(year, month);
+        var (rows, isSelection, today) = await BillingReportRowsAsync(y, m, ids, HttpContext.RequestAborted);
+
+        return File(
+            BillingSheet.Build(y, m, rows, isSelection, today),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"odenisler_{y}-{m:D2}.xlsx");
+    }
+
+    // GET /api/super/billing/report?year=&month=&ids=a,b — the same rows as an A4 page (PDF) to hand to management.
+    [HttpGet("billing/report")]
+    public async Task<IActionResult> BillingReport(
+        [FromServices] IPdfRenderer pdf, [FromQuery] int? year, [FromQuery] int? month, [FromQuery] string? ids = null)
+    {
+        if (!await CanAsync(OperatorPermission.ViewBusiness, HttpContext.RequestAborted))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "NotSuperAdmin" });
+
+        var (y, m) = BillingPeriod(year, month);
+        var (rows, isSelection, today) = await BillingReportRowsAsync(y, m, ids, HttpContext.RequestAborted);
+
+        return File(
+            await pdf.RenderAsync(BillingReportHtml.Render(y, m, rows, isSelection, today), HttpContext.RequestAborted),
+            "application/pdf",
+            $"QRLog-odenisler-{y}-{m:D2}.pdf");
+    }
+
+    /// <summary>The month's rows as both files print them, the largest bill first: every company, or the ones the
+    /// screen is narrowed to.</summary>
+    private async Task<(List<BillingSheet.Row> Rows, bool IsSelection, DateOnly Today)> BillingReportRowsAsync(
+        int y, int m, string? ids, CancellationToken ct)
+    {
         var wanted = (ids ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(x => Guid.TryParse(x, out var g) ? g : (Guid?)null)
             .OfType<Guid>()
             .ToHashSet();
 
-        var lines = await BillingLinesAsync(y, m, HttpContext.RequestAborted);
+        var lines = await BillingLinesAsync(y, m, ct);
         if (wanted.Count > 0)
             lines = lines.Where(l => wanted.Contains(l.TenantId)).ToList();
 
@@ -101,18 +132,15 @@ public partial class SuperAdminController
         DateOnly LocalDay(DateTime utc) =>
             DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz));
 
-        var bytes = BillingSheet.Build(y, m,
-            lines.OrderByDescending(l => l.Amount).ThenBy(l => l.DisplayName).Select(l => new BillingSheet.Row(
+        var rows = lines
+            .OrderByDescending(l => l.Amount).ThenBy(l => l.DisplayName)
+            .Select(l => new BillingSheet.Row(
                 l.DisplayName, l.IsActive,
                 l.PriceOverride is not null ? "Fərdi qiymət" : l.Plan ?? $"Avtomatik ({l.AutoPackage})",
                 l.EmployeeCount, BillingBasis(l), l.Amount, l.IsPaid,
-                l.PaidAtUtc is { } paid ? LocalDay(paid) : null, l.Note, l.Exempt)).ToList(),
-            isSelection: wanted.Count > 0, LocalDay(DateTime.UtcNow));
-
-        return File(
-            bytes,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            $"odenisler_{y}-{m:D2}.xlsx");
+                l.PaidAtUtc is { } paid ? LocalDay(paid) : null, l.Note, l.Exempt))
+            .ToList();
+        return (rows, wanted.Count > 0, LocalDay(DateTime.UtcNow));
     }
 
     /// <summary>Why this amount, in the words of the screen: the sum only for a month still priced live on a package.</summary>
