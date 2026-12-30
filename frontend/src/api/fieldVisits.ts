@@ -164,11 +164,13 @@ export function cancelFieldVisit(id: string) {
  *
  * @param atUtc when they ACTUALLY left, if the admin knows it. Omitted → now, which is only right for
  *   a visit closed the same day: one left open on the 1st and closed on the 4th records three days.
+ * @param reason why — required by the server, like every correction's (the owner's rule of 2026-10-15); it goes
+ *   into the audit lines of the visit and of the poster day the close also closes.
  */
-export function forceCheckOutFieldVisit(id: string, atUtc?: string) {
+export function forceCheckOutFieldVisit(id: string, atUtc: string | undefined, reason: string) {
   return apiRequest<{ id: string; status: string }>(
     `/api/field-visits/${id}/force-checkout`,
-    { method: 'POST', body: { atUtc: atUtc ?? null } },
+    { method: 'POST', body: { atUtc: atUtc ?? null, reason } },
   )
 }
 // getFieldVisitPhotos is GONE with its endpoint: it minted presigned SELFIE urls for the field board.

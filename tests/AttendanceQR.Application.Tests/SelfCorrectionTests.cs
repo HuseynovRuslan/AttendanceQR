@@ -262,6 +262,73 @@ public class SelfCorrectionTests
     }
 
     [Fact]
+    public async Task An_approval_is_judged_again_against_the_day_as_it_is_now()
+    {
+        // DAT-001. The correction was a possible day when it was filed; by the time it is approved the evening has been
+        // written as a stretch of its own, and applying it would put the person in two places from 20:00 to 22:00.
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        await AloneAsync(w);
+        var owner = await OwnerApproverAsync(w);
+        var record = await RecordAsync(w, w.Admin1, At(9), At(18));
+
+        using (var db = Db(w))
+            Assert.IsType<OkObjectResult>(await Desk(db, w.Admin1).SetSelfCorrectionSetting(new SelfCorrectionSettingRequest(true)));
+        using (var db = Db(w))
+            Assert.IsType<AcceptedResult>(await Desk(db, w.Admin1).Update(record, new AdminAttendanceUpdateRequest(null, At(22), "Gec çıxdım")));
+        await RecordAsync(w, w.Admin1, At(20), At(23));
+
+        var waiting = w.Context(AccessWorld.TenantA).AttendanceSelfCorrections.AsNoTracking().Single(c => c.AwaitsApproval);
+        using (var db = Db(w))
+            Assert.Equal(ManualTimeRules.OverlapsAnotherRecord, ErrorOf(await Desk(db, owner, "Employee")
+                .DecideSelfCorrection(waiting.Id, new SelfCorrectionDecisionRequest(true, "Doğrudur"))));
+
+        // Nothing applied and nothing decided: the request still waits, to be rejected or filed again with the real time.
+        using var check = w.Context(AccessWorld.TenantA);
+        Assert.Equal(At(18), check.AttendanceRecords.AsNoTracking().Single(r => r.Id == record).CheckOutAtUtc);
+        Assert.DoesNotContain(check.AttendanceSelfCorrections.AsNoTracking().ToList(), c => c.DecisionForId == waiting.Id);
+        Assert.DoesNotContain(check.AuditLogs.AsNoTracking().ToList(), a => a.EventType == AuditEventType.SelfCorrectionDecided);
+    }
+
+    [Fact]
+    public async Task An_undo_filed_before_the_rule_is_not_approved_onto_a_check_in_off_its_day()
+    {
+        // DAT-001. An undo of a check-out waiting since before the rule, on a row whose check-in was typed at 13:00 the day
+        // before. Approved, the next scan would close it 30-odd hours on; refused, nothing applied, and the request waits.
+        using var w = new AccessWorld();
+        await w.ReconcileAndLoadAsync();
+        await AloneAsync(w);
+        var owner = await OwnerApproverAsync(w);
+        var dayBefore = new DateTime(2026, 9, 13, 13, 0, 0, DateTimeKind.Utc);
+        var record = await RecordAsync(w, w.Admin1, dayBefore, At(9));
+
+        using (var db = Db(w))
+            Assert.IsType<OkObjectResult>(await Desk(db, w.Admin1).SetSelfCorrectionSetting(new SelfCorrectionSettingRequest(true)));
+        using (var db = w.Context(AccessWorld.TenantA))
+        {
+            SelfCorrection.Record(db, w.Admin1, record, Day, SelfCorrection.ClearCheckout, dayBefore, At(9), dayBefore, null,
+                "Səhv skan", awaitsApproval: true, ip: null);
+            await db.SaveChangesAsync();
+        }
+        var waiting = w.Context(AccessWorld.TenantA).AttendanceSelfCorrections.AsNoTracking().Single(c => c.AwaitsApproval);
+
+        using (var db = Db(w))
+            Assert.Equal(ManualTimeRules.CheckInOutsideDay, ErrorOf(await Desk(db, owner, "Employee")
+                .DecideSelfCorrection(waiting.Id, new SelfCorrectionDecisionRequest(true, "Doğrudur"))));
+        using (var check = w.Context(AccessWorld.TenantA))
+        {
+            Assert.Equal(At(9), check.AttendanceRecords.AsNoTracking().Single(r => r.Id == record).CheckOutAtUtc);
+            Assert.DoesNotContain(check.AttendanceSelfCorrections.AsNoTracking().ToList(), c => c.DecisionForId == waiting.Id);
+        }
+
+        // Filed today, the same undo is refused at once rather than left to fail at approval.
+        using (var db = Db(w))
+            Assert.Equal(ManualTimeRules.CheckInOutsideDay,
+                ErrorOf(await Desk(db, w.Admin1).ClearCheckOut(record, new AttendanceCorrectionRequest("Yenə"))));
+        Assert.Single(w.Context(AccessWorld.TenantA).AttendanceSelfCorrections.AsNoTracking().Where(c => c.AwaitsApproval));
+    }
+
+    [Fact]
     public async Task The_day_says_öz_düzəlişi_on_the_board_the_tabel_and_the_payroll()
     {
         using var w = new AccessWorld();

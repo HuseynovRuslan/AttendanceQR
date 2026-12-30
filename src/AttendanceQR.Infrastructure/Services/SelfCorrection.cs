@@ -1,3 +1,4 @@
+using System.Globalization;
 using AttendanceQR.Domain;
 using AttendanceQR.Domain.Access;
 using AttendanceQR.Domain.Entities;
@@ -186,8 +187,19 @@ public static class SelfCorrection
         return rows.Select(r => (r.EmployeeId, r.AttendanceDate)).ToHashSet();
     }
 
-    public static string Times(DateTime? checkIn, DateTime? checkOut) =>
-        $"{(checkIn is null ? "—" : checkIn.Value.ToString("HH:mm"))}–{(checkOut is null ? "—" : checkOut.Value.ToString("HH:mm"))} UTC";
+    /// <summary>
+    /// A stretch as the audit line spells it: both ends WITH their dates, and how long it ran. Times of day alone
+    /// («08:00–18:00 UTC → 08:00–18:00 UTC») hid exactly the edit DAT-001 is about — a check-out moved by days reads as
+    /// no change at all.
+    /// </summary>
+    public static string Times(DateTime? checkIn, DateTime? checkOut)
+    {
+        static string At(DateTime? t) => t is DateTime v ? v.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—";
+        var span = checkIn is DateTime i && checkOut is DateTime o && o >= i
+            ? $" ({(int)(o - i).TotalHours}:{(o - i).Minutes:00} saat)"
+            : "";
+        return $"{At(checkIn)}–{At(checkOut)} UTC{span}";
+    }
 
     private static string Cap(string text) => SafeText.Truncate(text, 1000);
 }
