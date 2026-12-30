@@ -20,6 +20,11 @@ on:
     branches: [main, staging]
   pull_request:
 
+# Read-only, whatever the repository default is: nothing here writes to the repository, and a job that
+# could would hand that power to every branch's code it runs.
+permissions:
+  contents: read
+
 # A second push to the same branch cancels the first run — the last commit is the one that matters.
 concurrency:
   group: ci-${{ github.ref }}
@@ -52,8 +57,11 @@ jobs:
       # Here the PostgreSQL tests must run: without QRLOG_TEST_PG they fail instead of being skipped (PgDatabase).
       QRLOG_REQUIRE_PG: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      # Actions pinned to a commit, as in production-deploy.yml: a moved tag cannot change what runs here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
       # Restore is cached by the SDK setup above; a cold run is ~2 min.
@@ -68,8 +76,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Matches frontend/Dockerfile (node:20-alpine), so CI cannot pass on a version the
           # production image never sees.
@@ -96,10 +106,21 @@ jobs:
         run: |
           shellcheck --severity=warning ops/prod-deploy-ssh-gate.sh ops/prod-release.sh \
             ops/install-prod-release-gate.sh ops/deploy-prod.sh ops/watchdog.sh ops/alert.sh ops/prune.sh \
-            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh
+            ops/staging-autodeploy.sh \
+            ops/tests/release-gate.test.sh ops/tests/deploy-prod.test.sh ops/tests/watchdog.test.sh \
+            ops/tests/staging-autodeploy.test.sh ops/tests/staging-isolation.test.sh
       - name: Gate and approval-proof tests
         run: bash ops/tests/release-gate.test.sh
       - name: deploy-prod.sh failure paths
         run: bash ops/tests/deploy-prod.test.sh
       - name: watchdog.sh restart policy
         run: bash ops/tests/watchdog.test.sh
+      # Staging runs on the production host (SEC-002): what keeps it from production is checked here three
+      # ways — the guard's rules, the autodeploy's refusals in a sandbox, and real containers next to a
+      # stand-in production on this runner's Docker.
+      - name: Staging compose guard
+        run: python3 -I ops/tests/staging-compose-guard.test.py
+      - name: staging-autodeploy.sh refusals
+        run: bash ops/tests/staging-autodeploy.test.sh
+      - name: Staging isolation (real Docker)
+        run: bash ops/tests/staging-isolation.test.sh

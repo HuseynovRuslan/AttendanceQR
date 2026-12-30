@@ -90,7 +90,11 @@ poster; a free-text position input — job titles come from the `JobPositions` c
     cd frontend && npm run build       # typecheck + build
     cd frontend && npm run e2e         # role E2E suite against test.qrlog.az — see frontend/e2e/README.md
 
-Push to `staging` and it deploys itself to https://test.qrlog.az within a couple of minutes.
+Push to `staging` and it deploys itself to https://test.qrlog.az within a couple of minutes (not during the
+scan peaks). Staging runs on the production host, so it builds only the branch's CODE: its compose files, env
+file and deploy script come from the production checkout and change only through `main` and a production
+release, and a push that changes `docker-compose.staging.yml` or `docker-compose.limits.staging.yml` is
+refused. Never start staging's compose by hand. See `ops/README.md`, «Staging — test.qrlog.az».
 Production is deployed by hand from `main`, and **never between 07:30–09:30 or 17:00–19:00** — those
 are the scan peaks, and a mistake there means nobody can clock in.
 

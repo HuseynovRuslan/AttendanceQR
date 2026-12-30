@@ -11,5 +11,8 @@
 #* * * * * root /opt/attendanceqr/ops/watchdog.sh
 # docker build cache / dangling images — the old host reached 60 GB of cache before this existed
 #0 4 * * 1 root /opt/attendanceqr/ops/prune.sh >> /opt/attendanceqr/backups/prune.log 2>&1
-# staging autodeploy (push to `staging` → test.qrlog.az) — staging lives on this host too
+# staging autodeploy (push to `staging` → test.qrlog.az) — staging lives on this host too. ALWAYS the
+# production checkout's copy of the script, never /opt/qrlog-staging/ops/…: the clone is the branch's to
+# write, and this line runs as root (ops/README.md, «Staging»). It also attaches Caddy to qrlog-staging_edge,
+# so no separate cron for that is needed.
 #*/2 * * * * root /opt/attendanceqr/ops/staging-autodeploy.sh
