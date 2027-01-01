@@ -425,7 +425,7 @@ const CSS = `
 .tdx-main{ flex:1; min-width:0; }
 .tdx-h{ display:flex; align-items:center; gap:12px; margin-bottom:14px; }
 .tdx-ico-lg{ font-size:26px; }
-.tdx-title{ font-family:'Manrope',sans-serif; font-weight:800; font-size:24px; color:var(--c900); letter-spacing:-.01em; }
+.tdx-title{ font-family:var(--app-font); font-weight:800; font-size:24px; color:var(--c900); letter-spacing:-.01em; }
 .tdx-date{ font-size:13px; color:var(--c400); margin-top:1px; }
 
 .tdx-add{ display:flex; align-items:center; gap:10px; background:var(--white); border:1px solid var(--c100); border-radius:12px; padding:0 12px; height:50px; box-shadow:var(--sh-sm); margin-bottom:14px; }

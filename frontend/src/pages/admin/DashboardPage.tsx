@@ -88,8 +88,10 @@ function Sparkline({ points }: { points: number[] }) {
         </linearGradient>
       </defs>
       <path d={area} fill="url(#luxfill)" />
-      <path d={line} fill="none" stroke="var(--leaf-d)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={x(points.length - 1)} cy={y(points[points.length - 1])} r="3.5" fill="var(--leaf-d)" />
+      {/* The picture is stretched to the card. The line keeps its thickness, and the dot (a line of no length with a round
+          end) stays round: as a circle it came out an egg. */}
+      <path d={line} fill="none" stroke="var(--leaf-d)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+      <path d={`M${x(points.length - 1).toFixed(1)},${y(points[points.length - 1]).toFixed(1)}h0`} stroke="var(--leaf-d)" strokeWidth="8" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   )
 }
@@ -372,10 +374,13 @@ export function DashboardPage() {
       : manual
 
   useEffect(() => {
+    // An answer that comes after another period or branch was chosen is not the one asked for.
+    let live = true
     // The endpoint has always taken a locationId — the panel simply never sent one.
     void getDashboard(range.from, range.to, filterLoc || undefined).then(({ status, data }) => {
-      if (status === 200 && data && 'trend' in data) setReport(data)
+      if (live && status === 200 && data && 'trend' in data) setReport(data)
     })
+    return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, manual.from, manual.to, filterLoc])
 
@@ -420,7 +425,7 @@ export function DashboardPage() {
               className="inp"
               value={filterLoc}
               onChange={(e) => setFilterLoc(e.target.value)}
-              style={{ width: 'auto', minWidth: 150, padding: '6px 10px', fontSize: 13 }}
+              aria-label="Filial"
             >
               <option value="">Bütün filiallar</option>
               {locations.filter((l) => l.isActive).map((l) => (
@@ -441,7 +446,7 @@ export function DashboardPage() {
         <div className="lux-hero-main">
           <div className="lux-hero-label">İndi iş başında</div>
           <div className="lux-hero-num"><CountUp value={onDutyNow} /><span className="lux-hero-unit">nəfər</span></div>
-          <div className="lux-hero-note"><CountUp value={total} /> işçidən <CountUp value={onDutyNow} />-i hazırda işdədir</div>
+          <div className="lux-hero-note"><CountUp value={total} /> işçidən <CountUp value={onDutyNow} /> nəfər hazırda işdədir</div>
         </div>
         {/* One number leads; the day's rate is the SHAPE beside it. As bare text in the corner it was
             a second figure competing with the first — as a ring it is read before it is read, and the
@@ -579,7 +584,7 @@ export function DashboardPage() {
       </section>
 
       {/* Attendance sparkline with a selectable window. */}
-      <section className="card lux-panel lux-rise lux-d5" style={{ marginBottom: 16 }}>
+      <section className="card lux-panel lux-trend lux-rise lux-d5" style={{ marginBottom: 16 }}>
         <div className="lux-panel-h">
           <span>Davamiyyət faizi</span>
           <div className="lux-spanpick">

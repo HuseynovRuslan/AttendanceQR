@@ -59,7 +59,7 @@ export function BirthdaysPage() {
                   style={{
                     width: 44,
                     textAlign: 'center',
-                    fontFamily: "'Manrope',sans-serif",
+                    fontFamily: 'var(--app-font)',
                     fontWeight: 800,
                     fontSize: 20,
                     color: r.isToday ? 'var(--leaf-d)' : 'var(--c700)',

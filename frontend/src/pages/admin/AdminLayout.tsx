@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link, Outlet, useLocation, useNavigationType } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthContext'
 import { useAccess } from '../../auth/AccessContext'
 import { canOpen, PANEL_PAGES, pagesAfterSwitch } from '../../lib/panelAccess'
@@ -20,6 +20,7 @@ import {
   IconBriefcase,
   IconBuilding,
   IconCalendar,
+  IconCalendarCheck,
   IconCamera,
   IconChart,
   IconCheck,
@@ -36,6 +37,7 @@ import {
   IconPhone,
   IconRefresh,
   IconShield,
+  IconSliders,
   IconSun,
   IconSend,
   IconTable,
@@ -44,6 +46,12 @@ import {
   IconUsers,
   IconX,
 } from '../../components/icons'
+import { IconInbox, IconPanelLeft } from '../../components/panelIcons'
+import { MenuGroups, type MenuGroup } from './menu/MenuGroups'
+import { useHoverGroups } from './menu/menuHover'
+import { useIsDesk, useMenuPrefs } from './menu/menuPrefs'
+import { usePageSlide } from './menu/usePageSlide'
+import './menu/menu.css'
 
 const ROLE_DOT: Record<string, string> = { Admin: '#F59E0B', Manager: '#7CB342' }
 
@@ -92,6 +100,8 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
 }
 
 const MOBILE_BREAKPOINT = 680
+/** A group's rows need this long to unfold before the row of the open page has a place to scroll to. */
+const MENU_UNFOLD_MS = 300
 
 /** The panel's frame, with the approval flow's answer (/api/approvals/me) beside the access one: the menu reads it
  *  to show the section only where it is switched on and concerns this person. */
@@ -139,6 +149,43 @@ function AdminLayoutFrame() {
       : { title: 'Panel', sub: '' })
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const menu = useMenuPrefs()
+  const isDesk = useIsDesk()
+  const isNarrow = menu.prefs.narrow && isDesk
+  const hover = useHoverGroups()
+  const nav = useRef<HTMLElement>(null)
+
+  // The panel has a typeface of its own (menu.css). On <body>, because row menus are drawn there, outside .app.
+  useLayoutEffect(() => {
+    document.body.classList.add('panel-font')
+    return () => document.body.classList.remove('panel-font')
+  }, [])
+
+  const sidebar = useRef<HTMLElement>(null)
+  const main = useRef<HTMLElement>(null)
+  const slidePage = usePageSlide(isNarrow, sidebar, main)
+  function toggleWidth() {
+    slidePage()
+    menu.update({ narrow: !isNarrow })
+  }
+
+  // A new page starts at its top. Going back keeps the browser's own place.
+  const navigationType = useNavigationType()
+  const shownPath = useRef(location.pathname)
+  useLayoutEffect(() => {
+    if (shownPath.current === location.pathname) return
+    shownPath.current = location.pathname
+    if (navigationType !== 'POP') window.scrollTo(0, 0)
+  }, [location.pathname, navigationType])
+
+  // The row of the open page may stand below the edge of a long menu.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const row = isNarrow ? '.has-current > .nav-group' : '.nav-item.active'
+      nav.current?.querySelector(row)?.scrollIntoView?.({ block: 'nearest' })
+    }, MENU_UNFOLD_MS)
+    return () => window.clearTimeout(timer)
+  }, [location.pathname, isNarrow, sidebarOpen])
 
   // Shelf counts for the rows that WAIT on the admin. Refetched on every navigation rather than on a
   // timer: approving a device request is itself a navigation, so the badge drops the moment the work
@@ -231,7 +278,7 @@ function AdminLayoutFrame() {
   // Foto Audit stays hidden on purpose (see the removed route's note in App.tsx); "Toplu əlavə"
   // lives inside the employees page's add flow; the platform-operator screens moved to the separate
   // console on admin.qrlog.az.
-  const sections: { title: string | null; links: { to: string; label: string; Icon: typeof IconHome }[] }[] = [
+  const sections: MenuGroup[] = ([
     {
       title: null, // the everyday landing screens need no caption over them
       links: [
@@ -245,6 +292,7 @@ function AdminLayoutFrame() {
     },
     {
       title: 'Davamiyyət',
+      Icon: IconCalendarCheck,
       links: [
         { to: '/admin/today', label: 'Bugünkü davamiyyət', Icon: IconClipboard },
         // Admin + Manager (no gate) — the endpoints enforce the role.
@@ -267,6 +315,7 @@ function AdminLayoutFrame() {
     },
     {
       title: 'Hesabat',
+      Icon: IconChart,
       links: [
         { to: '/admin/reports', label: 'Hesabat', Icon: IconChart },
         { to: '/admin/tabel', label: 'Aylıq tabel', Icon: IconTable },
@@ -277,6 +326,7 @@ function AdminLayoutFrame() {
     },
     {
       title: 'İşçilər',
+      Icon: IconUsers,
       links: [
         // One staff list and one leave register for admins and managers alike since Phase 4 — what each
         // of them sees in it is the server's answer for them.
@@ -291,6 +341,7 @@ function AdminLayoutFrame() {
     {
       // The inbox screens: rows that WAIT for the admin, as opposed to screens they go look at.
       title: 'Müraciətlər',
+      Icon: IconInbox,
       links: [
         // Change requests: shown only where the approval flow is switched on (see approvalScreens above).
         { to: '/admin/approvals/operator', label: 'Operator paneli', Icon: IconClipboard },
@@ -303,6 +354,7 @@ function AdminLayoutFrame() {
     },
     {
       title: 'Tənzimləmələr',
+      Icon: IconSliders,
       links: [
         // A manager sees and edits the branches they manage — they are the one who knows where the
         // poster hangs and how wide the yard is. Creating and deleting stays with the admin.
@@ -317,7 +369,7 @@ function AdminLayoutFrame() {
         { to: '/admin/billing', label: 'Abunəlik', Icon: IconMoney },
       ],
     },
-  ]
+  ] satisfies MenuGroup[])
     // Every row is checked against the SAME table the router uses, so a link can no longer outlive
     // the route behind it. That is not hypothetical: seven rows were opened here while the routes
     // stayed shut, and for two commits a manager tapped them and was silently bounced back to the
@@ -346,10 +398,17 @@ function AdminLayoutFrame() {
     : displayRoleName(access?.displayRole, role)
 
   return (
-    <div className="app">
+    <div className={`app${isNarrow ? ' menu-narrow' : ''}`}>
       {sidebarOpen && <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />}
 
-      <aside className={`sidebar${sidebarOpen ? ' open' : ''}`}>
+      <aside
+        ref={sidebar}
+        id="panel-menu"
+        className={`sidebar${sidebarOpen ? ' open' : ''}`}
+        aria-label="Menyu"
+        onPointerEnter={hover.onMenuEnter}
+        onPointerLeave={hover.onMenuLeave}
+      >
         <div className="sidebar-logo">
           <div className="logo-mark">
             <BrandLogo size={34} />
@@ -363,31 +422,18 @@ function AdminLayoutFrame() {
           </div>
         </div>
 
-        <div className="sidebar-role">
+        <div className="sidebar-role" title={isNarrow ? `${email ?? ''} · ${roleLabel}` : undefined}>
           <div className="role-badge">
             <span className="role-dot" style={{ background: ROLE_DOT[role ?? ''] ?? '#7CB342' }} />
             <div>
-              <div className="role-name">{email ?? '—'}</div>
+              <div className="role-name" title={email ?? undefined}>{email ?? '—'}</div>
               <div className="role-area">{roleLabel}</div>
             </div>
           </div>
         </div>
 
-        <nav className="sidebar-nav">
-          {sections.map((section, i) => (
-            <div key={section.title ?? `s${i}`} className="nav-section">
-              {section.title && <div className="nav-section-title">{section.title}</div>}
-              {section.links.map(({ to, label, Icon }) => (
-                <NavLink key={to} to={to} end={to === '/admin/approvals'} className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-                  <Icon />
-                  <span className="nav-label">{label}</span>
-                  {(badgeFor[to] ?? 0) > 0 && (
-                    <span className="nav-badge">{badgeFor[to]! > 99 ? '99+' : badgeFor[to]}</span>
-                  )}
-                </NavLink>
-              ))}
-            </div>
-          ))}
+        <nav ref={nav} className="sidebar-nav" aria-label="Bölmələr">
+          <MenuGroups groups={sections} counts={badgeFor} isNarrow={isNarrow} folded={menu.prefs.folded} update={menu.update} hover={hover} />
           {laterPages.length > 0 && (
             <div className="nav-section nav-later">
               <div className="nav-section-title">Keçiddən sonra açılacaq</div>
@@ -406,23 +452,24 @@ function AdminLayoutFrame() {
               Hidden while impersonating: this link is how an operator would end up scanning a poster
               as the customer's admin, with their own face. See ImpersonationBoundary. */}
           {!getImpersonation() && (
-            <Link to="/home" className="nav-item" style={{ color: 'var(--c400)' }}>
+            <Link to="/home" className="nav-item" style={{ color: 'var(--c400)' }} title={isNarrow ? 'İşçi rejimi (skan)' : undefined}>
               <IconPhone />
-              İşçi rejimi (skan)
+              <span className="nav-label">İşçi rejimi (skan)</span>
             </Link>
           )}
           <button
             onClick={logout}
             className="nav-item"
             style={{ color: 'var(--c400)' }}
+            title={isNarrow ? 'Çıxış' : undefined}
           >
             <IconLogout />
-            Çıxış
+            <span className="nav-label">Çıxış</span>
           </button>
         </div>
       </aside>
 
-      <main className="main">
+      <main ref={main} className="main">
         <div className="topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <button
@@ -431,6 +478,17 @@ function AdminLayoutFrame() {
               aria-label={sidebarOpen ? 'Menyunu bağla' : 'Menyunu aç'}
             >
               {sidebarOpen ? <IconX /> : <IconMenu />}
+            </button>
+            <button
+              type="button"
+              className="menu-toggle"
+              onClick={toggleWidth}
+              aria-label={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
+              title={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
+              aria-expanded={!isNarrow}
+              aria-controls="panel-menu"
+            >
+              <IconPanelLeft />
             </button>
             <div style={{ minWidth: 0 }}>
               {/* Where a page names itself (the dashboard does, under its own live pill), the bar
@@ -450,7 +508,11 @@ function AdminLayoutFrame() {
           <div className="topbar-right">{hasBell && <NotificationBell actionItems={hasActionItems} />}</div>
         </div>
         <div className="content">
-          <Outlet />
+          {/* Its own boundary: with only the app's (App.tsx), the whole panel, menu included, went blank each time a page
+              was opened for the first time. */}
+          <Suspense fallback={<div className="page-wait" aria-busy="true">Yüklənir…</div>}>
+            <Outlet />
+          </Suspense>
         </div>
       </main>
     </div>

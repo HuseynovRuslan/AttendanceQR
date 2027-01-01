@@ -1,0 +1,103 @@
+/* The admin panel's frame: its typeface, and how the menu folds and narrows. Colours and sizes of the menu are in
+   theme.css, as before. The class on <body> is put there by AdminLayout and taken away with it. */
+
+body.panel-font { --app-font: 'Onest', sans-serif; }
+/* Times and sums. Digits of one width keep the columns straight, so a typeface of code is not needed for them. */
+body.panel-font .mono { font-family: var(--app-font); font-variant-numeric: tabular-nums; }
+/* The map's own style sheet asks for Helvetica. */
+body.panel-font .leaflet-container { font-family: var(--app-font); }
+
+.app { --menu-narrow: 72px; --menu-glide: 360ms; --menu-soft: cubic-bezier(.4, 0, .2, 1); }
+
+/* While the menu widens, this is what shows for a moment on the right. */
+@media screen { .app { background: var(--sand); } }
+
+/* ── Rows ─────────────────────────────────────────────────────────────────────────────────────── */
+.sidebar .nav-item { min-height: 36px; }
+.sidebar .nav-item svg, .nav-flyout .nav-item svg { flex: none; }
+.sidebar-nav { overflow-x: hidden; }
+.sidebar .role-badge > div { min-width: 0; }
+.sidebar .role-name, .sidebar .role-area, .sidebar-footer .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar :is(.nav-item, .nav-group):focus-visible, .nav-flyout .nav-item:focus-visible { outline: 2px solid var(--leaf); outline-offset: -2px; }
+
+/* ── Groups ───────────────────────────────────────────────────────────────────────────────────── */
+.nav-group { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--c400); font: inherit; text-align: left; cursor: pointer; }
+.nav-group:hover { background: rgba(255, 255, 255, .07); color: #fff; }
+.nav-group .nav-section-title { flex: 1; min-width: 0; padding: 0; color: inherit; white-space: nowrap; }
+.nav-group-arrow { flex: none; width: 14px; height: 14px; opacity: .7; }
+.is-open > .nav-group .nav-group-arrow { transform: rotate(180deg); }
+/* The group's own icon is for the narrow menu; it waits in its place there. */
+.nav-group-icon { position: absolute; top: calc(50% - 8px); left: 20px; width: 16px; height: 16px; opacity: 0; }
+
+.nav-fold { display: grid; grid-template-rows: 0fr; opacity: 0; }
+.is-open > .nav-fold { grid-template-rows: 1fr; opacity: 1; }
+.nav-clip { min-height: 0; overflow: hidden; }
+.nav-rows { padding-top: 4px; }
+
+.nav-dot { position: absolute; top: 7px; right: 11px; width: 8px; height: 8px; border: 2px solid var(--c900); border-radius: 50%; background: #EF4444; box-sizing: content-box; }
+
+/* ── The button for the width ─────────────────────────────────────────────────────────────────── */
+.menu-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--c500); cursor: pointer; }
+.menu-toggle:hover { background: var(--c100); color: var(--c900); }
+.menu-toggle:focus-visible { outline: 2px solid var(--leaf-d); outline-offset: 0; }
+.menu-toggle svg { width: 18px; height: 18px; }
+@media (max-width: 680px) { .menu-toggle { display: none; } }
+
+/* ── The narrow menu: the same menu, only icons. A group's rows stand in a list beside its icon ─ */
+@media (min-width: 681px) {
+  .app.menu-narrow { --menu-w: var(--menu-narrow); }
+  .menu-narrow .sidebar :is(.nav-item, .nav-group) { min-height: 40px; }
+  .menu-narrow .sidebar :is(.nav-item, .nav-item.active) { padding-left: 20px; }
+  .menu-narrow .sidebar .nav-item > svg, .menu-narrow .nav-group-icon { transform: scale(1.2); }
+  .menu-narrow .nav-group-icon { opacity: .8; }
+  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title, .nav-group-arrow) { opacity: 0; }
+  /* The words keep their width and are cut off by the edge, so nothing breaks into two lines on the way. */
+  .menu-narrow .sidebar :is(.nav-label, .nav-section-title) { white-space: nowrap; }
+  .menu-narrow .nav-rows { min-width: calc(var(--menu-wide) - 24px); }
+  .menu-narrow .sidebar .nav-section + .nav-section { margin-top: 4px; padding-top: 0; border-color: transparent; }
+  .menu-narrow .sidebar .nav-top + .nav-section { margin-top: 10px; padding-top: 10px; border-color: rgba(255, 255, 255, .07); }
+  .menu-narrow .nav-later { display: none; }
+  .menu-narrow .role-badge { padding-left: 10px; }
+  .menu-narrow .brand-chip { transform: translateX(-11px) scale(.68); }
+  .menu-narrow .has-current > .nav-group { background: color-mix(in srgb, var(--leaf) 15%, transparent); color: var(--leaf); }
+  .menu-narrow .has-current > .nav-group::before { content: ''; position: absolute; top: 7px; bottom: 7px; left: 0; width: 3px; border-radius: 2px; background: var(--leaf); }
+  .menu-narrow .has-current > .nav-group .nav-group-icon { opacity: 1; }
+}
+.brand-chip { transform-origin: left center; }
+
+.nav-flyout { position: fixed; z-index: 60; width: 248px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 8px; border: 1px solid rgba(255, 255, 255, .1); border-radius: var(--r); background: var(--c900); box-shadow: 0 18px 44px -12px rgba(0, 0, 0, .5); }
+.nav-flyout-title { padding: 6px 10px 8px; color: var(--c400); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.nav-flyout .nav-item { min-height: 38px; }
+
+/* ── A page on its way: the menu and the top bar stay ─────────────────────────────────────────── */
+.page-wait { min-height: 60vh; padding: 48px 0; color: var(--c500); font-size: 13px; text-align: center; }
+
+/* ── Motion ───────────────────────────────────────────────────────────────────────────────────── */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .nav-fold { transition: grid-template-rows 260ms var(--menu-soft), opacity 220ms; }
+  .nav-group-arrow { transition: transform 260ms var(--menu-soft), opacity 180ms; }
+  .is-open > .nav-fold .nav-step { animation: nav-row-in 300ms var(--menu-soft) backwards; animation-delay: calc(var(--index) * 24ms); }
+  .nav-flyout { animation: nav-flyout-in 200ms var(--menu-soft); }
+  /* Most pages are here before anybody would read this. */
+  .page-wait { animation: page-wait-in 200ms 300ms backwards; }
+}
+@media screen and (min-width: 681px) and (prefers-reduced-motion: no-preference) {
+  /* The page moves with it: usePageSlide.ts, which holds the same two numbers. */
+  .sidebar { contain: layout style; transition: width var(--menu-glide) var(--menu-soft); }
+  .sidebar .nav-item { transition: background .15s, color .15s, padding var(--menu-glide) var(--menu-soft), min-height var(--menu-glide) var(--menu-soft); }
+  .nav-group { transition: background .15s, color .15s, min-height var(--menu-glide) var(--menu-soft); }
+  .sidebar .nav-item > svg, .nav-group-icon { transition: transform var(--menu-glide) var(--menu-soft), opacity 200ms; }
+  .sidebar .nav-section { transition: margin var(--menu-glide) var(--menu-soft), padding var(--menu-glide) var(--menu-soft), border-color 200ms; }
+  /* The words go at once and come back when there is nearly room for them. */
+  .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title) { transition: opacity 200ms 120ms; }
+  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title) { transition: opacity 110ms; }
+  .nav-rows { transition: min-width 0s var(--menu-glide); }
+  .menu-narrow .nav-rows { transition: none; }
+  .role-badge { transition: padding var(--menu-glide) var(--menu-soft); }
+  .brand-chip { transition: transform var(--menu-glide) var(--menu-soft); }
+  .nav-dot { animation: nav-dot-in 200ms 160ms var(--menu-soft) backwards; }
+}
+@keyframes nav-row-in { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes nav-flyout-in { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes nav-dot-in { from { transform: scale(0); } }
+@keyframes page-wait-in { from { opacity: 0; } }

@@ -143,38 +143,40 @@ export function PositionsPage() {
             Bu adlar işçilərdə var, amma siyahıda yoxdur. Ya siyahıya əlavə edin, ya da mövcud bir
             vəzifəyə birləşdirin.
           </div>
-          <table className="tbl">
-            <tbody>
-              {orphans.map((row) => (
-                <tr key={row.name}>
-                  <td style={{ fontWeight: 700 }}>{row.name}</td>
-                  <td style={{ width: 90 }} className="muted">{row.count} işçi</td>
-                  <td style={{ width: 320, textAlign: 'right' }}>
-                    {mergeFrom === row.name ? (
-                      <MergeControls
-                        options={catalogue.map((c) => c.name)}
-                        value={mergeInto}
-                        onChange={setMergeInto}
-                        onCancel={() => reset()}
-                        onConfirm={() => void doMerge(row)}
-                        busy={busy}
-                      />
-                    ) : (
-                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                        <button className="btn btn-sm" disabled={busy} onClick={() => void adopt(row)}>
-                          Siyahıya əlavə et
-                        </button>
-                        <button className="btn btn-sm" disabled={busy}
-                          onClick={() => { setMergeFrom(row.name); setMergeInto('') }}>
-                          Birləşdir
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="tbl">
+              <tbody>
+                {orphans.map((row) => (
+                  <tr key={row.name}>
+                    <td style={{ fontWeight: 700 }}>{row.name}</td>
+                    <td style={{ width: 90 }} className="muted">{row.count} işçi</td>
+                    <td style={{ width: 320, textAlign: 'right' }}>
+                      {mergeFrom === row.name ? (
+                        <MergeControls
+                          options={catalogue.map((c) => c.name)}
+                          value={mergeInto}
+                          onChange={setMergeInto}
+                          onCancel={() => reset()}
+                          onConfirm={() => void doMerge(row)}
+                          busy={busy}
+                        />
+                      ) : (
+                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                          <button className="btn btn-sm" disabled={busy} onClick={() => void adopt(row)}>
+                            Siyahıya əlavə et
+                          </button>
+                          <button className="btn btn-sm" disabled={busy}
+                            onClick={() => { setMergeFrom(row.name); setMergeInto('') }}>
+                            Birləşdir
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

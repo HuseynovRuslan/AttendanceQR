@@ -184,8 +184,14 @@ export function PrintQrPage() {
     } catch {
       logo = await loadImage(QRLOG_WORDMARK)
     }
-    // Manrope must be ready or canvas text falls back to a different face (and Azerbaijani ə would shift).
-    if (document.fonts?.ready) await document.fonts.ready
+    // Manrope must be ready or canvas text falls back to a different face (and Azerbaijani ə would shift). It is asked
+    // for by name: the panel around the poster is set in another typeface, so nothing else would fetch it, and the
+    // browser fetches a file only for the alphabets of the text given here.
+    if (document.fonts) {
+      const words = `Aa1 ƏəĞğIıİiÖöŞşÇçÜü${branding.displayName ?? ''}${qr.locationName ?? ''}`
+      await document.fonts.load('700 20px Manrope', words).catch(() => [])
+      await document.fonts.ready
+    }
 
     const accent = branding.color && /^#[0-9a-fA-F]{3,8}$/.test(branding.color) ? branding.color : '#1E70C8'
     const company = (branding.displayName || qr.locationName || '').trim()

@@ -459,7 +459,7 @@ export function EmployeeProfilePage() {
             {initials(emp.fullName)}
           </div>
           <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-            <div style={{ fontFamily: 'Manrope,sans-serif', fontWeight: 800, fontSize: 20, color: 'var(--c900)', lineHeight: 1.2 }}>
+            <div style={{ fontFamily: 'var(--app-font)', fontWeight: 800, fontSize: 20, color: 'var(--c900)', lineHeight: 1.2 }}>
               {emp.fullName}{emp.fatherName ? ` ${emp.fatherName}` : ''}
             </div>
             <div className="muted" style={{ fontSize: 13, marginTop: 3 }}>

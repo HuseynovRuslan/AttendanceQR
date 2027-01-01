@@ -50,7 +50,7 @@ export function BrandLogo({ size = 34 }: { size?: number }) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          fontFamily: 'Manrope, sans-serif',
+          fontFamily: 'var(--app-font)',
           fontWeight: 800,
           fontSize: Math.round(size * 0.46),
           lineHeight: 1,
@@ -73,6 +73,7 @@ export function BrandLogo({ size = 34 }: { size?: number }) {
 function QrlogChip({ size }: { size: number }) {
   return (
     <span
+      className="brand-chip"
       style={{
         display: 'inline-flex',
         alignItems: 'center',

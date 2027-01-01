@@ -15,7 +15,7 @@
   --apx-off: var(--c500);
   --apx-off-bg: var(--c100);
   color: var(--c700);
-  font-family: 'Manrope', sans-serif;
+  font-family: var(--app-font);
   font-variant-numeric: tabular-nums;
 }
 .apx-app {

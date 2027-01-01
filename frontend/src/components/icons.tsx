@@ -1,6 +1,6 @@
 import type { SVGProps } from 'react'
 
-const base: SVGProps<SVGSVGElement> = {
+export const base: SVGProps<SVGSVGElement> = {
   viewBox: '0 0 24 24',
   fill: 'none',
   stroke: 'currentColor',
