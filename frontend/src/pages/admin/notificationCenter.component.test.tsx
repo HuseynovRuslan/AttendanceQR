@@ -124,7 +124,7 @@ describe('«Bildirişlər» center', () => {
     await screen.findByText('Hələ bildiriş yoxdur')
     const links = screen.getAllByRole('link', { name: 'Bildiriş ayarları' })
     expect(links.length).toBeGreaterThan(0)
-    expect(links.every((a) => a.getAttribute('href') === '/menu/notifications')).toBe(true)
+    expect(links.every((a) => a.getAttribute('href') === '/admin/settings#bildirisler')).toBe(true)
   })
   it('offers «read all» when the unread lines are further back than the first page, and says so when it fails', async () => {
     net.pages[''] = { items: [line('oxunub', { readAtUtc: new Date().toISOString() })], nextCursor: 'c1' }

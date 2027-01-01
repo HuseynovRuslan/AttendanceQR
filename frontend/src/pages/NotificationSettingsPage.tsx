@@ -47,7 +47,7 @@ export const DEVICE_CHECK_MS = 6000
  * validated there again (a branch outside their scope, a type that does not exist, no channel at all).
  */
 
-const ERRORS: Record<string, string> = {
+export const ERRORS: Record<string, string> = {
   NotEligible: 'Sizin işçilərin davamiyyətinə baxmaq səlahiyyətiniz yoxdur — bu bildirişlər sizə göndərilə bilməz.',
   BranchOutOfScope: 'Seçdiyiniz filiallardan biri artıq sizin səlahiyyətinizdə deyil. Siyahını yeniləyin.',
   NoBranchSelected: 'Ən azı bir filial seçin və ya «Bütün səlahiyyətli filiallar»ı seçin.',
@@ -55,14 +55,14 @@ const ERRORS: Record<string, string> = {
   UnknownType: 'Bildiriş növü tanınmadı. Səhifəni yeniləyin.',
 }
 
-interface Draft {
+export interface Draft {
   types: Record<string, boolean>
   branchMode: 'all' | 'selected'
   locationIds: string[]
   channels: Channels
 }
 
-function draftOf(p: NotificationPreferences): Draft {
+export function draftOf(p: NotificationPreferences): Draft {
   return {
     types: Object.fromEntries(p.types.map((t) => [t.key, t.enabled])),
     branchMode: p.branchMode,
@@ -71,7 +71,7 @@ function draftOf(p: NotificationPreferences): Draft {
   }
 }
 
-function sameDraft(a: Draft, b: Draft): boolean {
+export function sameDraft(a: Draft, b: Draft): boolean {
   return (
     JSON.stringify(a.types) === JSON.stringify(b.types) &&
     a.branchMode === b.branchMode &&

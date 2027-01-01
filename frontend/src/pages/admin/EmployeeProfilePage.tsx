@@ -31,6 +31,7 @@ import { deactivatedLine } from '../../lib/activation'
 import { IconCamera, IconCheck, IconLaptop, IconPhone, IconX } from '../../components/icons'
 import { useAuth } from '../../auth/AuthContext'
 import { useAccess, useHolds, useScopedRole } from '../../auth/AccessContext'
+import { asAnswer } from '../../lib/asAnswer'
 import { listFailureText } from '../../lib/listFailure'
 import { AWAITING_APPROVAL, CORRECTION_ERROR, correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { PersonAccessCard } from '../../components/PersonAccessCard'
@@ -64,10 +65,17 @@ const CREATE_ERROR: Record<string, string> = {
 }
 
 
+/** The card starts afresh for every person: the bell's list goes straight from one card to another, and a new PIN, an
+ *  open form or a message of the first person must not stay on the second one's. */
+export function EmployeeProfilePage() {
+  const { id } = useParams<{ id: string }>()
+  return <EmployeeProfile key={id} />
+}
+
 /** One employee's full profile: identity + this-month summary + recent attendance + photos + devices,
  * with the key actions (edit, PIN reset, activate/deactivate, invite link) in one place. All data comes
  * from existing admin endpoints — no new backend. Reached at /admin/employees/:id. */
-export function EmployeeProfilePage() {
+function EmployeeProfile() {
   // The name the role is shown under (lib/roleNames) — display only.
   const roleLabels = useRoleLabels()
   const { ask: askReason, dialog: reasonDialog } = useCorrectionReason()
@@ -114,12 +122,16 @@ export function EmployeeProfilePage() {
   const [openMetric, setOpenMetric] = useState<string | null>(null)
   const [devices, setDevices] = useState<DeviceBinding[]>([])
   /** Which of the card's lists did not come (their status) — so «yoxdur» is said only when it is true. */
-  const [failed, setFailed] = useState<{ attendance?: number; devices?: number; summary?: number }>({})
+  const [failed, setFailed] = useState<{ attendance?: number; devices?: number; summary?: number; equipment?: number }>({})
   const [equipment, setEquipment] = useState<EquipmentRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  /** The connection dropped before the person came — not the same as «İşçi tapılmadı». */
+  const [notLoaded, setNotLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** Said in «Cihazlar», at the bottom of the page, where the button is. */
+  const [deviceErr, setDeviceErr] = useState<string | null>(null)
   const [pin, setPin] = useState<string | null>(null)
   const [invite, setInvite] = useState<InviteResult | null>(null)
   // Attendance correction, in place — so a wrong day is fixed from the profile, not by hopping back
@@ -161,16 +173,21 @@ export function EmployeeProfilePage() {
     // is unscoped and carries monthlySalary, so it must never be the thing a manager's screen fetches
     // and filters client-side.
     const [empRes, attRes, devRes, sumRes, daysRes, equipRes] = await Promise.all([
-      isManager ? getManagerEmployee(id) : getEmployee(id),
-      getEmployeeAttendance(id),
-      getDeviceBindings(),
-      getSummary(monthStart, today),
-      getEmployeeDays(id, monthStart, today),
+      isManager ? asAnswer(getManagerEmployee(id)) : asAnswer(getEmployee(id)),
+      asAnswer(getEmployeeAttendance(id)),
+      asAnswer(getDeviceBindings()),
+      asAnswer(getSummary(monthStart, today)),
+      asAnswer(getEmployeeDays(id, monthStart, today)),
       // The equipment register is an Admin screen and its endpoint is [Authorize(Roles = "Admin")],
       // so asking as a manager would be a 403 on every profile they open — for a section whose only
       // control links to a page they cannot reach.
-      isManager ? Promise.resolve(null) : getEquipmentByEmployee(id),
+      isManager ? Promise.resolve(null) : asAnswer(getEquipmentByEmployee(id)),
     ])
+    setNotLoaded(empRes.status === 0)
+    if (empRes.status === 0) {
+      setLoading(false)
+      return
+    }
     if (daysRes.status === 200 && Array.isArray(daysRes.data)) setMonthDays(daysRes.data)
 
     const found = empRes.status !== 200 || !empRes.data || 'error' in empRes.data
@@ -209,6 +226,7 @@ export function EmployeeProfilePage() {
       attendance: attRes.status === 200 ? undefined : attRes.status,
       devices: devRes.status === 200 ? undefined : devRes.status,
       summary: sumRes.status === 200 ? undefined : sumRes.status,
+      equipment: !equipRes || equipRes.status === 200 ? undefined : equipRes.status,
     })
     if (devRes.status === 200 && Array.isArray(devRes.data)) setDevices(devRes.data.filter((d) => d.employeeId === id))
     if (equipRes?.status === 200 && Array.isArray(equipRes.data)) setEquipment(equipRes.data)
@@ -229,7 +247,7 @@ export function EmployeeProfilePage() {
     setErr(null)
     // The manager twin re-checks the branch and the target's role; the admin one 403s for them
     // outright, so an unbranched call made the button look broken rather than refused.
-    const r = isManager ? await resetManagerEmployeePin(emp.id) : await resetPin(emp.id)
+    const r = isManager ? await asAnswer(resetManagerEmployeePin(emp.id)) : await asAnswer(resetPin(emp.id))
     setBusy(false)
     if (r.status === 200 && r.data && 'tempPin' in r.data) setPin(r.data.tempPin)
     else setErr('PIN sıfırlanmadı')
@@ -239,7 +257,7 @@ export function EmployeeProfilePage() {
     if (!emp) return
     setBusy(true)
     setErr(null)
-    const r = await reinviteEmployee(emp.id)
+    const r = await asAnswer(reinviteEmployee(emp.id))
     setBusy(false)
     if (r.status === 200 && r.data && 'activationUrl' in r.data) setInvite(r.data)
     else setErr('Link yaradılmadı')
@@ -259,8 +277,8 @@ export function EmployeeProfilePage() {
     // A manager's `emp` IS their single card (see load), so withActive re-sends every field it carries —
     // omitted means cleared, and nothing about the person may vanish because they were deactivated.
     const r = isManager
-      ? await updateManagerEmployee(emp.id, withActive(emp as unknown as ManagerEmployee, !emp.isActive))
-      : await updateEmployee(emp.id, {
+      ? await asAnswer(updateManagerEmployee(emp.id, withActive(emp as unknown as ManagerEmployee, !emp.isActive)))
+      : await asAnswer(updateEmployee(emp.id, {
       fullName: emp.fullName,
       // Re-sent like the rest — an omitted part would blank it and the backend would recompose the
       // name from the remaining fields.
@@ -292,7 +310,7 @@ export function EmployeeProfilePage() {
       paperEmployer: emp.paperEmployer ?? null,
       paperSite: emp.paperSite ?? null,
       isActive: !emp.isActive,
-        })
+        }))
     setBusy(false)
     if (r.status === 200) void load()
     else {
@@ -306,9 +324,11 @@ export function EmployeeProfilePage() {
   async function onRevokeDevice(devId: string) {
     if (!window.confirm('Bu cihaz ləğv edilsin? Növbəti skan işləməyəcək.')) return
     setBusy(true)
-    await revokeDeviceBinding(devId)
+    setDeviceErr(null)
+    const { status } = await asAnswer(revokeDeviceBinding(devId))
     setBusy(false)
-    void load()
+    if (status === 200) void load()
+    else setDeviceErr('Cihaz ləğv edilmədi')
   }
 
   // --- attendance correction (record edit / create / clear checkout) ----------
@@ -330,7 +350,7 @@ export function EmployeeProfilePage() {
     const reason = await askReason({ title: 'Qeyd dəyişdirilsin?', detail: 'Giriş və çıxış vaxtı yeni dəyərlərlə yazılacaq.', confirmLabel: 'Yadda saxla' })
     if (!reason) return
     setRecBusy(true); setRecErr(null)
-    const { status, data } = await adminUpdateRecord(editRecId, fromInput(editIn), fromInput(editOut), reason)
+    const { status, data } = await asAnswer(adminUpdateRecord(editRecId, fromInput(editIn), fromInput(editOut), reason))
     setRecBusy(false)
     if (status === 200) { setEditRecId(null); void load() }
     else if (status === 202) { setEditRecId(null); setRecNote(AWAITING_APPROVAL) }
@@ -341,7 +361,7 @@ export function EmployeeProfilePage() {
     const reason = await askReason({ title: 'Çıxış qeydi silinsin?', detail: 'İşçi yenidən çıxış edə biləcək.', confirmLabel: 'Çıxışı sil' })
     if (!reason) return
     setRecBusy(true); setRecErr(null)
-    const { status, data } = await adminClearCheckout(recordId, reason)
+    const { status, data } = await asAnswer(adminClearCheckout(recordId, reason))
     setRecBusy(false)
     if (status === 200) void load()
     else if (status === 202) setRecNote(AWAITING_APPROVAL)
@@ -366,7 +386,7 @@ export function EmployeeProfilePage() {
     })
     if (!reason) return
     setRecBusy(true); setRecErr(null)
-    const { status, data } = await adminDeleteRecord(r.recordId, reason)
+    const { status, data } = await asAnswer(adminDeleteRecord(r.recordId, reason))
     setRecBusy(false)
     if (status === 200) void load()
     else setRecErr(correctionError(data, 'Qeyd silinmədi', CREATE_ERROR))
@@ -376,7 +396,7 @@ export function EmployeeProfilePage() {
     setPhotoBusyId(r.recordId)
     setRecErr(null)
     // URLs are short-lived — fetch fresh each open, never cache.
-    const { status, data } = await getPhotoUrl(r.recordId)
+    const { status, data } = await asAnswer(getPhotoUrl(r.recordId))
     setPhotoBusyId(null)
     if (status === 200 && data && 'hasPhoto' in data) {
       if (!data.checkInPhotoUrl) { setRecErr('Bu gün üçün şəkil yoxdur'); return }
@@ -390,7 +410,7 @@ export function EmployeeProfilePage() {
   async function viewExitPhoto(r: AttendanceRecord) {
     setPhotoBusyId(`exit:${r.recordId}`)
     setRecErr(null)
-    const { status, data } = await getCheckOutPhotoUrl(r.recordId)
+    const { status, data } = await asAnswer(getCheckOutPhotoUrl(r.recordId))
     setPhotoBusyId(null)
     if (status === 200 && data && 'hasPhoto' in data && data.checkOutPhotoUrl) {
       setPhotoModal({
@@ -418,7 +438,7 @@ export function EmployeeProfilePage() {
     const reason = await askReason({ title: 'Qeyd əlavə edilsin?', detail: 'İşçinin skan etmədiyi gün üçün əl ilə qeyd yazılır.', confirmLabel: 'Əlavə et' })
     if (!reason) return
     setRecBusy(true); setRecErr(null)
-    const { status, data } = await adminCreateRecord(emp.id, times.date, times.checkInIso, times.checkOutIso, reason)
+    const { status, data } = await asAnswer(adminCreateRecord(emp.id, times.date, times.checkInIso, times.checkOutIso, reason))
     setRecBusy(false)
     if (status === 200 || status === 202) {
       setShowCreate(false); setCrDate(''); setCrIn(''); setCrOut('')
@@ -429,7 +449,14 @@ export function EmployeeProfilePage() {
     }
   }
 
-  if (loading) return <p className="muted" style={{ padding: 24 }}>Yüklənir…</p>
+  if (loading) return <div className="panel-wait">Yüklənir…</div>
+  if (notLoaded)
+    return (
+      <div style={{ padding: 24 }}>
+        <p className="muted">İşçi məlumatı gəlmədi — əlaqəni yoxlayın.</p>
+        <button className="btn" style={{ marginTop: 12 }} onClick={() => void load()}>Yenidən yüklə</button>
+      </div>
+    )
   if (notFound || !emp)
     return (
       <div style={{ padding: 24 }}>
@@ -813,7 +840,9 @@ export function EmployeeProfilePage() {
         </div>
         {equipment.length === 0 ? (
           <p className="muted" style={{ fontSize: 13 }}>
-            İnventarizasiya siyahısında bu işçiyə bağlı sətir yoxdur.
+            {failed.equipment != null
+              ? listFailureText(failed.equipment)
+              : 'İnventarizasiya siyahısında bu işçiyə bağlı sətir yoxdur.'}
           </p>
         ) : (
           <div className="tbl-wrap">
@@ -840,6 +869,7 @@ export function EmployeeProfilePage() {
       {/* Devices */}
       <div className="card card-pad">
         <div className="card-title">Cihazlar</div>
+        {deviceErr && <div className="fb fb-err" style={{ marginBottom: 10 }}><IconX /><span>{deviceErr}</span></div>}
         {devices.length === 0 ? (
           <p className="muted" style={{ fontSize: 13 }}>
             {failed.devices != null ? listFailureText(failed.devices) : 'Bağlı cihaz yoxdur.'}
@@ -917,6 +947,7 @@ const METRIC_LABEL: Record<string, string> = {
   absent: 'Qayıb günləri', incomplete: 'Natamam günlər',
   leave: 'Məzuniyyət', sick: 'Xəstəlik', unpaid: 'Ödənişsiz məzuniyyət',
   permission: 'İcazə', trip: 'Ezamiyyət', hourlyLeave: 'Saatlıq icazə',
+  rest: 'İstirahət günləri',
 }
 
 /**

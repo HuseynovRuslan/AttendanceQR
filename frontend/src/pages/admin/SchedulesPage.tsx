@@ -22,6 +22,7 @@ import {
 import { useHolds, useScopedRole } from '../../auth/AccessContext'
 import { WorkCyclePicker, NO_CYCLE, type WorkCycleValue } from '../../components/WorkCyclePicker'
 import { IconCheck, IconTrash, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { listFailureText } from '../../lib/listFailure'
 import { ShiftPlanner } from './shiftPlan/ShiftPlanner'
 
@@ -146,7 +147,8 @@ function ShiftTemplates() {
   const [listFailed, setListFailed] = useState<number | null>(null)
   async function refresh() {
     setLoading(true)
-    const [s, e] = await Promise.all([api.list(), api.staff()])
+    // The two staff lists have different row types, so the type is named here; the rows are read by the cast below.
+    const [s, e] = await Promise.all([asAnswer(api.list()), asAnswer<{ status: number; data: unknown }>(api.staff())])
     if (s.status === 200 && Array.isArray(s.data)) setRows(s.data as Schedule[])
     setListFailed(s.status === 200 ? null : s.status)
     if (e.status === 200 && Array.isArray(e.data)) setEmployees(e.data as AdminEmployeeRow[])
@@ -158,7 +160,7 @@ function ShiftTemplates() {
   // The branch list for the form's picker. A manager gets their own branches back from the same
   // endpoint, so the choice they are offered is already the choice they are allowed.
   useEffect(() => {
-    void getAdminLocations().then(({ status, data }) => {
+    void asAnswer(getAdminLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setBranches(data.map((l) => ({ id: l.id, name: l.name })))
     })
   }, [])
@@ -207,6 +209,8 @@ function ShiftTemplates() {
     })
     setErr(null); setOk(null)
     setShowForm(true)
+    // The form is at the top of the page: from a low row it would open off-screen.
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   function toggleDay(bit: number) {
@@ -263,7 +267,7 @@ function ShiftTemplates() {
         flexibleNormMinutes: normMinutes,
         flexibleNormPeriod: form.normKind === 'week' ? 'week' : 'day',
       }
-      const res = editingId ? await api.update(editingId, flexiblePayload) : await api.create(flexiblePayload)
+      const res = await asAnswer(editingId ? api.update(editingId, flexiblePayload) : api.create(flexiblePayload))
       afterSave(res)
       return
     }
@@ -287,7 +291,7 @@ function ShiftTemplates() {
       // Said outright, so turning «Elastik» off on an existing shift really turns it off.
       isFlexible: false,
     }
-    const res = editingId ? await api.update(editingId, payload) : await api.create(payload)
+    const res = await asAnswer(editingId ? api.update(editingId, payload) : api.create(payload))
     afterSave(res)
   }
 
@@ -311,7 +315,7 @@ function ShiftTemplates() {
       return
     }
     if (!window.confirm(`"${s.name}" növbəsi silinsin?`)) return
-    const { status, data } = await api.remove(s.id)
+    const { status, data } = await asAnswer(api.remove(s.id))
     if (status === 200) { setOk('Növbə silindi'); void refresh() }
     else if (data && 'error' in data && data.error === 'ScheduleInUse')
       setErr('Bu növbədə işçi var — silmək olmaz')
@@ -348,13 +352,13 @@ function ShiftTemplates() {
       {/* Ərazi üzrə ayır: filter the per-shift counts and the expander to one branch. */}
       {areas.length > 1 && (
         <div className="chip-row" style={{ marginBottom: 14 }}>
-          <span className={`chip${!filterLoc ? ' active' : ''}`} onClick={() => setFilterLoc(null)}>
+          <button type="button" className={`chip${!filterLoc ? ' active' : ''}`} aria-pressed={!filterLoc} onClick={() => setFilterLoc(null)}>
             Bütün filiallar
-          </span>
+          </button>
           {areas.map((a) => (
-            <span key={a.id} className={`chip${filterLoc === a.id ? ' active' : ''}`} onClick={() => setFilterLoc(a.id)}>
+            <button key={a.id} type="button" className={`chip${filterLoc === a.id ? ' active' : ''}`} aria-pressed={filterLoc === a.id} onClick={() => setFilterLoc(a.id)}>
               {a.name}
-            </span>
+            </button>
           ))}
         </div>
       )}
@@ -544,7 +548,8 @@ function ShiftTemplates() {
             </div>
           )}
 
-          <WorkCyclePicker value={form.cycle} onChange={(cycle) => setForm((f) => ({ ...f, cycle }))} />
+          {/* The key: the picker remembers that «Fərdi…» was chosen, and that belongs to one shift, not to the next. */}
+          <WorkCyclePicker key={editingId ?? 'new'} value={form.cycle} onChange={(cycle) => setForm((f) => ({ ...f, cycle }))} />
           </>)}
 
           {err && <div className="fb fb-err" style={{ marginTop: 10 }}><IconX /><span>{err}</span></div>}
@@ -558,12 +563,12 @@ function ShiftTemplates() {
         </div>
       )}
 
-      {loading && <div className="card card-pad muted">Yüklənir…</div>}
+      {loading && <div className="card panel-wait">Yüklənir…</div>}
       {!loading && listFailed != null && (
-        <div className="card card-pad muted" style={{ textAlign: 'center' }}>{listFailureText(listFailed)}</div>
+        <div className="card panel-empty">{listFailureText(listFailed)}</div>
       )}
       {!loading && listFailed == null && rows.length === 0 && (
-        <div className="card card-pad muted" style={{ textAlign: 'center' }}>
+        <div className="card panel-empty">
           Növbə yoxdur. «Yeni növbə» ilə başlayın.
         </div>
       )}

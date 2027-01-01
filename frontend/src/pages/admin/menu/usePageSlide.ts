@@ -4,20 +4,27 @@ import { useLayoutEffect, useRef, type RefObject } from 'react'
 const GLIDE_MS = 360
 const SOFT = 'cubic-bezier(.4, 0, .2, 1)'
 
+interface Menu {
+  /** What the person chose, here or in «Ayarlar». */
+  wish: boolean
+  /** What is on the screen: a phone never shows the narrow menu. */
+  isNarrow: boolean
+}
+
 /**
- * Moves the page with the edge of the menu when the menu changes its width.
+ * Moves the page with the edge of the menu when the person changes the menu's width.
  *
  * The page takes its new width at once and is then only shifted, which costs the browser nothing. With a margin that
  * changed on every frame a table of two hundred rows was laid out anew each time, and the menu moved in jerks.
- *
- * Returns what to call right before the width changes; a window that merely became smaller moves nothing.
+ * A window that merely became smaller moves nothing.
  */
-export function usePageSlide(isNarrow: boolean, menu: RefObject<HTMLElement | null>, page: RefObject<HTMLElement | null>) {
-  const isAsked = useRef(false)
+export function usePageSlide({ wish, isNarrow }: Menu, menu: RefObject<HTMLElement | null>, page: RefObject<HTMLElement | null>) {
+  const before = useRef({ wish, isNarrow })
 
   useLayoutEffect(() => {
-    if (!isAsked.current) return
-    isAsked.current = false
+    const isAsked = before.current.wish !== wish && before.current.isNarrow !== isNarrow
+    before.current = { wish, isNarrow }
+    if (!isAsked) return
     // Maps measure themselves only when the window changes, and would show a grey band.
     const frame = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
     const main = page.current
@@ -35,7 +42,5 @@ export function usePageSlide(isNarrow: boolean, menu: RefObject<HTMLElement | nu
       slide.cancel()
       app.style.overflowX = ''
     }
-  }, [isNarrow, menu, page])
-
-  return () => { isAsked.current = true }
+  }, [wish, isNarrow, menu, page])
 }

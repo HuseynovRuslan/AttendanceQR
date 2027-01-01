@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { sendPhotoWarning, voidFraudRecord } from '../api/attendance'
 import { getImpersonation } from '../api/client'
 import { IconX } from './icons'
 import { FaceFlagBadge } from './FaceFlagBadge'
 import { CORRECTION_ERROR, useCorrectionReason } from './CorrectionReason'
 import { fmtTime } from '../lib/format'
+import { asAnswer } from '../lib/asAnswer'
 
 interface PhotoCompareModalProps {
   /** Header line, e.g. "Ad Soyad — 08.07.2026". */
@@ -45,6 +46,9 @@ export function PhotoCompareModal({
   const [message, setMessage] = useState('')
   const [refusal, setRefusal] = useState<string | null>(null)
   const correction = useCorrectionReason()
+  // Selecting the message and letting the mouse go outside also ends as a click on the backdrop, and the text was lost.
+  // Only a press that began outside closes the window.
+  const pressedOutside = useRef(false)
 
   /**
    * Say it without taking anything away.
@@ -66,7 +70,7 @@ export function PhotoCompareModal({
 
     setBusy(true)
     setFailed(false)
-    const { status, data } = await sendPhotoWarning(recordId, message)
+    const { status, data } = await asAnswer(sendPhotoWarning(recordId, message))
     setBusy(false)
     if (status === 200 && data && 'sent' in data) {
       setDone(data.notified > 0
@@ -121,7 +125,7 @@ export function PhotoCompareModal({
     setBusy(true)
     setFailed(false)
     setRefusal(null)
-    const { status, data } = await voidFraudRecord(recordId, why, { revokeDevice })
+    const { status, data } = await asAnswer(voidFraudRecord(recordId, why, { revokeDevice }))
     setBusy(false)
     if (status === 200 && data && 'voided' in data) {
       setDone(revokeDevice
@@ -150,7 +154,8 @@ export function PhotoCompareModal({
     <>
     {correction.dialog}
     <div
-      onClick={onClose}
+      onMouseDown={(e) => { pressedOutside.current = e.target === e.currentTarget }}
+      onClick={() => { if (pressedOutside.current) onClose() }}
       style={{
         position: 'fixed',
         inset: 0,

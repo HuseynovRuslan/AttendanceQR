@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { RowActions } from '../../components/RowActions'
-import { BulkInvitePage } from './BulkInvitePage'
+import { BulkInvitePage, LIST_GOES_QUESTION } from './BulkInvitePage'
 import { initials } from './todayShift'
 import { PositionSelect } from '../../components/PositionSelect'
 import { fenceSelectFrom, requireGeofenceFrom } from '../../lib/fenceOverride'
@@ -64,6 +64,8 @@ import { useAuth } from '../../auth/AuthContext'
 import { useHolds, useScopedRole } from '../../auth/AccessContext'
 import { CORRECTION_ERROR, useCorrectionReason } from '../../components/CorrectionReason'
 import { StatusBadge } from '../../components/StatusBadge'
+import { asAnswer } from '../../lib/asAnswer'
+import { useEscape } from '../../lib/useEscape'
 import { listFailureText } from '../../lib/listFailure'
 import { employeeHistoryPrompt, employeeReferencedText, type EmployeeHistory, type Referenced } from '../../lib/deleteRefusal'
 import { roleOptionName } from '../../lib/roleNames'
@@ -412,6 +414,8 @@ export function EmployeesPage() {
   const [selectingAll, setSelectingAll] = useState(false)
   const [empColsOpen, setEmpColsOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  useEscape(empColsOpen, () => setEmpColsOpen(false))
+  useEscape(moreOpen, () => setMoreOpen(false))
   const [empCols, setEmpCols] = useState<EmpCols>(readEmpCols)
   const searchRef = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
@@ -477,14 +481,14 @@ export function EmployeesPage() {
     setListing(true)
     if (isManager) {
       // Their roster, whole: the page, the counts and «Hamısını seç» are all computed from it below.
-      const { status, data } = await getManagerEmployees()
+      const { status, data } = await asAnswer(getManagerEmployees())
       if (seq !== reqSeq.current) return
       setListing(false)
       if (status === 200 && Array.isArray(data)) setMgrAll(data)
       setListFailed(status === 200 ? null : status)
       return
     }
-    const [emp, st] = await Promise.all([getEmployees(query), getEmployeeStats(filterLoc)])
+    const [emp, st] = await Promise.all([asAnswer(getEmployees(query)), asAnswer(getEmployeeStats(filterLoc))])
     if (seq !== reqSeq.current) return
     setListing(false)
     if (emp.status === 200 && emp.data && 'items' in emp.data) {
@@ -500,7 +504,7 @@ export function EmployeesPage() {
     void (async () => {
       if (isManager) {
         const [locs, scheds, group] = await Promise.all([
-          getManagerEmployeeBranches(), getManagerSchedules(), getGroupCompanies(),
+          asAnswer(getManagerEmployeeBranches()), asAnswer(getManagerSchedules()), asAnswer(getGroupCompanies()),
         ])
         if (locs.status === 200 && Array.isArray(locs.data)) {
           setLocations(locs.data)
@@ -511,7 +515,7 @@ export function EmployeesPage() {
         return
       }
       const [locs, scheds, group] = await Promise.all([
-        getAdminLocations(), getSchedules(), getGroupCompanies(),
+        asAnswer(getAdminLocations()), asAnswer(getSchedules()), asAnswer(getGroupCompanies()),
       ])
       if (locs.status === 200 && Array.isArray(locs.data)) setLocations(locs.data)
       if (scheds.status === 200 && Array.isArray(scheds.data)) setSchedules(scheds.data)
@@ -614,9 +618,9 @@ export function EmployeesPage() {
       return
     }
     setSelectingAll(true)
-    const { status, data } = await getEmployeeSelection({
+    const { status, data } = await asAnswer(getEmployeeSelection({
       search: searchQ, status: statusSel, locationId: filterLoc, role: roleFilter, showLeft,
-    })
+    }))
     setSelectingAll(false)
     if (status !== 200 || !Array.isArray(data)) {
       setError('Seçim alınmadı')
@@ -655,6 +659,18 @@ export function EmployeesPage() {
   // but in hours that did not add up. The server refuses it too (ScheduleBelongsToOtherBranch).
   const offeredShifts = schedules.filter((s) => s.locationId === null || s.locationId === form.locationId)
 
+  /** The forms, the messages and a new PIN are drawn at the top of the page: from a low row they would open off-screen
+   *  and the button would seem to do nothing. */
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  /** The PINs or links of a bulk import are on screen. They are shown only once, so whatever takes them away asks. */
+  const [bulkListShown, setBulkListShown] = useState(false)
+  function mayLeaveBulkList() {
+    return !bulkListShown || window.confirm(LIST_GOES_QUESTION)
+  }
+
   function startAdd() {
     setEditingId(null)
     setAddMode('single')
@@ -679,14 +695,17 @@ export function EmployeesPage() {
       await startEditAsManager(id)
       return
     }
+    if (!mayLeaveBulkList()) return
     setFormBusy(true)
-    const { status, data } = await getEmployee(id)
+    const { status, data } = await asAnswer(getEmployee(id))
     setFormBusy(false)
+    scrollToTop()
     if (status !== 200 || !data || 'error' in data) {
       setError('İşçi məlumatı gəlmədi')
       return
     }
     const e = data
+    setBulkListShown(false)
     setEditingId(e.id)
     const parts = splitName(e.firstName, e.lastName, e.fullName)
     setForm({
@@ -731,8 +750,9 @@ export function EmployeesPage() {
    */
   async function startEditAsManager(id: string) {
     setFormBusy(true)
-    const { status, data } = await getManagerEmployee(id)
+    const { status, data } = await asAnswer(getManagerEmployee(id))
     setFormBusy(false)
+    scrollToTop()
     if (status !== 200 || !data || 'error' in data) {
       setError('İşçi məlumatı gəlmədi')
       return
@@ -778,6 +798,7 @@ export function EmployeesPage() {
     setShowForm(false)
     setEditingId(null)
     setMgrEditing(null)
+    setBulkListShown(false)
     setError(null)
   }
 
@@ -839,7 +860,7 @@ export function EmployeesPage() {
     }
 
     const res = editingId
-      ? await updateEmployee(editingId, {
+      ? await asAnswer(updateEmployee(editingId, {
           ...payload,
           isActive: form.isActive,
           workStart: form.workStart || null,
@@ -847,12 +868,11 @@ export function EmployeesPage() {
           // Always sent, so unticking the last branch actually clears it. The server ignores this
           // for non-managers and clears any stale rows itself.
           managedLocationIds: form.managedLocationIds,
-        })
-      : await invite(payload)
+        }))
+      : await asAnswer(invite(payload))
     setSaving(false)
 
     if (res.status === 200 && res.data && !('error' in res.data)) {
-      await refresh()
       if (editingId) {
         setOk('İşçi yeniləndi')
         closeForm()
@@ -862,6 +882,8 @@ export function EmployeesPage() {
         setOk(null)
         setShowForm(false)
       }
+      // Last: the new account's PIN is shown only once and must not wait for the list.
+      await refresh()
     } else if (res.data && 'error' in res.data) {
       setError(ERRORS[res.data.error] ?? 'Yadda saxlanmadı')
     } else {
@@ -895,15 +917,16 @@ export function EmployeesPage() {
       paperEmployer: payload.paperEmployer, paperSite: payload.paperSite,
       isActive: editingId ? form.isActive : true,
     }
-    const res = editingId ? await updateManagerEmployee(editingId, input) : await createManagerEmployee(input)
+    const res = editingId ? await asAnswer(updateManagerEmployee(editingId, input)) : await asAnswer(createManagerEmployee(input))
     setSaving(false)
     if (res.status === 200 && res.data && 'id' in res.data) {
-      await refresh()
       // A new account opens with a temporary PIN, shown once — the same card a PIN reset uses.
       const tempPin = 'tempPin' in res.data ? (res.data as { tempPin?: string }).tempPin : undefined
       if (tempPin) setPinReset({ name: input.fullName, pin: tempPin })
       else setOk('İşçi yeniləndi')
       closeForm()
+      // Last: that PIN must not wait for the list.
+      await refresh()
     } else {
       const code = res.data && 'error' in res.data ? res.data.error : ''
       setError(ERRORS[code] ?? 'Yadda saxlanmadı')
@@ -924,14 +947,14 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setDeletingId(e.id)
-    const { status, data } = await deleteEmployee(e.id)
+    const { status, data } = await asAnswer(deleteEmployee(e.id))
 
     // Blocked because this employee has history (attendance, phone-change requests) — offer to wipe that
     // history too (common for test accounts) instead of silently failing. The question names what goes.
     if (status === 409 && data && typeof data === 'object' && 'error' in data && data.error === 'EmployeeHasHistory') {
       const wipe = window.confirm(employeeHistoryPrompt(e.fullName, data as EmployeeHistory))
       if (wipe) {
-        const forced = await deleteEmployee(e.id, true)
+        const forced = await asAnswer(deleteEmployee(e.id, true))
         setDeletingId(null)
         if (forced.status === 200) {
           deselect([e.id])
@@ -963,7 +986,7 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setResettingId(e.id)
-    const { status, data } = await resetEmployeeAttendance(e.id)
+    const { status, data } = await asAnswer(resetEmployeeAttendance(e.id))
     setResettingId(null)
     if (status === 200 && data && 'attendanceRecordsDeleted' in data) {
       setOk(`Tarixçə sıfırlandı (${data.attendanceRecordsDeleted} qeyd silindi) — yenidən test edə bilərsiniz.`)
@@ -977,13 +1000,16 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setLinkBusyId(e.id)
-    const { status, data } = await reinviteEmployee(e.id)
+    const { status, data } = await asAnswer(reinviteEmployee(e.id))
     setLinkBusyId(null)
+    scrollToTop()
     if (status === 200 && data && 'activationToken' in data) {
       setLink({ name: e.fullName, result: data })
       await refresh()
     } else if (data && 'error' in data) {
       setError(ERRORS[data.error] ?? 'Link yaradılmadı')
+    } else {
+      setError('Link yaradılmadı')
     }
   }
 
@@ -991,7 +1017,8 @@ export function EmployeesPage() {
     if (!window.confirm(`"${e.fullName}" üçün PIN sıfırlansın? Yeni müvəqqəti PIN veriləcək — işçi girib öz PIN-ini dəyişməlidir.`)) return
     setError(null)
     setOk(null)
-    const { status, data } = isManager ? await resetManagerEmployeePin(e.id) : await resetPin(e.id)
+    const { status, data } = isManager ? await asAnswer(resetManagerEmployeePin(e.id)) : await asAnswer(resetPin(e.id))
+    scrollToTop()
     if (status === 200 && data && 'tempPin' in data) {
       setPinReset({ name: e.fullName, pin: data.tempPin })
     } else if (data && 'error' in data && data.error === 'NotActivated') {
@@ -1019,14 +1046,14 @@ export function EmployeesPage() {
     setError(null)
     setOk(null)
     setTogglingId(e.id)
-    const card = await getManagerEmployee(e.id)
+    const card = await asAnswer(getManagerEmployee(e.id))
     if (card.status !== 200 || !card.data || 'error' in card.data) {
       setTogglingId(null)
       const code = card.data && 'error' in card.data ? card.data.error : undefined
       setError(activeRefusalText(code) ?? 'İşçi məlumatı gəlmədi')
       return
     }
-    const res = await updateManagerEmployee(e.id, withActive(card.data, next))
+    const res = await asAnswer(updateManagerEmployee(e.id, withActive(card.data, next)))
     setTogglingId(null)
     if (res.status === 200 && res.data && 'id' in res.data) {
       await refresh()
@@ -1041,7 +1068,7 @@ export function EmployeesPage() {
     if (!window.confirm(`"${e.fullName}" üçün referans şəkli sıfırlansın? İşçi növbəti dəfə öz telefonu ilə giriş edəndə yeni referans avtomatik yaranacaq.`)) return
     setRefBusy(true)
     setError(null)
-    const { status } = await resetReferencePhoto(e.id)
+    const { status } = await asAnswer(resetReferencePhoto(e.id))
     setRefBusy(false)
     if (status === 200) setOk(`"${e.fullName}" üçün referans sıfırlandı — növbəti girişdə yenilənəcək.`)
     else setError('Referans sıfırlanmadı')
@@ -1051,24 +1078,32 @@ export function EmployeesPage() {
     if (!window.confirm('BÜTÜN işçilərin referans şəkli sıfırlansın? Hər kəs növbəti dəfə öz telefonu ilə giriş edəndə referans avtomatik düzgün üzlə yenilənəcək.')) return
     setRefBusy(true)
     setError(null)
-    const { status, data } = await resetAllReferencePhotos()
+    const { status, data } = await asAnswer(resetAllReferencePhotos())
     setRefBusy(false)
     if (status === 200 && data && 'reset' in data)
       setOk(`${data.reset} işçinin referansı sıfırlandı — hərə növbəti girişdə yenilənəcək.`)
     else setError('Referanslar sıfırlanmadı')
   }
 
+  // Only the newest request may fill the panel: a slow answer for the person looked at before would otherwise put their
+  // records, with working edit buttons, under the name of the person on screen now.
+  const attendanceSeq = useRef(0)
+
   async function openAttendance(e: AdminEmployeeRow) {
     setAttendanceEmployee(e)
+    setAttendanceRecords([])
     setAttendanceError(null)
     setEditingRecordId(null)
     setShowCreateRecord(false)
+    scrollToTop()
     await refreshAttendance(e.id)
   }
 
   async function refreshAttendance(employeeId: string) {
+    const seq = ++attendanceSeq.current
     setAttendanceLoading(true)
-    const { status, data } = await getEmployeeAttendance(employeeId)
+    const { status, data } = await asAnswer(getEmployeeAttendance(employeeId))
+    if (seq !== attendanceSeq.current) return
     setAttendanceLoading(false)
     if (status === 200 && Array.isArray(data)) {
       setAttendanceRecords(data)
@@ -1078,6 +1113,8 @@ export function EmployeesPage() {
   }
 
   function closeAttendance() {
+    attendanceSeq.current++
+    setAttendanceLoading(false)
     setAttendanceEmployee(null)
     setAttendanceRecords([])
     setEditingRecordId(null)
@@ -1097,12 +1134,12 @@ export function EmployeesPage() {
     if (!reason) return
     setSavingRecord(true)
     setAttendanceError(null)
-    const { status, data } = await adminUpdateRecord(
+    const { status, data } = await asAnswer(adminUpdateRecord(
       editingRecordId,
       fromLocalInputValue(editCheckIn),
       fromLocalInputValue(editCheckOut),
       reason,
-    )
+    ))
     setSavingRecord(false)
     if (status === 200) {
       setEditingRecordId(null)
@@ -1124,7 +1161,7 @@ export function EmployeesPage() {
     if (!reason) return
     setSavingRecord(true)
     setAttendanceError(null)
-    const { status, data } = await adminClearCheckout(r.recordId, reason)
+    const { status, data } = await asAnswer(adminClearCheckout(r.recordId, reason))
     setSavingRecord(false)
     if (status === 200) {
       await refreshAttendance(attendanceEmployee.id)
@@ -1142,7 +1179,7 @@ export function EmployeesPage() {
     setSavingRecord(true)
     setAttendanceError(null)
     const checkIn = fromLocalInputValue(createCheckIn)!
-    const { status, data } = await adminCreateRecord(attendanceEmployee.id, createDate, checkIn, fromLocalInputValue(createCheckOut), reason)
+    const { status, data } = await asAnswer(adminCreateRecord(attendanceEmployee.id, createDate, checkIn, fromLocalInputValue(createCheckOut), reason))
     setSavingRecord(false)
     if (status === 200) {
       setShowCreateRecord(false)
@@ -1207,12 +1244,12 @@ export function EmployeesPage() {
           (shift!.isFlexible
             // A free-hours shift has no hours to quote: the stored 00:00–23:59 is a placeholder, not a time.
             ? `${FREE_MODE}: saat yoxdur — işçilər istənilən saatda gəlib-gedir, gecikmə və qayıb hesablanmır.`
-            : `Saat: ${shift!.shiftStart}–${shift!.shiftEnd}. Növbənin saatı sonradan dəyişsə, ` +
-              'KEÇMİŞ günlər də yenidən hesablanır — hesabatlar növbədən oxunur.'),
+            : `Saat: ${shift!.shiftStart}–${shift!.shiftEnd}. Yeni növbə bu gündən qüvvəyə minir — ` +
+              'keçmiş günlər köhnə növbə ilə qalır.'),
     )) return
 
     setSharing(true)
-    const { status, data } = await bulkSchedule(targets.map((t) => t.id), clearing ? null : shiftId)
+    const { status, data } = await asAnswer(bulkSchedule(targets.map((t) => t.id), clearing ? null : shiftId))
     setSharing(false)
     if (status === 200 && data && !('error' in data)) {
       await refresh()
@@ -1256,8 +1293,8 @@ ${back}`,
     // A manager's own route narrows it to their branches' plain staff and skips the rest, rather than
     // failing the call over one name they may not act on.
     const { status, data } = isManager
-      ? await bulkPermissionAsManager(affected.map((t) => t.id), permission, allowed)
-      : await bulkPermission(affected.map((t) => t.id), permission, allowed)
+      ? await asAnswer(bulkPermissionAsManager(affected.map((t) => t.id), permission, allowed))
+      : await asAnswer(bulkPermission(affected.map((t) => t.id), permission, allowed))
     setSharing(false)
     if (status === 200 && data && 'changed' in data) {
       const skipped = data.skipped ?? 0
@@ -1294,7 +1331,7 @@ ${back}`,
     )) return
 
     setIssuing(true)
-    const { status, data } = await bulkResetPin(targets.map((t) => t.id))
+    const { status, data } = await asAnswer(bulkResetPin(targets.map((t) => t.id)))
     setIssuing(false)
     if (status === 200 && data && !('error' in data)) {
       setPinList(data as BulkPinResult)
@@ -1320,6 +1357,10 @@ ${back}`,
 
   // The pager counts the whole matching set, which only the server knows now.
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  // Deleting the only person on the last page leaves the reader on a page that no longer exists.
+  useEffect(() => {
+    if (!listing && page > pageCount) setPage(pageCount)
+  }, [listing, page, pageCount])
   /** A manager's row with the server's answer about it — they tick and bulk-change only their own
    *  branches' plain staff; a colleague is changed one at a time. */
   const mgr = (e: AdminEmployeeRow) => e as ManagerRosterRow
@@ -1407,7 +1448,11 @@ ${back}`,
             <button
               className="btn btn-sm btn-primary"
               disabled={isManager && addable.length === 0}
-              onClick={showForm && !editingId ? closeForm : startAdd}
+              onClick={() => {
+                if (!mayLeaveBulkList()) return
+                if (showForm && !editingId) closeForm()
+                else startAdd()
+              }}
             >
               <IconUsers /> İşçi əlavə et
             </button>
@@ -1656,18 +1701,25 @@ ${back}`,
           Toplu əlavə used to be its own page; it now lives here so onboarding is one button. */}
       {showForm && !editingId && !isManager && (
         <div className="chip-row" style={{ marginBottom: 10 }}>
-          <span className={`chip${addMode === 'single' ? ' active' : ''}`} onClick={() => setAddMode('single')}>
+          <button type="button"
+            className={`chip${addMode === 'single' ? ' active' : ''}`} aria-pressed={addMode === 'single'}
+            onClick={() => {
+              if (!mayLeaveBulkList()) return
+              setBulkListShown(false)
+              setAddMode('single')
+            }}
+          >
             Tək-tək
-          </span>
-          <span className={`chip${addMode === 'bulk' ? ' active' : ''}`} onClick={() => setAddMode('bulk')}>
+          </button>
+          <button type="button" className={`chip${addMode === 'bulk' ? ' active' : ''}`} aria-pressed={addMode === 'bulk'} onClick={() => setAddMode('bulk')}>
             Toplu əlavə
-          </span>
+          </button>
         </div>
       )}
 
       {showForm && !editingId && addMode === 'bulk' && !isManager && (
         <div className="card card-pad" style={{ marginBottom: 16, maxWidth: 900 }}>
-          <BulkInvitePage />
+          <BulkInvitePage onImported={() => { setBulkListShown(true); void refresh() }} />
         </div>
       )}
 
@@ -1967,7 +2019,7 @@ ${back}`,
             <label style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>
               QR posteri
               <select
-                className="input"
+                className="inp"
                 value={form.qrlessOverride}
                 disabled={!mayOverrideCheckIn}
                 onChange={(e) => set('qrlessOverride', e.target.value as '' | 'on' | 'off')}
@@ -1982,7 +2034,7 @@ ${back}`,
             <label style={{ display: 'block', fontSize: 12 }}>
               GPS divarı
               <select
-                className="input"
+                className="inp"
                 value={form.fenceOverride}
                 disabled={!mayOverrideCheckIn}
                 onChange={(e) => set('fenceOverride', e.target.value as '' | 'on' | 'off')}
@@ -2193,7 +2245,7 @@ ${back}`,
             )}
           </div>
 
-          {attendanceLoading && <p className="muted">Yüklənir…</p>}
+          {attendanceLoading && <div className="panel-wait">Yüklənir…</div>}
 
           <div className="tbl-wrap tbl-cards">
             <table>
@@ -2351,7 +2403,7 @@ ${back}`,
                   </button>
                 )}
                 <div className="emp-more-w">
-                  <button className={`emp-bar-b${moreOpen ? ' on' : ''}`} onClick={() => setMoreOpen((v) => !v)}>
+                  <button className={`emp-bar-b${moreOpen ? ' on' : ''}`} aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
                     Daha çox <IconChevronDown />
                   </button>
                   {moreOpen && (
@@ -2441,7 +2493,7 @@ ${back}`,
                 {selected.size} seçilib — seçimi götür
               </button>
             )}
-            <button className={`att-tool${empColsOpen ? ' on' : ''}`} onClick={() => setEmpColsOpen((v) => !v)}>
+            <button className={`att-tool${empColsOpen ? ' on' : ''}`} aria-expanded={empColsOpen} onClick={() => setEmpColsOpen((v) => !v)}>
               <IconColumns />
               Sütunlar
             </button>
@@ -2529,7 +2581,7 @@ ${back}`,
             </select>
           </div>}
           {activeFilterCount > 0 && (
-            <button className="att-reset" style={{ alignSelf: 'flex-end', height: 38 }} onClick={resetFilters}>
+            <button className="att-reset" style={{ alignSelf: 'flex-end', height: 36 }} onClick={resetFilters}>
               Sıfırla
             </button>
           )}
@@ -2759,7 +2811,7 @@ ${back}`,
               <tr>
                 <td colSpan={empColCount} className="muted" style={{ textAlign: 'center', padding: 28 }}>
                   {listing
-                    ? 'Yüklənir…'
+                    ? <span className="panel-wait">Yüklənir…</span>
                     : listFailed != null
                       ? listFailureText(listFailed)
                       : activeFilterCount > 0 || showLeft
@@ -2813,21 +2865,7 @@ ${back}`,
 
 function pill(text: string, color: string, bg: string) {
   return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        padding: '2px 9px',
-        borderRadius: 999,
-        fontSize: 11,
-        fontWeight: 700,
-        color,
-        background: bg,
-      }}
-    >
-      {text}
-    </span>
+    <span className="badge" style={{ color, background: bg }}>{text}</span>
   )
 }
 

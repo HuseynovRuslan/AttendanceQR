@@ -8,6 +8,8 @@ import {
 import { correctionError, useCorrectionReason } from '../../components/CorrectionReason'
 import { IconCheck, IconX } from '../../components/icons'
 import { fmtDayMonth, fmtTime } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
+import { listFailureText } from '../../lib/listFailure'
 import { useHolds } from '../../auth/AccessContext'
 
 export function MissedCheckoutPage() {
@@ -17,6 +19,8 @@ export function MissedCheckoutPage() {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The list itself did not come. Apart from `error`, because then nobody knows whether requests wait.
+  const [loadError, setLoadError] = useState<string | null>(null)
   const reason = useCorrectionReason()
 
   useEffect(() => {
@@ -25,8 +29,13 @@ export function MissedCheckoutPage() {
 
   async function load() {
     setLoading(true)
-    const r = await getMissedCheckoutPending()
-    if (r.status === 200 && Array.isArray(r.data)) setRows(r.data)
+    const r = await asAnswer(getMissedCheckoutPending())
+    if (r.status === 200 && Array.isArray(r.data)) {
+      setRows(r.data)
+      setLoadError(null)
+    } else {
+      setLoadError(listFailureText(r.status))
+    }
     setLoading(false)
   }
 
@@ -52,7 +61,7 @@ export function MissedCheckoutPage() {
     if (why === null) return
     setBusyId(row.id)
     setError(null)
-    const r = kind === 'approve' ? await approveMissedCheckout(row.id, why) : await rejectMissedCheckout(row.id, why)
+    const r = await asAnswer(kind === 'approve' ? approveMissedCheckout(row.id, why) : rejectMissedCheckout(row.id, why))
     setBusyId(null)
     if (r.status === 200) {
       setRows((rs) => rs.filter((x) => x.id !== row.id))
@@ -72,9 +81,11 @@ export function MissedCheckoutPage() {
       {reason.dialog}
 
       {loading ? (
-        <div className="muted">Yüklənir…</div>
+        <div className="panel-wait">Yüklənir…</div>
+      ) : loadError ? (
+        <div className="fb fb-err"><IconX /><span>{loadError}</span></div>
       ) : rows.length === 0 ? (
-        <div className="card card-pad muted">Gözləyən tələb yoxdur ✓</div>
+        <div className="card panel-empty">Gözləyən tələb yoxdur ✓</div>
       ) : (
         <div className="tbl-wrap tbl-cards">
           <table>
@@ -99,37 +110,22 @@ export function MissedCheckoutPage() {
                   <td data-label="Getdiyi saat" className="mono" style={{ fontWeight: 700 }}>{fmtTime(r.requestedCheckOutAtUtc)}</td>
                   <td data-label="Səbəb" style={{ maxWidth: 220 }}>{r.reason}</td>
                   <td>
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        minWidth: 26,
-                        textAlign: 'center',
-                        padding: '2px 8px',
-                        borderRadius: 999,
-                        fontWeight: 800,
-                        fontSize: 13,
-                        color: r.monthlyCount >= 3 ? '#b91c1c' : r.monthlyCount >= 2 ? '#b45309' : '#475569',
-                        background: r.monthlyCount >= 3 ? '#fee2e2' : r.monthlyCount >= 2 ? '#fef3c7' : '#f1f5f9',
-                      }}
-                    >
-                      {r.monthlyCount}
-                    </span>
+                    <span className={`badge ${r.monthlyCount >= 3 ? 'b-absent' : r.monthlyCount >= 2 ? 'b-late' : 'b-permission'}`}>{r.monthlyCount}</span>
                   </td>
                   <td data-label="">
                     {mayCorrect && <>
                     <button
-                      className="btn btn-sm"
+                      className="btn btn-sm btn-primary"
                       disabled={busyId === r.id}
                       onClick={() => act(r, 'approve')}
-                      style={{ background: '#16a34a', color: '#fff', marginRight: 6 }}
+                      style={{ marginRight: 6 }}
                     >
                       <IconCheck /> Təsdiqlə
                     </button>
                     <button
-                      className="btn btn-sm"
+                      className="btn btn-sm btn-ghost-danger"
                       disabled={busyId === r.id}
                       onClick={() => act(r, 'reject')}
-                      style={{ color: '#b91c1c' }}
                     >
                       <IconX /> Rədd
                     </button>

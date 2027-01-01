@@ -21,9 +21,11 @@ function inspect() {
       if (pen.measureText(el.selectedOptions[0].text).width > el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) + 1) cut.push(`${nameOf(el)} «${el.selectedOptions[0].text}»`)
     }
     if (speaks && el.matches('button, a.btn, .badge, .bdg, th, .nav-label, .topbar-title, .lux-pill-l, .lux-pill-n, label, .att-kpi-l, h1, h2, h3')) {
-      const range = document.createRange(); range.selectNodeContents(el)
-      const lines = new Set([...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round(r.top / 6)))
-      if (lines.size > 1 && el.getBoundingClientRect().height > parseFloat(s.fontSize) * 2.2) broken.push(`${nameOf(el)} «${words(el)}»`)
+      // Only the letters: an icon beside them stands a little higher and is no second line.
+      const range = document.createRange(), tops = []
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      while (walk.nextNode()) { range.selectNodeContents(walk.currentNode); tops.push(...[...range.getClientRects()].filter((r) => r.width > 1).map((r) => r.top + r.height / 2)) }
+      if (tops.length && Math.max(...tops) - Math.min(...tops) > parseFloat(s.fontSize) * 0.9) broken.push(`${nameOf(el)} «${words(el)}»`)
     }
   }
   const fonts = {}
@@ -31,8 +33,8 @@ function inspect() {
   return { sideways: Math.max(0, document.documentElement.scrollWidth - width), cut, broken, fonts, height: document.documentElement.scrollHeight }
 }
 
-const args = readArgs(process.argv.slice(2), { pages: 'all', sizes: 'desktop,wide,phone', name: 'clip', jobs: '3', narrow: false })
-const pages = args.pages === 'all' ? PANEL_PAGES.filter((p) => p.key !== 'settings') : choosePages(args.pages)
+const args = readArgs(process.argv.slice(2), { pages: 'all', sizes: 'desktop,wide,phone', name: 'clip', jobs: '3', narrow: false, old: false })
+const pages = args.pages === 'all' ? PANEL_PAGES.filter((p) => p.key !== 'settings' || !args.old) : choosePages(args.pages)
 const server = await startServer()
 const browser = await launch()
 if (!server.reused) await warmUp(browser)

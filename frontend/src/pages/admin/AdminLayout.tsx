@@ -5,7 +5,6 @@ import { useAccess } from '../../auth/AccessContext'
 import { canOpen, PANEL_PAGES, pagesAfterSwitch } from '../../lib/panelAccess'
 import { getImpersonation } from '../../api/client'
 import { useBranding, useFeatureEnabled, FEATURE } from '../../branding/BrandingContext'
-import { BrandLogo } from '../../components/BrandLogo'
 import { NotificationBell } from '../../components/NotificationBell'
 import { getSidebarBadges, type SidebarBadges } from '../../api/notifications'
 import { getHourlyLeavePendingCount } from '../../api/hourlyLeave'
@@ -13,7 +12,7 @@ import { getSiteVisitReviewCount } from '../../api/siteVisits'
 import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ApprovalsProvider, useApprovals } from './approvals/ApprovalsContext'
 import { screensFor } from './approvals/model'
-import { displayRoleName, roleDefinitionName } from '../../lib/roleNames'
+import { hasOnlyModelRoles, panelRoleName } from '../../lib/roleNames'
 import {
   IconAlert,
   IconBell,
@@ -30,7 +29,6 @@ import {
   IconHome,
   IconLaptop,
   IconKey,
-  IconLogout,
   IconMapPin,
   IconMenu,
   IconMoney,
@@ -47,13 +45,18 @@ import {
   IconX,
 } from '../../components/icons'
 import { IconInbox, IconPanelLeft } from '../../components/panelIcons'
+import { HelpDrawer } from './help/HelpDrawer'
+import { AccountMenu } from './menu/AccountMenu'
+import { CompanyMark } from './menu/CompanyMark'
 import { MenuGroups, type MenuGroup } from './menu/MenuGroups'
+import { MenuLogo } from './menu/MenuLogo'
 import { useHoverGroups } from './menu/menuHover'
-import { useIsDesk, useMenuPrefs } from './menu/menuPrefs'
+import { updateMenuPrefs, useIsDesk, useMenuPrefs } from './menu/menuPrefs'
 import { usePageSlide } from './menu/usePageSlide'
+import { useListEscape } from './useListEscape'
 import './menu/menu.css'
-
-const ROLE_DOT: Record<string, string> = { Admin: '#F59E0B', Manager: '#7CB342' }
+import './look.css'
+import './panel.css'
 
 const PAGE_META: Record<string, { title: string; sub: string }> = {
   // Deliberately EMPTY — see the topbar below. The dashboard writes its own «İdarəetmə paneli»
@@ -97,6 +100,7 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/bulk-invite': { title: 'Toplu əlavə', sub: 'Çoxlu işçini birdən əlavə et' },
   '/admin/device-changes': { title: 'Cihazlar', sub: 'Gözləyən tələblər və bağlı cihazlar' },
   '/admin/pin-resets': { title: 'PIN sıfırlama', sub: 'PIN-ini unudan işçilərin tələbləri' },
+  '/admin/settings': { title: 'Ayarlar', sub: 'Hesabınız, bildirişləriniz və menyu' },
 }
 
 const MOBILE_BREAKPOINT = 680
@@ -114,16 +118,13 @@ export function AdminLayout() {
 }
 
 function AdminLayoutFrame() {
-  const { role, email, logout } = useAuth()
+  const { role } = useAuth()
   const { access } = useAccess()
-  const branding = useBranding()
+  const company = useBranding().displayName
   const location = useLocation()
   const enforced = access?.mode === 'Enforced'
   const isAdmin = enforced ? !!access?.companyAdmin : role === 'Admin'
-  // Somebody whose panel comes only from a role in the new model — plain staff by today's role. Today's manager
-  // stays today's manager after the switch (the model mirrors them), and so does an admin who is still the
-  // Company administrator; a token admin the model no longer makes one is named by their roles instead.
-  const modelOnly = role === 'Admin' ? enforced && !access?.companyAdmin : role !== 'Manager'
+  const modelOnly = hasOnlyModelRoles(role, access)
   // The bell and the shelf counts: today the admin's; in Enforced whoever holds «dashboard.view» — the server
   // narrows every count to the people they hold that line's right over.
   const hasActionItems = enforced ? !!access?.permissions.some((p) => p.key === 'dashboard.view') : isAdmin
@@ -151,7 +152,8 @@ function AdminLayoutFrame() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const menu = useMenuPrefs()
   const isDesk = useIsDesk()
-  const isNarrow = menu.prefs.narrow && isDesk
+  const isNarrow = menu.narrow && isDesk
+  const [isHelpOpen, setIsHelpOpen] = useState(false)
   const hover = useHoverGroups()
   const nav = useRef<HTMLElement>(null)
 
@@ -160,14 +162,11 @@ function AdminLayoutFrame() {
     document.body.classList.add('panel-font')
     return () => document.body.classList.remove('panel-font')
   }, [])
+  useListEscape()
 
   const sidebar = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
-  const slidePage = usePageSlide(isNarrow, sidebar, main)
-  function toggleWidth() {
-    slidePage()
-    menu.update({ narrow: !isNarrow })
-  }
+  usePageSlide({ wish: menu.narrow, isNarrow }, sidebar, main)
 
   // A new page starts at its top. Going back keeps the browser's own place.
   const navigationType = useNavigationType()
@@ -254,9 +253,12 @@ function AdminLayoutFrame() {
     '/admin/today': badges?.suspiciousToday,
   }
 
-  // Close the drawer on every navigation, and if the window is resized past the mobile
+  // Close the drawer and the help on every navigation, and if the window is resized past the mobile
   // breakpoint while it happens to be open (e.g. rotating a tablet, or a resizable dev window).
-  useEffect(() => setSidebarOpen(false), [location.pathname])
+  useEffect(() => {
+    setSidebarOpen(false)
+    setIsHelpOpen(false)
+  }, [location.pathname])
   useEffect(() => {
     function onResize() {
       if (window.innerWidth > MOBILE_BREAKPOINT) setSidebarOpen(false)
@@ -389,13 +391,6 @@ function AdminLayoutFrame() {
   const laterPages = PANEL_PAGES.filter((p) => p.menu !== false && later.has(p.path)
     && (p.path !== 'hourly-leaves' || hourlyLeaveOn)
     && (p.path !== 'site-visits' || siteVisitsOn))
-  // Their roles' names under the e-mail, for somebody the old two labels do not describe.
-  // Shown in English under the owner's hierarchy (lib/roleNames): the server's displayRole for the person, or
-  // the names of their roles for somebody today's two roles do not describe.
-  const roleLabel = modelOnly
-    ? [...new Set((access?.assignments ?? [])
-        .map((a) => roleDefinitionName(a.roleName, a.template, !!access?.roleHierarchy)).filter(Boolean))].join(', ') || 'Panel'
-    : displayRoleName(access?.displayRole, role)
 
   return (
     <div className={`app${isNarrow ? ' menu-narrow' : ''}`}>
@@ -409,31 +404,10 @@ function AdminLayoutFrame() {
         onPointerEnter={hover.onMenuEnter}
         onPointerLeave={hover.onMenuLeave}
       >
-        <div className="sidebar-logo">
-          <div className="logo-mark">
-            <BrandLogo size={34} />
-          </div>
-          {/* Same as the login screen: on app.qrlog.az there is no company to name, and the fallback
-              printed "Davamiyyət" straight above "Davamiyyət sistemi". With no name, the mark and the
-              one line say it. */}
-          <div className="logo-text">
-            {branding.displayName && <div className="t1">{branding.displayName}</div>}
-            <div className="t2">Davamiyyət sistemi</div>
-          </div>
-        </div>
-
-        <div className="sidebar-role" title={isNarrow ? `${email ?? ''} · ${roleLabel}` : undefined}>
-          <div className="role-badge">
-            <span className="role-dot" style={{ background: ROLE_DOT[role ?? ''] ?? '#7CB342' }} />
-            <div>
-              <div className="role-name" title={email ?? undefined}>{email ?? '—'}</div>
-              <div className="role-area">{roleLabel}</div>
-            </div>
-          </div>
-        </div>
+        <MenuLogo />
 
         <nav ref={nav} className="sidebar-nav" aria-label="Bölmələr">
-          <MenuGroups groups={sections} counts={badgeFor} isNarrow={isNarrow} folded={menu.prefs.folded} update={menu.update} hover={hover} />
+          <MenuGroups groups={sections} counts={badgeFor} isNarrow={isNarrow} folded={menu.folded} update={updateMenuPrefs} hover={hover} />
           {laterPages.length > 0 && (
             <div className="nav-section nav-later">
               <div className="nav-section-title">Keçiddən sonra açılacaq</div>
@@ -457,15 +431,7 @@ function AdminLayoutFrame() {
               <span className="nav-label">İşçi rejimi (skan)</span>
             </Link>
           )}
-          <button
-            onClick={logout}
-            className="nav-item"
-            style={{ color: 'var(--c400)' }}
-            title={isNarrow ? 'Çıxış' : undefined}
-          >
-            <IconLogout />
-            <span className="nav-label">Çıxış</span>
-          </button>
+          <AccountMenu roleLabel={panelRoleName(role, access)} isNarrow={isNarrow} onHelp={() => setIsHelpOpen(true)} />
         </div>
       </aside>
 
@@ -482,7 +448,7 @@ function AdminLayoutFrame() {
             <button
               type="button"
               className="menu-toggle"
-              onClick={toggleWidth}
+              onClick={() => updateMenuPrefs({ narrow: !isNarrow })}
               aria-label={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
               title={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
               aria-expanded={!isNarrow}
@@ -490,19 +456,16 @@ function AdminLayoutFrame() {
             >
               <IconPanelLeft />
             </button>
+            <CompanyMark />
             <div style={{ minWidth: 0 }}>
-              {/* Where a page names itself (the dashboard does, under its own live pill), the bar
-                  states the CONTEXT instead of repeating the name: which company you are looking at,
-                  which is the one thing an operator switching between five of them needs on screen. */}
-              {meta.title
-                ? <>
-                    <div className="topbar-title">{meta.title}</div>
-                    <div className="topbar-sub">{meta.sub}</div>
-                  </>
-                : <>
-                    <div className="topbar-title">{branding.displayName ?? 'Şirkət'}</div>
-                    <div className="topbar-sub">{meta.sub || 'İdarəetmə · canlı davamiyyət'}</div>
-                  </>}
+              {/* The company is named here and nowhere else (the menu has the product's logo): beside the page's sub-title,
+                  or in the place of the title where a page names itself, as the dashboard does. */}
+              <div className="topbar-title">{meta.title || company || 'Şirkət'}</div>
+              <div className="topbar-sub">
+                {/* A phone has no room for both: there the company's sign stands beside, and the words are the page's. */}
+                {meta.title && company && <span className="topbar-company">{company}{meta.sub && ' · '}</span>}
+                {meta.sub || (!meta.title && 'İdarəetmə · canlı davamiyyət')}
+              </div>
             </div>
           </div>
           <div className="topbar-right">{hasBell && <NotificationBell actionItems={hasActionItems} />}</div>
@@ -515,6 +478,7 @@ function AdminLayoutFrame() {
           </Suspense>
         </div>
       </main>
+      {isHelpOpen && <HelpDrawer onClose={() => setIsHelpOpen(false)} />}
     </div>
   )
 }

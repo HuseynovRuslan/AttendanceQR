@@ -14,11 +14,12 @@ import {
   type PlanShift,
 } from '../../../api/shiftPlan'
 import { IconCheck, IconChevronLeft, IconChevronRight, IconSearch, IconX } from '../../../components/icons'
+import { asAnswer } from '../../../lib/asAnswer'
 import { HistoryPanel } from './HistoryPanel'
 import { PlanDrawer, type DrawerSeed } from './PlanDrawer'
 import { PreviewSummary } from './PreviewSummary'
 import {
-  bandOf, dayLabel, datesOf, hoursText, initials, LEAVE_LABEL, rangeLabel, rangeOf, shortRestDays, step, weekday, WEEKDAYS_SHORT, type View,
+  addDays, bandOf, dayLabel, datesOf, hoursText, initials, LEAVE_LABEL, rangeLabel, rangeOf, shortRestDays, step, weekday, WEEKDAYS_SHORT, type View,
 } from './planModel'
 import './shiftPlan.css'
 
@@ -94,7 +95,7 @@ export function ShiftPlanner() {
   // The branches this person may plan; the last one used is opened again.
   useEffect(() => {
     void (async () => {
-      const { status, data } = await getPlanLocations()
+      const { status, data } = await asAnswer(getPlanLocations())
       if (status !== 200 || !Array.isArray(data)) { setLocations([]); setFailed('Filiallar yüklənmədi.'); setLoading(false); return }
       setLocations(data)
       const remembered = readStored(LOCATION_KEY)
@@ -108,7 +109,7 @@ export function ShiftPlanner() {
     const mine = ++request.current
     setLoading(true)
     setFailed(null)
-    const { status, data } = await getShiftPlan(locationId, from, to)
+    const { status, data } = await asAnswer(getShiftPlan(locationId, from, to))
     if (mine !== request.current) return
     if (status === 200 && data && 'employees' in data) setGrid(data as PlanGrid)
     else setFailed(status === 403 ? 'Bu filialın planına baxmaq səlahiyyətiniz yoxdur.' : 'Plan yüklənmədi. Bağlantını yoxlayıb yenidən cəhd edin.')
@@ -123,7 +124,11 @@ export function ShiftPlanner() {
   }, [toast])
 
   const today = grid?.today ?? localToday()
-  const dates = useMemo(() => datesOf(from, to), [from, to])
+  // The days of the grid on screen, not of the week just asked for: until it comes, the old shifts would stand under the
+  // new days.
+  const shownFrom = grid?.from ?? from
+  const shownTo = grid?.to ?? to
+  const dates = useMemo(() => datesOf(shownFrom, shownTo), [shownFrom, shownTo])
   const shifts = grid?.schedules ?? []
   const shiftById = useMemo(() => new Map(shifts.map((s) => [s.id, s])), [shifts])
 
@@ -139,7 +144,7 @@ export function ShiftPlanner() {
   /** Saves a plan; asks first when it reaches back into days already worked. */
   const apply = useCallback(async (body: PlanApply, done?: (n: number) => void) => {
     setSaving(true)
-    const { status, data } = await applyShiftPlan({ ...body, locationId })
+    const { status, data } = await asAnswer(applyShiftPlan({ ...body, locationId }))
     setSaving(false)
     if (status === 200 && data && 'ok' in data) {
       const n = data.set + data.cleared
@@ -170,7 +175,7 @@ export function ShiftPlanner() {
   /** Asks the server what a bulk change would do, and shows it for a yes before anything is written. */
   const ask = useCallback(async (body: PlanApply) => {
     setSaving(true)
-    const { status, data } = await applyShiftPlan({ ...body, locationId, preview: true })
+    const { status, data } = await asAnswer(applyShiftPlan({ ...body, locationId, preview: true }))
     setSaving(false)
     if (status === 200 && data && 'preview' in data) {
       setCheck({ request: body, preview: data })
@@ -183,7 +188,7 @@ export function ShiftPlanner() {
   /** Puts back what a change replaced; days somebody changed since are left as they are now. */
   const undo = useCallback(async (change: string, confirmPast = false) => {
     setSaving(true)
-    const { status, data } = await undoPlanChange(change, confirmPast)
+    const { status, data } = await asAnswer(undoPlanChange(change, confirmPast))
     setSaving(false)
     if (status === 200 && data && 'ok' in data) {
       setToast({
@@ -513,7 +518,11 @@ function ShiftSelect(props: {
 }
 
 function Actual({ day, today }: { day: PlanDay; today: string }) {
-  if (day.checkIn) return <span className="sp-times">{day.checkIn}–{day.checkOut ?? 'işdə'}</span>
+  // No check-out: still at work, or, once the shift's own day is over, a check-out that was forgotten. A night shift is
+  // still going on the morning after.
+  const lastDay = day.overnight ? addDays(day.date, 1) : day.date
+  const noCheckOut = lastDay < today ? 'çıxış yoxdur' : 'işdə'
+  if (day.checkIn) return <span className="sp-times">{day.checkIn}–{day.checkOut ?? noCheckOut}</span>
   if (day.date < today && day.working && !day.leave && !day.holiday) return <span className="sp-missed">Gəlməyib</span>
   return <span className="muted">—</span>
 }
@@ -633,14 +642,17 @@ function CellMenu(props: {
   const { employee, day, rect, shifts, onClose, onChoose } = props
   const ref = useRef<HTMLDivElement>(null)
 
+  // Once, when the menu opens: onClose is new on every draw of the planner (see PlanDrawer).
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('button[aria-checked="true"], button')?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current() }
+    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) close.current() }
     window.addEventListener('keydown', onKey)
     window.addEventListener('mousedown', onDown)
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onDown) }
-  }, [onClose])
+  }, [])
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -685,12 +697,20 @@ function CellMenu(props: {
 
 function ConfirmPast({ pending, saving, onCancel, onConfirm }: { pending: Pending; saving: boolean; onCancel: () => void; onConfirm: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  const cancel = useRef(onCancel)
+  cancel.current = onCancel
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('.btn')?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onCancel])
+    // Capture phase, and the Escape stops here: this question opens over «Yeni plan» or «Tarixçə», and their own Escape
+    // would close them too — with the whole plan that was filled in.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      cancel.current()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
   return (
     <div className="sp-overlay" role="presentation">
       <div ref={ref} className="sp-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sp-past-title" aria-describedby="sp-past-text">
@@ -710,12 +730,15 @@ function ConfirmPast({ pending, saving, onCancel, onConfirm }: { pending: Pendin
 
 function CheckDialog({ check, names, saving, onCancel, onConfirm }: { check: Check; names: string[]; saving: boolean; onCancel: () => void; onConfirm: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Once, when the window opens: onCancel is new on every draw of the planner (see PlanDrawer).
+  const cancel = useRef(onCancel)
+  cancel.current = onCancel
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('.btn')?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel.current() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onCancel])
+  }, [])
   const nothing = !check.preview.standing && (check.preview.newDays ?? 0) + (check.preview.replacedDays ?? 0) + (check.preview.clearedDays ?? 0) === 0
   return (
     <div className="sp-overlay" role="presentation">

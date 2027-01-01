@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../../auth/AuthContext'
 import { fmtLongDateOfInstant } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
+import { useEscape } from '../../lib/useEscape'
 import { companyDate } from '../../lib/att'
 import { listFailureText } from '../../lib/listFailure'
 import {
@@ -55,6 +57,7 @@ export function TasksPage() {
   // tenant could have dozens, and a picker must not grow with the company.
   const [personQ, setPersonQ] = useState('')
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  useEscape(menu !== null, () => setMenu(null))
   const dragId = useRef<string | null>(null)
   const dateRef = useRef<HTMLInputElement>(null)
   const detDateRef = useRef<HTMLInputElement>(null)
@@ -62,15 +65,27 @@ export function TasksPage() {
   // A board that did not load says so, rather than «Boşdur» over a team's whole to-do list.
   const [failed, setFailed] = useState<number | null>(null)
   async function load() {
-    const { status, data } = await getTasks()
+    const { status, data } = await asAnswer(getTasks())
     if (status === 200 && Array.isArray(data)) setTasks(data)
     setFailed(status === 200 ? null : status)
     setLoading(false)
   }
   useEffect(() => { void load() }, [])
 
+  // The board shows a change at once and asks the server after that. One the server did not take is said, and the board is
+  // read again, so that nobody goes on with a tick or a name that was never saved.
+  const [saveError, setSaveError] = useState<string | null>(null)
+  async function save(request: Promise<{ status: number }>): Promise<boolean> {
+    setSaveError(null)
+    const { status } = await asAnswer(request)
+    if (status === 200) return true
+    setSaveError('Dəyişiklik yadda saxlanmadı — yenidən cəhd edin')
+    void load()
+    return false
+  }
+
   useEffect(() => {
-    void getAssignable().then((r) => {
+    void asAnswer(getAssignable()).then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) setPeople(r.data)
     })
   }, [])
@@ -84,22 +99,24 @@ export function TasksPage() {
     const t = title.trim()
     if (!t || busy) return
     setBusy(true)
-    const { status } = await createTask(t)
+    setSaveError(null)
+    const { status } = await asAnswer(createTask(t))
     setBusy(false)
     if (status === 200) { setTitle(''); void load() }
+    else setSaveError('Tapşırıq əlavə edilmədi — yenidən cəhd edin')
   }
   async function toggle(id: string) {
     setTasks((ts) => ts.map((x) => (x.id === id ? { ...x, isDone: !x.isDone } : x)))
-    await toggleTask(id); void load()
+    if (await save(toggleTask(id))) void load()
   }
   async function star(id: string) {
     setTasks((ts) => ts.map((x) => (x.id === id ? { ...x, isImportant: !x.isImportant } : x)))
-    await toggleTaskImportant(id); void load()
+    if (await save(toggleTaskImportant(id))) void load()
   }
   async function remove(id: string) {
     setTasks((ts) => ts.filter((x) => x.id !== id)); setMenu(null)
     if (sel === id) setSel(null)
-    await deleteTask(id)
+    await save(deleteTask(id))
   }
   async function assign(id: string, who: string | null) {
     const person = who ? people.find((p) => p.id === who) ?? null : null
@@ -107,19 +124,19 @@ export function TasksPage() {
       ? { ...x, assignedToEmployeeId: person?.id ?? null, assignedToName: person?.name ?? null }
       : x)))
     setMenu(null)
-    await assignTask(id, who)
+    await save(assignTask(id, who))
   }
 
   async function due(id: string, d: string | null) {
     setTasks((ts) => ts.map((x) => (x.id === id ? { ...x, dueDate: d } : x))); setMenu(null)
-    await setTaskDue(id, d); void load()
+    if (await save(setTaskDue(id, d))) void load()
   }
   async function commitTitle() {
     if (!selTask) return
     const text = draftTitle.trim()
     if (!text || text === selTask.title) { setDraftTitle(selTask.title); return }
     setTasks((ts) => ts.map((x) => (x.id === selTask.id ? { ...x, title: text } : x)))
-    await renameTask(selTask.id, text)
+    await save(renameTask(selTask.id, text))
   }
 
   function openDatePicker(ref: React.RefObject<HTMLInputElement | null>, current: string | null) {
@@ -147,7 +164,7 @@ export function TasksPage() {
     // optimistic reorder
     const byId = new Map(tasks.map((t) => [t.id, t]))
     setTasks([...openIds.map((id) => byId.get(id)!), ...tasks.filter((t) => t.isDone)])
-    await reorderTasks(openIds)
+    await save(reorderTasks(openIds))
   }
 
   const openAll = useMemo(() => tasks.filter((t) => !t.isDone), [tasks])
@@ -211,8 +228,10 @@ export function TasksPage() {
           {title.trim() && <button className="tdx-add-btn" disabled={busy} onClick={() => void add()}>Əlavə et</button>}
         </div>
 
+        {saveError && <div className="fb fb-err" style={{ marginBottom: 12 }}><span>{saveError}</span></div>}
+
         {loading ? (
-          <div className="tdx-empty">Yüklənir…</div>
+          <div className="panel-wait">Yüklənir…</div>
         ) : failed != null ? (
           <div className="tdx-empty">{listFailureText(failed)}</div>
         ) : open.length === 0 && done.length === 0 ? (

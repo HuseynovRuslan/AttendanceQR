@@ -175,7 +175,7 @@ table.tbl{border-radius:var(--r-lg);border:1px solid var(--c100);background:var(
 .tbl-wrap th,table.tbl th{padding:11px 14px;text-align:left;font-size:11px;font-weight:700;color:var(--c500);text-transform:uppercase;letter-spacing:.6px;white-space:nowrap}
 .tbl-wrap td,table.tbl td{padding:11px 14px;border-bottom:1px solid var(--c50);color:var(--c700);vertical-align:middle}
 .tbl-wrap tr:last-child td,table.tbl tr:last-child td{border-bottom:none}
-.tbl-wrap tbody tr:hover td,table.tbl tbody tr:hover td{background:rgba(0,0,0,.015)}
+.tbl-wrap tbody tr:hover td,table.tbl tbody tr:hover td{background:var(--row-hover,rgba(0,0,0,.015))}
 .tbl-wrap tfoot td,table.tbl tfoot td{background:var(--c50);font-weight:700;color:var(--c900)}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 /* Centre the numeric columns in tables that opt in (e.g. reports). */
@@ -241,7 +241,6 @@ table.tbl{border-radius:var(--r-lg);border:1px solid var(--c100);background:var(
 .sidebar-overlay{position:fixed;inset:0;background:rgba(24,25,26,.5);z-index:25}
 
 @media(max-width:820px){
-  .app{--menu-wide:200px}
   .form-row.cols2{grid-template-columns:1fr}
   .stat-grid{grid-template-columns:repeat(2,1fr)}
   .content{padding:16px}

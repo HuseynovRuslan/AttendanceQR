@@ -9,6 +9,8 @@ import {
   type JobPosition,
 } from '../../api/positions'
 import { IconCheck, IconTrash, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
+import { listFailureText } from '../../lib/listFailure'
 
 /**
  * The company's job titles.
@@ -19,7 +21,8 @@ import { IconCheck, IconTrash, IconX } from '../../components/icons'
  */
 export function PositionsPage() {
   const [rows, setRows] = useState<JobPosition[]>([])
-  const [loaded, setLoaded] = useState(false)
+  /** How the list request ended; null until its first answer. */
+  const [listStatus, setListStatus] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -30,9 +33,9 @@ export function PositionsPage() {
   const [mergeInto, setMergeInto] = useState('')
 
   async function load() {
-    const { status, data } = await getPositions()
+    const { status, data } = await asAnswer(getPositions())
     if (status === 200 && Array.isArray(data)) setRows(data)
-    setLoaded(true)
+    setListStatus(status)
   }
 
   useEffect(() => { void load() }, [])
@@ -52,7 +55,7 @@ export function PositionsPage() {
     setBusy(true)
     setMsg(null)
     setErr(null)
-    const { status } = await createPosition(name)
+    const { status } = await asAnswer(createPosition(name))
     setBusy(false)
     if (status === 200) { setDraft(''); setMsg(`«${name}» əlavə edildi`); void load() }
     else if (status === 409) setErr('Bu vəzifə artıq var')
@@ -64,10 +67,10 @@ export function PositionsPage() {
     if (!row.id || !name || name === row.name) { reset(); return }
     const target = rows.find((r) => r.name === name)
     if (target && !window.confirm(
-      `«${name}» artıq var. «${row.name}» vəzifəsindəki ${row.count} işçi «${name}» vəzifəsinə keçiriləcək və «${row.name}» siliniəcək.\n\nDavam edilsin?`,
+      `«${name}» artıq var. «${row.name}» vəzifəsindəki ${row.count} işçi «${name}» vəzifəsinə keçiriləcək və «${row.name}» silinəcək.\n\nDavam edilsin?`,
     )) return
     setBusy(true)
-    const { status, data } = await renamePosition(row.id, name)
+    const { status, data } = await asAnswer(renamePosition(row.id, name))
     if (status === 200 && data && 'merged' in data) {
       reset(data.merged ? `${data.movedEmployees} işçi «${name}» vəzifəsinə keçirildi` : `Ad dəyişdirildi: «${name}»`)
       void load()
@@ -81,7 +84,7 @@ export function PositionsPage() {
       `«${row.name}» vəzifəsindəki ${row.count} işçi «${into}» vəzifəsinə keçiriləcək və «${row.name}» siyahıdan silinəcək.\n\nDavam edilsin?`,
     )) return
     setBusy(true)
-    const { status, data } = await mergePositions(row.name, into)
+    const { status, data } = await asAnswer(mergePositions(row.name, into))
     if (status === 200 && data && 'movedEmployees' in data) {
       reset(`${data.movedEmployees} işçi «${into}» vəzifəsinə keçirildi`)
       void load()
@@ -92,7 +95,7 @@ export function PositionsPage() {
     if (!row.id) return
     if (!window.confirm(`«${row.name}» siyahıdan silinsin?`)) return
     setBusy(true)
-    const { status, data } = await deletePosition(row.id)
+    const { status, data } = await asAnswer(deletePosition(row.id))
     setBusy(false)
     if (status === 200) { setMsg(`«${row.name}» silindi`); void load() }
     else setErr(data && 'employees' in data && data.employees
@@ -102,10 +105,12 @@ export function PositionsPage() {
 
   async function adopt(row: JobPosition) {
     setBusy(true)
-    await adoptPosition(row.name)
+    setMsg(null)
+    setErr(null)
+    const { status } = await asAnswer(adoptPosition(row.name))
     setBusy(false)
-    setMsg(`«${row.name}» siyahıya əlavə edildi`)
-    void load()
+    if (status === 200) { setMsg(`«${row.name}» siyahıya əlavə edildi`); void load() }
+    else setErr('Əlavə edilmədi')
   }
 
   // Alphabetical (az) — an unsorted list of 20 titles reads as noise; sorted, it scans like a catalogue.
@@ -187,8 +192,10 @@ export function PositionsPage() {
             {catalogue.length}
           </span>
         </div>
-        {loaded && catalogue.length === 0 && (
-          <div className="muted" style={{ marginTop: 8 }}>Hələ vəzifə əlavə edilməyib.</div>
+        {listStatus !== null && catalogue.length === 0 && (
+          <div className="muted" style={{ marginTop: 8 }}>
+            {listStatus === 200 ? 'Hələ vəzifə əlavə edilməyib.' : listFailureText(listStatus)}
+          </div>
         )}
         {/* A responsive grid of compact rows, not one long bare table — 20 titles read as a catalogue
             this way. The name itself is the rename affordance (click it), so each row carries only the
@@ -249,7 +256,7 @@ export function PositionsPage() {
                       Birləşdir
                     </button>
                   )}
-                  <button className="btn btn-sm btn-danger" title="Sil" disabled={busy} onClick={() => void remove(row)}
+                  <button className="btn btn-sm btn-ghost-danger" title="Sil" aria-label="Sil" disabled={busy} onClick={() => void remove(row)}
                     style={{ padding: '6px 8px' }}>
                     <IconTrash />
                   </button>

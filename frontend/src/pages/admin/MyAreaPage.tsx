@@ -32,7 +32,7 @@ export function MyAreaPage() {
     'site-visits': !useCompanyFeature(COMPANY_FEATURE.SiteVisits),
   }
 
-  if (loading && !access) return <div className="muted">Yüklənir…</div>
+  if (loading && !access) return <div className="panel-wait">Yüklənir…</div>
   if (!access) {
     return (
       <div className="fb fb-err">

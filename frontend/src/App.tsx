@@ -62,6 +62,7 @@ const BirthdaysPage = lazyRoute(() => import('./pages/admin/BirthdaysPage').then
 const VotePage = lazyRoute(() => import('./pages/VotePage').then(m => ({ default: m.VotePage })))
 // Kitabxana 2.0 and PRIZMA are gone from QRLog — their camera screens, the link sign-ins (/kitabxana,
 // /signin/:app) and the scanner's Kitabxana QR — on the owner's word, 04.12.2026: «lazım deyil».
+const SettingsPage = lazyRoute(() => import('./pages/admin/settings/SettingsPage').then(m => ({ default: m.SettingsPage })))
 const MyAreaPage = lazyRoute(() => import('./pages/admin/MyAreaPage').then(m => ({ default: m.MyAreaPage })))
 const TabelPage = lazyRoute(() => import('./pages/admin/TabelPage').then(m => ({ default: m.TabelPage })))
 const DailyReportPage = lazyRoute(() => import('./pages/admin/DailyReportPage').then(m => ({ default: m.DailyReportPage })))
@@ -419,6 +420,7 @@ function AppRoutes() {
             the manager's own endpoints for a manager. Kept as a redirect for bookmarks and open tabs. */}
         <Route path="my-employees" element={<Navigate to="/admin/employees" replace />} />
         {/* «Mənim sahəm» — what I hold, where, and what opens for me after the switch. */}
+        <Route path="settings" element={<PanelPage path="settings"><SettingsPage /></PanelPage>} />
         <Route path="my-area" element={<PanelPage path="my-area"><MyAreaPage /></PanelPage>} />
         {/* The narrow register is retired: the shared one now reads through the manager's own
             endpoints, so there is one leave screen again. The route stays as a redirect because a

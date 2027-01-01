@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getPlanChanges, type PlanChange } from '../../../api/shiftPlan'
 import { IconX } from '../../../components/icons'
+import { asAnswer } from '../../../lib/asAnswer'
 import { ShiftLabel } from './PreviewSummary'
 
 /**
@@ -23,7 +24,7 @@ export function HistoryPanel(props: {
   useEffect(() => {
     let live = true
     setFailed(false)
-    void getPlanChanges(locationId).then(({ status, data }) => {
+    void asAnswer(getPlanChanges(locationId)).then(({ status, data }) => {
       if (!live) return
       if (status === 200 && Array.isArray(data)) setChanges(data)
       else setFailed(true)
@@ -31,12 +32,15 @@ export function HistoryPanel(props: {
     return () => { live = false }
   }, [locationId, reloadKey])
 
+  // Once, when the window opens: onClose is new on every draw of the planner (see PlanDrawer).
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
     panel.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
 
   return (
     <div className="sp-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
@@ -72,7 +76,7 @@ export function HistoryPanel(props: {
                         {c.items.map((i, n) => (
                           <tr key={n}>
                             <td>{i.employee}</td>
-                            <td className="sp-nowrap">{i.standing ? `${short(i.date)}-dən` : short(i.date)}</td>
+                            <td className="sp-nowrap">{i.standing ? `${short(i.date)} tarixindən` : short(i.date)}</td>
                             <td className="sp-before"><ShiftLabel text={i.before} /></td>
                             <td className="sp-after"><ShiftLabel text={i.after} /></td>
                           </tr>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   createVoteCampaign,
   deleteVoteCampaign,
@@ -10,6 +10,7 @@ import {
 } from '../../api/vote'
 import { getPositions } from '../../api/positions'
 import { IconCheck, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 
 const fmt = (iso: string) => iso.split('-').reverse().join('.')
 /** Date with its time of day, e.g. "29.07.2026 09:00". */
@@ -57,6 +58,8 @@ export function VoteCampaignCard({
   const [campaign, setCampaign] = useState<VoteCampaign | null>(null)
   const [result, setResult] = useState<VoteCampaignResult | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /** The answer did not come: whether this month has a ballot is not known, so none is offered. */
+  const [failed, setFailed] = useState(false)
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -73,9 +76,16 @@ export function VoteCampaignCard({
   const [excluded, setExcluded] = useState<string[]>([])
   const [positions, setPositions] = useState<{ name: string; count: number }[]>([])
 
+  // Only the newest request may fill the card: a slow answer for the month chosen before would otherwise put its ballot,
+  // with working «Sil» and «Redaktə et», under the name of this month.
+  const loadSeq = useRef(0)
+
   async function load() {
+    const seq = ++loadSeq.current
     setLoaded(false)
-    const { status, data } = await getVoteCampaign(period)
+    const { status, data } = await asAnswer(getVoteCampaign(period))
+    if (seq !== loadSeq.current) return
+    setFailed(status !== 200)
     const found = status === 200 && data && 'campaign' in data ? data.campaign : null
     setCampaign(found)
     setResult(status === 200 && data && 'result' in data ? data.result ?? null : null)
@@ -93,7 +103,7 @@ export function VoteCampaignCard({
   }, [period])
 
   useEffect(() => {
-    void getPositions().then(({ status, data }) => {
+    void asAnswer(getPositions()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setPositions(data.map((p) => ({ name: p.name, count: p.count })))
     })
   }, [])
@@ -137,8 +147,8 @@ export function VoteCampaignCard({
     setMsg(null)
     const input = { startsOn, endsOn, startsAt, endsAt, minCandidates, minVotesToDecide: minVotes, excludedPositions: excluded }
     const { status, data } = campaign
-      ? await updateVoteCampaign(campaign.id, input)
-      : await createVoteCampaign(input)
+      ? await asAnswer(updateVoteCampaign(campaign.id, input))
+      : await asAnswer(createVoteCampaign(input))
     setBusy(false)
     if (status === 200 && data && 'campaign' in data) {
       setCampaign(data.campaign)
@@ -168,8 +178,14 @@ export function VoteCampaignCard({
       : `${label} səsverməsi silinəcək — bu ay səsvermə keçirilməyəcək.`
     if (!window.confirm(`${warn}\n\nBu geri qaytarılmır. Davam edilsin?`)) return
     setBusy(true)
-    await deleteVoteCampaign(campaign.id)
+    setErr(null)
+    setMsg(null)
+    const { status } = await asAnswer(deleteVoteCampaign(campaign.id))
     setBusy(false)
+    if (status !== 200) {
+      setErr('Silinmədi')
+      return
+    }
     setCampaign(null)
     onCampaign(false)
     setMsg('Səsvermə silindi')
@@ -180,16 +196,28 @@ export function VoteCampaignCard({
     if (!campaign) return
     if (!window.confirm(`${label} ayının ${campaign.votesCast} səsi silinəcək, səsvermə özü qalacaq.\n\nDavam edilsin?`)) return
     setBusy(true)
-    const { status, data } = await resetVoteCampaignVotes(campaign.id)
+    setErr(null)
+    setMsg(null)
+    const { status, data } = await asAnswer(resetVoteCampaignVotes(campaign.id))
     setBusy(false)
     if (status === 200 && data && 'removedVotes' in data) {
-      setMsg(`${data.removedVotes} səs silindi`)
-      void load()
       onChanged()
+      // After the reload, which clears the messages.
+      await load()
+      setMsg(`${data.removedVotes} səs silindi`)
+    } else {
+      setErr('Səslər silinmədi')
     }
   }
 
   if (!loaded) return <div className="card card-pad" style={{ marginBottom: 16, minHeight: 96 }} />
+  if (failed)
+    return (
+      <div className="card card-pad" style={{ marginBottom: 16 }}>
+        <div className="card-title" style={{ margin: 0 }}>{label} — səsvermə</div>
+        <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>Səsvermə məlumatı yüklənmədi — səhifəni yeniləyin.</div>
+      </div>
+    )
 
   const badge = !campaign
     ? { text: 'Yaradılmayıb', cls: 'pill' }
@@ -371,11 +399,14 @@ export function VoteCampaignCard({
             <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
               {busy ? 'Yadda saxlanılır…' : campaign ? 'Yadda saxla' : 'Yarat'}
             </button>
-            <button className="btn btn-sm" disabled={busy} onClick={() => setEditing(false)}>Ləğv et</button>
+            <button className="btn btn-sm" disabled={busy} onClick={() => { setEditing(false); setErr(null) }}>Ləğv et</button>
           </div>
         </div>
       )}
 
+      {!editing && err && (
+        <div className="fb fb-err" style={{ marginTop: 12 }}><IconX /><span>{err}</span></div>
+      )}
       {!editing && msg && (
         <div className="fb fb-ok" style={{ marginTop: 12 }}><IconCheck /><span>{msg}</span></div>
       )}

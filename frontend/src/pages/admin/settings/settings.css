@@ -1,0 +1,55 @@
+/* «Ayarlar». The cards, buttons and fields are those of the whole panel (theme.css); here is only how they stand. */
+.set-page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; max-width: 1180px; }
+.set-column { display: grid; gap: 16px; }
+@media (max-width: 1080px) { .set-page { grid-template-columns: minmax(0, 1fr); max-width: 680px; } }
+.set-page .card { scroll-margin-top: 74px; }
+.set-page .card-title { margin-bottom: 10px; }
+
+.set-title { display: block; color: var(--c900); font-size: 14px; font-weight: 600; }
+.set-hint { display: block; margin: 2px 0 0; color: var(--c500); font-size: 12.5px; line-height: 1.45; }
+.set-email { overflow-wrap: anywhere; }
+.set-subtitle { margin: 20px 0 2px; color: var(--c600); font-size: 12.5px; font-weight: 700; }
+.set-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.set-account-buttons { margin-top: 14px; }
+.set-save { margin-top: 18px; }
+
+.set-row { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 56px; padding: 10px 0; }
+.set-row + .set-row { border-top: 1px solid var(--c100); }
+.set-row > .set-text { flex: 1; min-width: 0; }
+.set-row > .set-buttons { flex: none; }
+.set-version { color: var(--c600); font-size: 13px; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .set-row:has(> .set-buttons) { flex-wrap: wrap; gap: 8px; }
+  .set-row:has(> .set-buttons) > .set-text { flex-basis: 100%; }
+}
+
+.set-toggle { border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.set-switch { position: relative; flex: none; width: 42px; height: 24px; border-radius: 999px; background: var(--c300); }
+.set-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+.set-toggle[aria-checked="true"] .set-switch { background: var(--leaf-d); }
+.set-toggle[aria-checked="true"] .set-switch::after { transform: translateX(18px); }
+:is(.set-toggle, .set-link):focus-visible { outline: 2px solid var(--leaf-d); outline-offset: 2px; border-radius: 8px; }
+
+.set-link { color: inherit; text-decoration: none; }
+.set-link svg { flex: none; width: 18px; height: 18px; color: var(--c500); }
+.set-link:hover .set-title { color: var(--leaf-d); }
+
+.set-seg { max-width: 320px; margin-top: 8px; }
+.set-count { flex: 1; margin: 0; }
+.set-branches { display: grid; gap: 8px; margin-top: 10px; }
+.set-branch-list { max-height: 260px; overflow-y: auto; padding: 4px; border: 1px solid var(--c200); border-radius: var(--r); }
+.set-branch { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 10px; border-radius: 8px; color: var(--c900); font-size: 13.5px; cursor: pointer; }
+.set-branch:hover { background: var(--c50); }
+.set-branch input { flex: none; width: 17px; height: 17px; accent-color: var(--leaf-d); }
+.set-branch .set-hint { margin: 0 0 0 auto; }
+
+.set-pin-dialog { width: min(380px, 100%); outline: none; }
+.set-pin { margin-top: 4px; font-size: 18px; letter-spacing: .3em; }
+.set-error { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--r); background: var(--clay-bg); color: #9a3b22; font-size: 13px; line-height: 1.45; }
+.set-done { margin: 8px 0 0; color: var(--leaf-d); font-size: 13px; font-weight: 600; }
+.set-done:empty { display: none; }
+.set-wait { padding: 16px 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .set-switch, .set-switch::after { transition: background .18s, transform .18s; }
+}

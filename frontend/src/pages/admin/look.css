@@ -1,0 +1,118 @@
+/* One look for all pages of the panel. The pages were written at different times, each with its own greys, heights and
+   corners; here they get the same ones. The pages' own rules stay in theme.css and next to the pages.
+   Only for the screen: a printed tabel or equipment list keeps its own sizes and colours. */
+@media screen {
+
+/* ── Text that can be read: two greys and the colours of words on a tint, each at least 4.5 : 1 ───────────────────── */
+body.panel-font :is(.content, .acc-modal, .panel-drawer, .bell-panel) { --c400: #6B6C6C; --c500: #5E5F5F; }
+body.panel-font :is(.b-late, .fb-warn, .att-t-amber, .tbl-note, .live-late, .acc-badge.sys, .eq-flag, .emp-sev-mid, .emp-note-amber, .sp-hint) { color: #9A5B0F; }
+body.panel-font :is(.b-absent, .b-nodevice, .fb-err, .att-t-clay, .emp-sev-high, .dash-pri.hot) { color: #A8432A; }
+body.panel-font :is(.b-sick, .fb-info, .att-t-blue, .pill-info, .acc-badge.role, .emp-note-blue) { color: #1D4ED8; }
+body.panel-font :is(.b-leave, .att-t-purple, .acc-badge.lock) { color: #6D28D9; }
+body.panel-font :is(.b-trip, .att-t-teal, .acc-badge.area, .sp-tag-leave) { color: #0F766E; }
+body.panel-font .apx-embed { --apx-wait: #9A5B0F; --apx-bad: #A8432A; }
+
+/* White words on the green button. A company with a colour of its own (branding/accent.ts) keeps that colour. */
+html:not([style*="--on-leaf"]) body.panel-font :is(.btn-primary, .tdx-add-btn, .emp-bar-n) { border-color: var(--leaf-d); background: var(--leaf-d); color: #fff; }
+html:not([style*="--on-leaf"]) body.panel-font .btn-primary:hover { border-color: #3F6A1D; background: #3F6A1D; }
+
+/* ── No text under 12px; on the dense boards 11 ───────────────────────────────────────────────── */
+body.panel-font :is(.stat-sub, .eq-tile-s, .live-late, .dash-attn-s, .dash-attn-d, .dash-perf-k, .dash-perf-ml, .dash-perf-f, .emp-kpi-l, .emp-kpi-note, .emp-panel-note, .emp-attn-x, .emp-bulk-s, .emp-more-i span i, .emp-more-sep, .emp-meta, .emp-bar-note, .att-f-lbl, .att-f-state, .att-reset, .att-stamp, .att-stats-n, .att-tbar-n, .att-minor-l, .att-kpi-pct, .att-foot, .att-live, .hl-stat-s, .hl-count, .hl-when, .hl-dl dt, .wc-note, .wc-legend, .photo-audit-count, .sp-pos, .sp-labelnote, .acc-perm-note) { font-size: 12px; }
+body.panel-font :is(.att-emp-p, .tbl-note, .tbl-by, .tbl-group-n, .att-seg-n, .att-kbd, .att-opt-n, .att-tok, .wc-dow, .tb-dow, .tb-pos, .sp-times, .eq-spec-t) { font-size: 11px; line-height: 1.36; }
+body.panel-font .dash-attn-n { font-size: 13px; }
+body.panel-font .dash-attn-d { white-space: normal; }
+body.panel-font :is(.badge, .pill, .acc-badge, .apx-st, .emp-sev, .dash-pri, .dash-attn-b) { padding-block: 3px; font-size: 12px; font-weight: 600; line-height: 1.35; }
+
+/* ── Titles ───────────────────────────────────────────────────────────────────────────────────── */
+body.panel-font :is(.att-title, .lux-title, .tdx-title, .tb-title) { font-size: 22px; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
+body.panel-font :is(.att-sub, .lux-sub, .tdx-date) { font-size: 13px; }
+body.panel-font :is(.card-title, .att-tbar-t, .att-stats-t, .dash-attn-t, .lux-panel-h > span:first-child, .apx-panel-h h2, .hrs-ph-t) { font-size: 15px; font-weight: 700; }
+
+/* ── Cards ────────────────────────────────────────────────────────────────────────────────────── */
+body.panel-font .content { --r-lg: 16px; }
+body.panel-font :is(.att-filters, .att-table, .att-minor, .att-kpi, .emp-kpi, .emp-panel, .lux-hero, .hrs-cat, .eq-head, .hl-stats, .apx-panel, .apx-strip, .tb-scroll, .tdx-list, .tdx-empty) { border-radius: 16px; }
+
+/* ── Tables ───────────────────────────────────────────────────────────────────────────────────── */
+body.panel-font { --row-hover: var(--c50); }
+body.panel-font :is(.tbl-wrap th, table.tbl th, .hrs-tbl th, .hrs-lh, .apx-table th, .apx-diff th) { color: var(--c500); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+body.panel-font :is(.tbl-wrap td, table.tbl td, .apx-table td) { border-bottom-color: var(--c100); }
+body.panel-font .tbl-wrap tbody tr.is-picked td { background: color-mix(in srgb, var(--leaf) 9%, transparent); }
+/* Red on every row shouts louder than the row itself. */
+body.panel-font .tbl-wrap td .btn-danger { border-color: transparent; background: transparent; color: #A8432A; }
+body.panel-font .tbl-wrap td .btn-link { white-space: nowrap; }
+body.panel-font .tbl-wrap td .btn-danger:hover { background: var(--clay-bg); }
+
+/* ── Choices side by side: the chosen one is white and raised, everywhere ─────────────────────── */
+body.panel-font :is(.seg, .att-seg, .hrs-seg, .acc-tabs, .apx-seg, .eq-view) { gap: 2px; padding: 3px; border: 1px solid var(--c100); border-radius: 12px; background: var(--c100); }
+body.panel-font .eq-view { overflow: visible; }
+body.panel-font :is(.seg-btn, .att-seg button, .hrs-seg button, .acc-tab, .apx-seg button, .eq-view button) { border: 0; border-radius: 9px; background: transparent; color: var(--c600); font-size: 13px; font-weight: 600; }
+body.panel-font :is(.seg-btn, .att-seg button, .hrs-seg button, .acc-tab, .apx-seg button, .eq-view button):hover { color: var(--c900); }
+body.panel-font :is(.seg-btn[aria-pressed="true"], .att-seg button.on, .hrs-seg button[aria-pressed="true"], .acc-tab.on, .apx-seg button[aria-selected="true"], .eq-view button.active) { background: var(--white); color: var(--c900); box-shadow: var(--sh-sm); }
+body.panel-font .chip:not(.active):hover { border-color: var(--c300); background: var(--c50); }
+
+/* ── Drawers and dialogs ──────────────────────────────────────────────────────────────────────── */
+body.panel-font :is(.acc-backdrop, .acc-modal-backdrop, .eq-backdrop, .sp-overlay, .apx-sheet-back, .apx-modal-back) { background: rgba(24, 25, 26, .45); }
+body.panel-font :is(.acc-drawer, .eq-drawer, .sp-drawer, .apx-sheet) { box-shadow: -12px 0 40px rgba(24, 25, 26, .16); }
+body.panel-font :is(.acc-drawer-title, .sp-drawerhead h2, .apx-sheet-h h2, .eq-drawer-head .eq-nm, .acc-modal-title, .sp-dialog h2, .apx-modal h2) { font-size: 18px; font-weight: 700; line-height: 1.35; }
+body.panel-font :is(.acc-drawer-head, .eq-drawer-head, .sp-drawerhead, .apx-sheet-h) { padding: 18px 22px 14px; }
+body.panel-font :is(.acc-drawer-foot, .eq-drawer-foot, .sp-drawerfoot, .apx-sheet-f) { padding: 14px 22px; background: var(--c50); }
+body.panel-font :is(.acc-modal, .sp-dialog, .apx-modal) { padding: 22px; border-radius: 16px; box-shadow: 0 24px 60px rgba(24, 25, 26, .22); }
+
+/* ── Waiting, and nothing to show ─────────────────────────────────────────────────────────────── */
+.panel-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 120px; padding: 24px 16px; color: var(--c500); font-size: 13px; text-align: center; }
+.panel-wait::before { content: ''; width: 18px; height: 18px; border: 2px solid var(--c200); border-top-color: var(--leaf-d); border-radius: 50%; }
+body.panel-font :is(.panel-empty, .acc-empty, .eq-none, .tdx-empty) { padding: 36px 20px; color: var(--c500); font-size: 13px; line-height: 1.5; text-align: center; }
+
+/* ── The keyboard's place on the page. :where weighs nothing, so whatever draws its own ring keeps it ─────────────── */
+:where(body.panel-font) :where(.content, .ra-menu, .acc-modal, .acc-drawer) :where(button, a, summary, input[type="checkbox"], input[type="radio"]):focus-visible { outline: 2px solid var(--leaf-d); outline-offset: 2px; }
+body.panel-font :is(.lux-pill, .eq-card, .seg-btn, .hrs-seg button):focus-visible { outline-color: var(--leaf-d); }
+
+/* ── The equipment page spoke blue; now it speaks the panel's own colour ──────────────────────── */
+body.panel-font .eq-card:hover { border-color: var(--c200); box-shadow: var(--sh); }
+body.panel-font .eq-card::after { color: var(--leaf-d); }
+body.panel-font .eq-tile:not(.active):hover { border-color: var(--c200); }
+body.panel-font .eq-search:focus { border-color: var(--leaf); box-shadow: 0 0 0 3px color-mix(in srgb, var(--leaf) 18%, transparent); }
+body.panel-font .eq-group-n { background: var(--c100); color: var(--c600); }
+}
+
+/* ── One height for what stands in one row: 40, in the dense filter bars 36. A phone keeps its own, made for a finger ── */
+@media screen and (min-width: 641px) {
+body.panel-font .inp:not(textarea) { height: 40px; padding-block: 0; border-radius: 10px; }
+body.panel-font .btn:not(.btn-sm, .btn-lg) { min-height: 40px; padding-block: 0; border-radius: 10px; }
+body.panel-font .btn-sm { min-height: 32px; }
+body.panel-font .phone-prefix { display: inline-flex; align-items: center; height: 40px; padding-block: 0; border-radius: 10px; }
+body.panel-font :is(.sp-select, .sp-input, .sp-search input) { min-height: 40px; }
+body.panel-font :is(.apx-btn:not(.apx-btn-sm), .apx-input, .apx-select) { height: 40px; }
+body.panel-font :is(.tb-controls, .acc-toolbar) .btn-sm { min-height: 40px; padding: 0 14px; border-radius: 10px; font-size: 13px; }
+body.panel-font :is(.lux-head-r .inp, .lux-feed-find, .lux-map-jump) { height: 36px; border-radius: 8px; }
+body.panel-font :is(.att-date-inp, .att-search, .hl-sel, .emp-sel) { height: 36px; font-size: 13px; }
+body.panel-font .att-step { width: 36px; height: 36px; }
+body.panel-font .att-multi-box { min-height: 36px; }
+body.panel-font :is(.att-tool, .emp-bar-b, .emp-bar-sel) { height: 36px; font-size: 12px; }
+body.panel-font .att-head-act :is(.btn, .btn-sm) { min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13px; }
+body.panel-font :is(.seg-btn, .hrs-seg button, .acc-tab, .apx-seg button, .eq-view button) { min-height: 32px; padding-block: 0; }
+body.panel-font .att-seg button { height: 28px; }
+
+/* Shadows of the cards; on a phone a table is a list of cards of its own. */
+body.panel-font :is(.tbl-wrap, .tb-scroll, .apx-panel, .apx-strip, .hl-stats, .lux-hero, .eq-head) { border-color: var(--c100); box-shadow: var(--sh-sm); }
+/* The words for screen readers inside a table scroll with it, or they widen the whole page. */
+body.panel-font .tbl-wrap { position: relative; }
+body.panel-font :is(.card, .att-table) .tbl-wrap { box-shadow: none; }
+body.panel-font .card .tbl-wrap { border-radius: 12px; }
+}
+
+@media screen and (max-width: 640px) {
+/* On a phone the button stands at the left, and the list hung out of the screen. */
+body.panel-font .eq-more-menu { right: auto; left: 0; }
+body.panel-font .chip { min-height: 36px; }
+}
+
+@media screen and (min-width: 721px) and (max-width: 1180px) {
+body.panel-font .ovr-form { grid-template-columns: 1fr 1fr !important; }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+.panel-wait::before { animation: panel-turn .8s linear infinite; }
+body.panel-font :is(.acc-drawer, .sp-drawer) { animation: panel-drawer-in .24s cubic-bezier(.2, .8, .2, 1); }
+}
+@keyframes panel-turn { to { transform: rotate(1turn); } }

@@ -10,6 +10,7 @@ import {
 import { IconDownload, IconX } from '../../components/icons'
 import { formatMoney } from '../../lib/money'
 import { fmtHM } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
 
 function localDateISO(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0')
@@ -38,7 +39,7 @@ export function PayrollPage() {
   const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
-    getMyLocations().then(({ status, data }) => {
+    asAnswer(getMyLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setLocations(data)
     })
   }, [])
@@ -47,7 +48,7 @@ export function PayrollPage() {
     setError(null)
     setLoading(true)
     setReport(null)
-    const { status, data } = await getPayroll(from, to, locationId || undefined)
+    const { status, data } = await asAnswer(getPayroll(from, to, locationId || undefined))
     if (status === 200 && data && 'rows' in data) setReport(data)
     else if (status === 403) setError('İcazəniz yoxdur')
     else setError('Hesabat yüklənmədi')

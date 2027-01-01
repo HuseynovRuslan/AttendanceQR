@@ -12,11 +12,17 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
 /* While the menu widens, this is what shows for a moment on the right. */
 @media screen { .app { background: var(--sand); } }
 
+/* ── The product's logo at the top ────────────────────────────────────────────────────────────── */
+.sidebar .sidebar-logo { display: block; padding: 18px 18px 14px; color: inherit; text-decoration: none; }
+.sidebar .sidebar-logo:focus-visible { outline: 2px solid var(--leaf); outline-offset: -4px; border-radius: 12px; }
+.menu-logo { display: block; width: 100px; height: 30px; transform-origin: left center; }
+.sidebar .logo-text { display: block; }
+.sidebar .logo-text .t2 { display: block; margin-top: 5px; }
+
 /* ── Rows ─────────────────────────────────────────────────────────────────────────────────────── */
 .sidebar .nav-item { min-height: 36px; }
 .sidebar .nav-item svg, .nav-flyout .nav-item svg { flex: none; }
 .sidebar-nav { overflow-x: hidden; }
-.sidebar .role-badge > div { min-width: 0; }
 .sidebar .role-name, .sidebar .role-area, .sidebar-footer .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar :is(.nav-item, .nav-group):focus-visible, .nav-flyout .nav-item:focus-visible { outline: 2px solid var(--leaf); outline-offset: -2px; }
 
@@ -36,6 +42,16 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
 
 .nav-dot { position: absolute; top: 7px; right: 11px; width: 8px; height: 8px; border: 2px solid var(--c900); border-radius: 50%; background: #EF4444; box-sizing: content-box; }
 
+/* ── The foot: the employee mode, and the account with its menu ───────────────────────────────── */
+.sidebar-footer { display: grid; gap: 4px; border-top: 1px solid rgba(255, 255, 255, .07); }
+.sidebar .account { min-height: 52px; background: rgba(255, 255, 255, .06); }
+.sidebar .account:is(:hover, [aria-expanded="true"]) { background: rgba(255, 255, 255, .12); }
+.sidebar .account > svg { width: 18px; height: 18px; color: #fff; }
+.account .role-name, .account .role-area { display: block; line-height: 1.35; }
+.account .role-name { font-weight: 600; }
+.account .role-area { font-weight: 500; }
+.account .role-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
+
 /* ── The button for the width ─────────────────────────────────────────────────────────────────── */
 .menu-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--c500); cursor: pointer; }
 .menu-toggle:hover { background: var(--c100); color: var(--c900); }
@@ -50,24 +66,24 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
   .menu-narrow .sidebar :is(.nav-item, .nav-item.active) { padding-left: 20px; }
   .menu-narrow .sidebar .nav-item > svg, .menu-narrow .nav-group-icon { transform: scale(1.2); }
   .menu-narrow .nav-group-icon { opacity: .8; }
-  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title, .nav-group-arrow) { opacity: 0; }
+  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .nav-group .nav-section-title, .nav-group-arrow) { opacity: 0; }
   /* The words keep their width and are cut off by the edge, so nothing breaks into two lines on the way. */
   .menu-narrow .sidebar :is(.nav-label, .nav-section-title) { white-space: nowrap; }
   .menu-narrow .nav-rows { min-width: calc(var(--menu-wide) - 24px); }
   .menu-narrow .sidebar .nav-section + .nav-section { margin-top: 4px; padding-top: 0; border-color: transparent; }
   .menu-narrow .sidebar .nav-top + .nav-section { margin-top: 10px; padding-top: 10px; border-color: rgba(255, 255, 255, .07); }
   .menu-narrow .nav-later { display: none; }
-  .menu-narrow .role-badge { padding-left: 10px; }
-  .menu-narrow .brand-chip { transform: translateX(-11px) scale(.68); }
+  .menu-narrow .menu-logo { transform: translateX(-7px) scale(.5); }
   .menu-narrow .has-current > .nav-group { background: color-mix(in srgb, var(--leaf) 15%, transparent); color: var(--leaf); }
   .menu-narrow .has-current > .nav-group::before { content: ''; position: absolute; top: 7px; bottom: 7px; left: 0; width: 3px; border-radius: 2px; background: var(--leaf); }
   .menu-narrow .has-current > .nav-group .nav-group-icon { opacity: 1; }
 }
-.brand-chip { transform-origin: left center; }
-
 .nav-flyout { position: fixed; z-index: 60; width: 248px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 8px; border: 1px solid rgba(255, 255, 255, .1); border-radius: var(--r); background: var(--c900); box-shadow: 0 18px 44px -12px rgba(0, 0, 0, .5); }
 .nav-flyout-title { padding: 6px 10px 8px; color: var(--c400); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .nav-flyout .nav-item { min-height: 38px; }
+/* The way out stands apart from the two rows over it. */
+.nav-flyout button.nav-item:last-child { margin-top: 13px; }
+.nav-flyout button.nav-item:last-child::after { content: ''; position: absolute; top: -7px; right: 4px; left: 4px; height: 1px; background: rgba(255, 255, 255, .1); }
 
 /* ── A page on its way: the menu and the top bar stay ─────────────────────────────────────────── */
 .page-wait { min-height: 60vh; padding: 48px 0; color: var(--c500); font-size: 13px; text-align: center; }
@@ -78,6 +94,7 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
   .nav-group-arrow { transition: transform 260ms var(--menu-soft), opacity 180ms; }
   .is-open > .nav-fold .nav-step { animation: nav-row-in 300ms var(--menu-soft) backwards; animation-delay: calc(var(--index) * 24ms); }
   .nav-flyout { animation: nav-flyout-in 200ms var(--menu-soft); }
+  .nav-flyout.is-above { animation-name: nav-flyout-up; }
   /* Most pages are here before anybody would read this. */
   .page-wait { animation: page-wait-in 200ms 300ms backwards; }
 }
@@ -89,15 +106,15 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
   .sidebar .nav-item > svg, .nav-group-icon { transition: transform var(--menu-glide) var(--menu-soft), opacity 200ms; }
   .sidebar .nav-section { transition: margin var(--menu-glide) var(--menu-soft), padding var(--menu-glide) var(--menu-soft), border-color 200ms; }
   /* The words go at once and come back when there is nearly room for them. */
-  .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title) { transition: opacity 200ms 120ms; }
-  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .role-badge > div, .nav-group .nav-section-title) { transition: opacity 110ms; }
+  .sidebar :is(.nav-label, .nav-badge, .logo-text, .nav-group .nav-section-title) { transition: opacity 200ms 120ms; }
+  .menu-narrow .sidebar :is(.nav-label, .nav-badge, .logo-text, .nav-group .nav-section-title) { transition: opacity 110ms; }
   .nav-rows { transition: min-width 0s var(--menu-glide); }
   .menu-narrow .nav-rows { transition: none; }
-  .role-badge { transition: padding var(--menu-glide) var(--menu-soft); }
-  .brand-chip { transition: transform var(--menu-glide) var(--menu-soft); }
+  .menu-logo { transition: transform var(--menu-glide) var(--menu-soft); }
   .nav-dot { animation: nav-dot-in 200ms 160ms var(--menu-soft) backwards; }
 }
 @keyframes nav-row-in { from { opacity: 0; transform: translateX(-10px); } }
 @keyframes nav-flyout-in { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes nav-flyout-up { from { opacity: 0; transform: translateY(8px); } }
 @keyframes nav-dot-in { from { transform: scale(0); } }
 @keyframes page-wait-in { from { opacity: 0; } }

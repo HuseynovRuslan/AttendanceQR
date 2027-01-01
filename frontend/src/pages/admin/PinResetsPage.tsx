@@ -6,6 +6,7 @@ import {
   resolvePinReset,
   type PendingPinReset,
 } from '../../api/admin'
+import { asAnswer } from '../../lib/asAnswer'
 import { usePolling } from '../../lib/usePolling'
 import { IconCheck, IconX } from '../../components/icons'
 import { fmtFullDateTime } from '../../lib/format'
@@ -18,11 +19,13 @@ export function PinResetsPage() {
   // to read out) instead of vanishing on the next 30s refresh.
   const [resolved, setResolved] = useState<{ requestId: string; employeeName: string; tempPin: string }[]>([])
   const [error, setError] = useState<string | null>(null)
+  /** A decision that did not go through. Apart from `error`, which every reading of the list clears. */
+  const [actError, setActError] = useState<string | null>(null)
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   async function refresh() {
-    const { status, data } = await getPendingPinResets()
+    const { status, data } = await asAnswer(getPendingPinResets())
     if (status === 200 && Array.isArray(data)) {
       setRows(data)
       setError(null)
@@ -38,29 +41,37 @@ export function PinResetsPage() {
 
   async function resolve(r: PendingPinReset) {
     setBusyId(r.requestId)
-    const { status, data } = await resolvePinReset(r.requestId)
+    setActError(null)
+    const { status, data } = await asAnswer(resolvePinReset(r.requestId))
     if (status === 200 && data && 'tempPin' in data) {
       setResolved((p) => [{ requestId: r.requestId, employeeName: r.employeeName, tempPin: data.tempPin }, ...p])
       setRows((prev) => prev.filter((x) => x.requestId !== r.requestId))
     } else {
-      setError('PIN sıfırlanmadı')
+      setActError('PIN sıfırlanmadı')
     }
     setBusyId(null)
   }
 
   async function dismiss(id: string) {
     setBusyId(id)
-    const { status } = await dismissPinReset(id)
+    setActError(null)
+    const { status } = await asAnswer(dismissPinReset(id))
     if (status === 200) {
       setRows((prev) => prev.filter((r) => r.requestId !== id))
     } else {
-      setError('Rədd alınmadı')
+      setActError('Rədd alınmadı')
     }
     setBusyId(null)
   }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      {actError && (
+        <div className="fb fb-err">
+          <IconX />
+          <span>{actError}</span>
+        </div>
+      )}
       {error && (
         <div className="fb fb-err">
           <IconX />
@@ -103,7 +114,7 @@ export function PinResetsPage() {
           Gözləyən tələblər
         </h2>
         {loadedOnce && rows.length === 0 && !error ? (
-          <div className="card card-pad muted" style={{ textAlign: 'center', padding: 28 }}>
+          <div className="card panel-empty">
             Gözləyən PIN sıfırlama tələbi yoxdur
           </div>
         ) : (
@@ -129,7 +140,7 @@ export function PinResetsPage() {
                   <button className="btn btn-primary btn-sm" disabled={busyId === r.requestId} onClick={() => resolve(r)}>
                     <IconCheck /> PIN sıfırla
                   </button>
-                  <button className="btn btn-danger btn-sm" disabled={busyId === r.requestId} onClick={() => dismiss(r.requestId)}>
+                  <button className="btn btn-ghost-danger btn-sm" disabled={busyId === r.requestId} onClick={() => dismiss(r.requestId)}>
                     <IconX /> Rədd et
                   </button>
                 </div>

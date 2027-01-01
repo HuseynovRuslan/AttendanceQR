@@ -32,7 +32,7 @@ for (const role of ROLE_KEYS) {
 
       await page.goto('/admin')
       const labels = await sidebar(page)
-      await expect(page.locator('.sidebar-role .role-area')).toHaveText(ROLE_LINE[role])
+      await expect(page.locator('.account .role-area')).toHaveText(ROLE_LINE[role])
 
       if (role === 'admin') {
         expect(labels).toEqual(expect.arrayContaining(ADMIN_MUST_HAVE))

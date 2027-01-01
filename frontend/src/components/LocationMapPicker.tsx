@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Circle, CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
+import { useEscape } from '../lib/useEscape'
 
 interface LocationMapPickerProps {
   latitude: number
@@ -46,6 +47,7 @@ export function LocationMapPicker({ latitude, longitude, radiusMeters, onPick }:
   const [hits, setHits] = useState<GeoHit[]>([])
   const [searching, setSearching] = useState(false)
   const [noHit, setNoHit] = useState(false)
+  useEscape(hits.length > 0 || noHit, () => { setHits([]); setNoHit(false) })
 
   async function search() {
     const term = q.trim()
@@ -79,7 +81,8 @@ export function LocationMapPicker({ latitude, longitude, radiusMeters, onPick }:
   }
 
   return (
-    <div style={{ position: 'relative' }}>
+    // A layer of its own: the map's inner layers go up to 1000 and would stand over the top bar and every dialog.
+    <div style={{ position: 'relative', zIndex: 0, isolation: 'isolate' }}>
       {/* NOT a <form>: this picker is embedded inside other forms (the assign form), and a nested form
           is invalid HTML — the browser drops it, so a submit button here would fire the OUTER form. Plain
           div + type="button" + an Enter handler keeps search self-contained. */}
@@ -107,18 +110,18 @@ export function LocationMapPicker({ latitude, longitude, radiusMeters, onPick }:
 
       {(hits.length > 0 || noHit) && (
         <div
-          className="card"
-          style={{ position: 'absolute', top: 46, left: 0, right: 0, zIndex: 1100, maxHeight: 220, overflowY: 'auto', boxShadow: '0 8px 24px rgba(0,0,0,.16)' }}
+          className="pop"
+          style={{ top: 46, right: 0, zIndex: 1100, maxHeight: 240, overflowY: 'auto' }}
         >
           {noHit ? (
-            <div className="muted" style={{ padding: '10px 12px', fontSize: 13 }}>Nəticə tapılmadı</div>
+            <div className="pop-note">Nəticə tapılmadı</div>
           ) : (
             hits.map((h, i) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => choose(h)}
-                style={{ display: 'block', width: '100%', textAlign: 'left', padding: '9px 12px', border: 'none', borderBottom: '1px solid var(--c50)', background: 'transparent', cursor: 'pointer', fontSize: 13, color: 'var(--c700)' }}
+                className="dropdown-item"
               >
                 {h.label}
               </button>

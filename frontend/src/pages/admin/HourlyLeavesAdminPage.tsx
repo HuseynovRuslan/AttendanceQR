@@ -435,7 +435,7 @@ export function HourlyLeavesAdminPage() {
           <tbody>
             {shown === null && !failure && (
               <tr>
-                <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 28 }}>Yüklənir…</td>
+                <td colSpan={8}><div className="panel-wait">Yüklənir…</div></td>
               </tr>
             )}
             {shown?.map((l) => (

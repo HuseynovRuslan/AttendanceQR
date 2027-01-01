@@ -13,7 +13,9 @@ import { AssignRoleDrawer } from '../../components/AssignRoleDrawer'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { IconX } from '../../components/icons'
 import { groupPermissions, TEMPLATE_HINT } from '../../lib/accessGroups'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDateOfInstant } from '../../lib/format'
+import { listFailureText } from '../../lib/listFailure'
 import { matchesSearch } from '../../lib/searchFold'
 
 type Tab = 'assignments' | 'roles' | 'structures'
@@ -47,7 +49,7 @@ export function AccessPage() {
   const canEditRoles = isAdmin || holds('roles.manage', true)
 
   useEffect(() => {
-    void getAccessCatalogue().then(({ status, data }) => {
+    void asAnswer(getAccessCatalogue()).then(({ status, data }) => {
       if (status === 200) setCatalogue(data)
     })
   }, [])
@@ -84,6 +86,8 @@ function AssignmentsTab({ labels, canAssign }: { labels: Record<string, string>;
   const hierarchy = !!useAccess().access?.roleHierarchy
   const roleName = (name: string | null | undefined, template: string | null | undefined) => roleDefinitionName(name, template, hierarchy)
   const [rows, setRows] = useState<AssignmentRow[] | null>(null)
+  /** The list did not come: with what status. */
+  const [listFailed, setListFailed] = useState<number | null>(null)
   const [roles, setRoles] = useState<AccessRoleRow[]>([])
   const [query, setQuery] = useState('')
   const [roleId, setRoleId] = useState('')
@@ -94,8 +98,9 @@ function AssignmentsTab({ labels, canAssign }: { labels: Record<string, string>;
   const [feedback, setFeedback] = useState<Feedback>(null)
 
   const load = useCallback(async () => {
-    const [a, r] = await Promise.all([getAssignments({ includeRevoked: showRevoked }), getAccessRoles()])
+    const [a, r] = await Promise.all([asAnswer(getAssignments({ includeRevoked: showRevoked })), asAnswer(getAccessRoles())])
     setRows(a.status === 200 && Array.isArray(a.data) ? a.data : [])
+    setListFailed(a.status === 200 ? null : a.status)
     if (r.status === 200 && Array.isArray(r.data)) setRoles(r.data)
   }, [showRevoked])
 
@@ -114,7 +119,7 @@ function AssignmentsTab({ labels, canAssign }: { labels: Record<string, string>;
     if (!window.confirm(`${a.employeeName}: «${roleName(a.roleName, a.templateKey)}» (${a.area}) geri alınsın?\n\nNövbəti açılışdan qüvvədədir.`)) return
     setBusyId(a.id)
     setFeedback(null)
-    const { status, data } = await revokeAssignment(a.id)
+    const { status, data } = await asAnswer(revokeAssignment(a.id))
     setBusyId(null)
     if (status === 200) {
       setFeedback({ ok: true, text: `${a.employeeName}: «${roleName(a.roleName, a.templateKey)}» geri alındı.` })
@@ -152,7 +157,9 @@ function AssignmentsTab({ labels, canAssign }: { labels: Record<string, string>;
       {feedback && <div className={`fb ${feedback.ok ? 'fb-ok' : 'fb-err'}`} style={{ marginBottom: 10 }}>{feedback.text}</div>}
 
       {rows === null ? (
-        <p className="muted">Yüklənir…</p>
+        <div className="panel-wait">Yüklənir…</div>
+      ) : listFailed !== null ? (
+        <div className="acc-empty">{listFailureText(listFailed)}</div>
       ) : shown.length === 0 ? (
         <div className="acc-empty">
           {source === 'manual' && !query && !roleId
@@ -207,14 +214,17 @@ function RolesTab({ catalogue, labels, canEdit }: { catalogue: Catalogue | null;
   const hierarchy = !!useAccess().access?.roleHierarchy
   const roleName = (r: AccessRoleRow) => roleDefinitionName(r.name, r.templateKey, hierarchy)
   const [rows, setRows] = useState<AccessRoleRow[] | null>(null)
+  /** The list did not come: with what status. */
+  const [listFailed, setListFailed] = useState<number | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [editor, setEditor] = useState<{ role: AccessRoleRow | null } | null>(null)
   const [feedback, setFeedback] = useState<Feedback>(null)
 
   const load = useCallback(async () => {
-    const { status, data } = await getAccessRoles(showArchived)
+    const { status, data } = await asAnswer(getAccessRoles(showArchived))
     setRows(status === 200 && Array.isArray(data) ? data : [])
+    setListFailed(status === 200 ? null : status)
   }, [showArchived])
 
   useEffect(() => {
@@ -223,13 +233,13 @@ function RolesTab({ catalogue, labels, canEdit }: { catalogue: Catalogue | null;
 
   async function archive(r: AccessRoleRow) {
     if (!window.confirm(`«${roleName(r)}» arxivə göndərilsin? Sonra bərpa etmək olar.`)) return
-    const { status, data } = await archiveAccessRole(r.id)
+    const { status, data } = await asAnswer(archiveAccessRole(r.id))
     setFeedback(status === 200 ? { ok: true, text: `«${roleName(r)}» arxivdədir.` } : { ok: false, text: accessErrorText(data, labels) })
     void load()
   }
 
   async function restore(r: AccessRoleRow) {
-    const { status, data } = await restoreAccessRole(r.id)
+    const { status, data } = await asAnswer(restoreAccessRole(r.id))
     setFeedback(status === 200 ? { ok: true, text: `«${roleName(r)}» bərpa olundu.` } : { ok: false, text: accessErrorText(data, labels) })
     void load()
   }
@@ -251,7 +261,9 @@ function RolesTab({ catalogue, labels, canEdit }: { catalogue: Catalogue | null;
       {feedback && <div className={`fb ${feedback.ok ? 'fb-ok' : 'fb-err'}`}>{feedback.text}</div>}
 
       {rows === null ? (
-        <p className="muted">Yüklənir…</p>
+        <div className="panel-wait">Yüklənir…</div>
+      ) : listFailed !== null ? (
+        <div className="acc-empty">{listFailureText(listFailed)}</div>
       ) : (
         <div className="acc-grid">
           {rows.map((r) => {
@@ -341,7 +353,12 @@ function RoleEditor({
   function startFrom(templateKey: string) {
     const template = catalogue.templates.find((t) => t.key === templateKey)
     if (!template) return
-    void getAccessRoles().then(({ data }) => {
+    setError(null)
+    void asAnswer(getAccessRoles()).then(({ status, data }) => {
+      if (status !== 200) {
+        setError('Şablon yüklənmədi — yenidən cəhd edin.')
+        return
+      }
       const source = Array.isArray(data) ? data.find((r) => r.templateKey === templateKey) : undefined
       if (source) setPicked(new Set(source.permissions))
       if (!name.trim()) setName(`${template.name} (öz)`)
@@ -352,7 +369,7 @@ function RoleEditor({
     setBusy(true)
     setError(null)
     const body = { name: name.trim(), description: description.trim() || null, permissions: [...picked] }
-    const { status, data } = role ? await updateAccessRole(role.id, body) : await createAccessRole(body)
+    const { status, data } = await asAnswer(role ? updateAccessRole(role.id, body) : createAccessRole(body))
     setBusy(false)
     if (status === 200 && !isAccessError(data)) onSaved(role ? `«${body.name}» yadda saxlandı.` : `«${body.name}» yaradıldı.`)
     else setError(accessErrorText(data, labels))
@@ -448,13 +465,16 @@ function structureError(data: unknown): string {
 
 function StructuresTab() {
   const [data, setData] = useState<{ structures: StructureRow[]; unassigned: StructureBranch[] } | null>(null)
+  /** The list did not come: with what status. */
+  const [listFailed, setListFailed] = useState<number | null>(null)
   const [newName, setNewName] = useState('')
   const [picking, setPicking] = useState<StructureRow | null>(null)
   const [feedback, setFeedback] = useState<Feedback>(null)
 
   const load = useCallback(async () => {
-    const { status, data: d } = await getStructures()
+    const { status, data: d } = await asAnswer(getStructures())
     if (status === 200) setData(d)
+    setListFailed(status === 200 ? null : status)
   }, [])
 
   useEffect(() => {
@@ -464,7 +484,7 @@ function StructuresTab() {
   async function create() {
     const name = newName.trim()
     if (!name) return
-    const { status, data: d } = await createStructure(name)
+    const { status, data: d } = await asAnswer(createStructure(name))
     if (status === 200 || status === 201) {
       setNewName('')
       setFeedback({ ok: true, text: `«${name}» yaradıldı — indi filiallarını seçin.` })
@@ -475,20 +495,20 @@ function StructuresTab() {
   async function rename(s: StructureRow) {
     const name = window.prompt('Strukturun yeni adı', s.name)?.trim()
     if (!name || name === s.name) return
-    const { status, data: d } = await renameStructure(s.id, name)
+    const { status, data: d } = await asAnswer(renameStructure(s.id, name))
     setFeedback(status === 200 ? { ok: true, text: `«${name}» adlandırıldı.` } : { ok: false, text: structureError(d) })
     void load()
   }
 
   async function archive(s: StructureRow) {
     if (!window.confirm(`«${s.name}» arxivə göndərilsin?`)) return
-    const { status, data: d } = await archiveStructure(s.id)
+    const { status, data: d } = await asAnswer(archiveStructure(s.id))
     setFeedback(status === 200 ? { ok: true, text: `«${s.name}» arxivdədir.` } : { ok: false, text: structureError(d) })
     void load()
   }
 
   async function restore(s: StructureRow) {
-    const { status, data: d } = await restoreStructure(s.id)
+    const { status, data: d } = await asAnswer(restoreStructure(s.id))
     setFeedback(status === 200 ? { ok: true, text: `«${s.name}» bərpa olundu.` } : { ok: false, text: structureError(d) })
     void load()
   }
@@ -514,7 +534,7 @@ function StructuresTab() {
       </div>
       {feedback && <div className={`fb ${feedback.ok ? 'fb-ok' : 'fb-err'}`} style={{ marginBottom: 10 }}>{feedback.text}</div>}
       {!data ? (
-        <p className="muted">Yüklənir…</p>
+        listFailed !== null ? <div className="acc-empty">{listFailureText(listFailed)}</div> : <div className="panel-wait">Yüklənir…</div>
       ) : data.structures.length === 0 ? (
         <div className="acc-empty">Hələ struktur yoxdur.</div>
       ) : (
@@ -579,8 +599,8 @@ function BranchPicker({
     const removed = [...before].filter((id) => !picked.has(id))
     setBusy(true)
     const results = await Promise.all([
-      added.length ? moveBranches(structure.id, added) : Promise.resolve({ status: 200, data: null }),
-      removed.length ? moveBranches(null, removed) : Promise.resolve({ status: 200, data: null }),
+      added.length ? asAnswer(moveBranches(structure.id, added)) : Promise.resolve({ status: 200, data: null }),
+      removed.length ? asAnswer(moveBranches(null, removed)) : Promise.resolve({ status: 200, data: null }),
     ])
     setBusy(false)
     const failed = results.find((r) => r.status !== 200)

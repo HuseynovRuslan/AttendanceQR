@@ -7,7 +7,8 @@ import {
   type TabelReport,
   type TabelRow,
 } from '../../api/admin'
-import { IconDownload } from '../../components/icons'
+import { IconDownload, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { formatNumber } from '../../lib/numberFormat'
 import { tabelScopeLabel, wholeScopeLabel } from '../../lib/tabelScope'
 import { useAccess } from '../../auth/AccessContext'
@@ -67,25 +68,39 @@ export function TabelPage() {
   const [report, setReport] = useState<TabelReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    void getMyLocations().then(({ status, data }) => {
+    void asAnswer(getMyLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setLocations(data)
     })
   }, [])
 
   useEffect(() => {
+    // False once another month or branch was chosen: a slow answer for the old one must not stand under the new heading.
+    let isCurrent = true
     setLoading(true)
-    void getTabel(year, month, locationId || undefined).then(({ status, data }) => {
-      setReport(status === 200 && data && 'rows' in data ? data : null)
+    setError(null)
+    void asAnswer(getTabel(year, month, locationId || undefined)).then(({ status, data }) => {
+      if (!isCurrent) return
       setLoading(false)
+      if (status === 200 && data && 'rows' in data) {
+        setReport(data)
+      } else {
+        setReport(null)
+        setError(status === 403 ? 'İcazəniz yoxdur' : 'Tabel yüklənmədi')
+      }
     })
+    return () => { isCurrent = false }
   }, [year, month, locationId])
 
   async function onExport() {
+    setError(null)
     setExporting(true)
     try {
       await downloadTabelExcel(year, month, locationId || undefined)
+    } catch {
+      setError('Excel çıxarıla bilmədi')
     } finally {
       setExporting(false)
     }
@@ -96,6 +111,10 @@ export function TabelPage() {
     setYear(d.getFullYear())
     setMonth(d.getMonth() + 1)
   }
+
+  // The two years the screen offers, and the year «‹» or «›» went to: a year missing from the list is not shown at all.
+  const thisYear = now.getFullYear()
+  const years = [...new Set([year, thisYear, thisYear - 1])].sort((a, b) => b - a)
 
   const dayHeaders = report
     ? Array.from({ length: report.daysInMonth }, (_, i) => {
@@ -131,7 +150,7 @@ export function TabelPage() {
             {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
           </select>
           <select className="inp" value={year} onChange={(e) => setYear(Number(e.target.value))}>
-            {[now.getFullYear(), now.getFullYear() - 1].map((y) => <option key={y} value={y}>{y}</option>)}
+            {years.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
           <button className="btn btn-sm" onClick={() => shiftMonth(1)} aria-label="Növbəti ay">›</button>
         </div>
@@ -149,12 +168,14 @@ export function TabelPage() {
         </div>
       </div>
 
+      {error && <div className="fb fb-err no-print" style={{ marginBottom: 12 }}><IconX /><span>{error}</span></div>}
+
       <div className="tb-title">
         {MONTHS[month - 1]} {year} — Tabel
         <span className="tb-scope"> · {scope}</span>
       </div>
 
-      {loading && <div className="card card-pad muted">Yüklənir…</div>}
+      {loading && <div className="card panel-wait">Yüklənir…</div>}
 
       {!loading && report && report.rows.length === 0 && (
         <div className="card card-pad muted" style={{ textAlign: 'center' }}>Bu ay üçün işçi tapılmadı.</div>

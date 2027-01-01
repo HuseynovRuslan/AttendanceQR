@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { getBirthdays, type BirthdayRow } from '../../api/admin'
+import { asAnswer } from '../../lib/asAnswer'
 import { listFailureText } from '../../lib/listFailure'
 
 const MONTHS = [
@@ -16,7 +17,7 @@ export function BirthdaysPage() {
   const todayDay = new Date().getDate()
 
   useEffect(() => {
-    void getBirthdays().then(({ status, data }) => {
+    void asAnswer(getBirthdays()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setRows(data)
       else setFailed(status)
       setLoaded(true)
@@ -27,6 +28,8 @@ export function BirthdaysPage() {
     <div>
       <div className="card card-pad">
         <div className="card-title">🎂 {monthName} ayında doğum günü olanlar</div>
+
+        {!loaded && <div className="panel-wait">Yüklənir…</div>}
 
         {loaded && failed != null && (
           <div className="muted" style={{ padding: '16px 0' }}>{listFailureText(failed)}</div>

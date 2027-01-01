@@ -289,7 +289,7 @@ export function SiteVisitsAdminPage() {
           <tbody>
             {rows === null && !failure && !rangeProblem && (
               <tr>
-                <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 28 }} aria-busy="true">Yüklənir…</td>
+                <td colSpan={6} aria-busy="true"><div className="panel-wait">Yüklənir…</div></td>
               </tr>
             )}
             {rows?.map((v) => (
@@ -362,7 +362,7 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
           <div>
             <span className="mono" style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(v.visitedAtUtc)}</span>
             {v.wasOffline && (
-              <div className="muted" style={{ fontSize: 12 }}>İnternetsiz qeyd olunub, {fmtDateTime(v.receivedAtUtc)}-da göndərilib</div>
+              <div className="muted" style={{ fontSize: 12 }}>İnternetsiz qeyd olunub, göndərilmə vaxtı: {fmtDateTime(v.receivedAtUtc)}</div>
             )}
             {v.clockAdjusted && (
               <div style={{ fontSize: 12, color: 'var(--clay)' }}>Telefonun saatı etibarsız idi — server vaxtı yazılıb</div>
@@ -374,7 +374,7 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
         </td>
         <td data-label="Yer">
           <div>
-            <a href={maps} target="_blank" rel="noopener noreferrer" className="link" style={{ whiteSpace: 'nowrap' }}>Xəritədə aç</a>
+            <a href={maps} target="_blank" rel="noopener noreferrer" className="btn-link" style={{ whiteSpace: 'nowrap' }}>Xəritədə aç</a>
             <div className="muted" style={{ fontSize: 12 }}>
               {v.accuracyMeters != null ? `±${Math.round(v.accuracyMeters)} m` : 'dəqiqlik bilinmir'}
             </div>

@@ -28,7 +28,7 @@ const REAL = new Map(ROLE_KEYS.map((r) => [`Bearer ${displayOf(r)}`, `Bearer ${t
 const MASK = `(() => {
   const add = () => {
     const s = document.createElement('style')
-    s.textContent = '.link-box,.sidebar-role .role-name{filter:blur(8px)!important}'
+    s.textContent = '.link-box,.account .role-name{filter:blur(8px)!important}'
     ;(document.head || document.documentElement).appendChild(s)
   }
   if (document.documentElement) add(); else document.addEventListener('DOMContentLoaded', add)

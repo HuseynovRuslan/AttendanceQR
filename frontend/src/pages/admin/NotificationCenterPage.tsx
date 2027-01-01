@@ -11,6 +11,7 @@ import {
 } from '../../api/notificationCenter'
 import { NotificationEntryIcon } from '../../components/NotificationKindIcon'
 import { IconCheck, IconRefresh, IconSliders } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { subscribeLive } from '../../lib/notificationHub'
 import { groupByDay, groupByEvent, lookOf, metaLine, unreadEntries, type EventGroup } from '../../lib/notificationKinds'
 import { emitNotificationsChanged } from '../../lib/notificationEvents'
@@ -89,9 +90,11 @@ export function NotificationCenterPage() {
   const [fresh, setFresh] = useState(0)
   const filters = useRef({ type, branch })
   filters.current = { type, branch }
+  // The number of the newest list request. An answer that belongs to an older one is another filter's: left out.
+  const listSeq = useRef(0)
 
   const refreshCount = useCallback(async () => {
-    const count = await getUnreadCount()
+    const count = await asAnswer(getUnreadCount())
     if (count.status === 200 && typeof count.data?.unread === 'number') {
       setServerUnread(count.data.unread)
       setServerUnreadMore(!!count.data.more)
@@ -99,11 +102,14 @@ export function NotificationCenterPage() {
   }, [])
 
   const load = useCallback(async () => {
+    const mine = ++listSeq.current
     setLoading(true)
+    setLoadingMore(false)
     setError(false)
-    const { status, data } = await getCenter({
+    const { status, data } = await asAnswer(getCenter({
       type: type || undefined, locationId: branch || undefined, unread: onlyUnread || undefined, limit: 30,
-    })
+    }))
+    if (mine !== listSeq.current) return
     setLoading(false)
     if (status === 200 && data) {
       setItems(data.items)
@@ -120,7 +126,7 @@ export function NotificationCenterPage() {
   }, [load])
 
   useEffect(() => {
-    void getPreferences().then(({ status, data }) => {
+    void asAnswer(getPreferences()).then(({ status, data }) => {
       if (status === 200 && data) setBranches(data.branches)
     })
   }, [])
@@ -148,11 +154,13 @@ export function NotificationCenterPage() {
 
   async function more() {
     if (!cursor) return
+    const mine = listSeq.current
     setLoadingMore(true)
     setActionError(null)
-    const { status, data } = await getCenter({
+    const { status, data } = await asAnswer(getCenter({
       type: type || undefined, locationId: branch || undefined, unread: onlyUnread || undefined, cursor, limit: 30,
-    })
+    }))
+    if (mine !== listSeq.current) return
     setLoadingMore(false)
     if (status === 200 && data) {
       setItems((cur) => [...cur, ...data.items.filter((d) => !cur.some((c) => c.id === d.id))])
@@ -169,7 +177,7 @@ export function NotificationCenterPage() {
       // Stays in place (also under «Oxunmayıb»), only shown as read: a row never jumps away under the finger.
       setItems((cur) => cur.map((c) => (unreadIds.includes(c.id) ? { ...c, readAtUtc: now } : c)))
       setServerUnread((u) => Math.max(0, u - 1))
-      void Promise.all(unreadIds.map((id) => markRead(id))).then(() => emitNotificationsChanged())
+      void Promise.all(unreadIds.map((id) => asAnswer(markRead(id)))).then(() => emitNotificationsChanged())
     }
     if (g.lead.url) navigate(g.lead.url)
   }
@@ -177,7 +185,7 @@ export function NotificationCenterPage() {
   async function readAll() {
     setMarking(true)
     setActionError(null)
-    const { status } = await markAllRead(type || undefined)
+    const { status } = await asAnswer(markAllRead(type || undefined))
     setMarking(false)
     if (status === 200) {
       const now = new Date().toISOString()
@@ -204,13 +212,13 @@ export function NotificationCenterPage() {
     <div style={{ maxWidth: 760 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
         <div style={{ flex: '1 1 260px', minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: 'var(--c900)', letterSpacing: '-0.01em' }}>Bildirişlər</h1>
+          <h1 className="att-title">Bildirişlər</h1>
           <p style={{ fontSize: 13.5, lineHeight: 1.5, marginTop: 4, marginBottom: 0, color: 'var(--c600)' }}>
             Səlahiyyətinizdə olan filialların işçiləri üzrə giriş, çıxış və gecikmə bildirişləri.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Link to="/menu/notifications" className="btn" style={{ minHeight: 44 }}>
+          <Link to="/admin/settings#bildirisler" className="btn" style={{ minHeight: 44 }}>
             <IconSliders aria-hidden="true" />
             Bildiriş ayarları
           </Link>
@@ -328,7 +336,7 @@ export function NotificationCenterPage() {
             </button>
           ) : (
             !filtered && (
-              <Link to="/menu/notifications" className="btn" style={{ marginTop: 14, display: 'inline-flex', minHeight: 44 }}>
+              <Link to="/admin/settings#bildirisler" className="btn" style={{ marginTop: 14, display: 'inline-flex', minHeight: 44 }}>
                 <IconSliders aria-hidden="true" />
                 Bildiriş ayarları
               </Link>
@@ -350,7 +358,7 @@ export function NotificationCenterPage() {
 
       {cursor && (
         <div style={{ textAlign: 'center', margin: '6px 0 24px' }}>
-          <button type="button" className="btn" onClick={() => void more()} disabled={loadingMore} style={{ minHeight: 44 }}>
+          <button type="button" className="btn" onClick={() => void more()} disabled={loading || loadingMore} style={{ minHeight: 44 }}>
             {loadingMore ? 'Yüklənir…' : 'Daha çox göstər'}
           </button>
         </div>

@@ -13,6 +13,7 @@ import {
 } from '../../api/dailyReport'
 import { IconAlert, IconCheck, IconDownload, IconEye, IconKey, IconPencil, IconSend, IconTrash, IconX } from '../../components/icons'
 import { fmtDate, fmtDateTime } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
 
 const ERRORS: Record<string, string> = {
   NameRequired: 'Ad tələb olunur',
@@ -61,7 +62,7 @@ export function DailyReportPage() {
   const [copied, setCopied] = useState(false)
 
   async function refresh() {
-    const res = await getDailyReport()
+    const res = await asAnswer(getDailyReport())
     if (res.status === 200 && res.data && 'recipients' in res.data) {
       setState(res.data)
       setLoadFailed(false)
@@ -73,7 +74,7 @@ export function DailyReportPage() {
 
   useEffect(() => {
     void (async () => {
-      const [s, locs] = await Promise.all([refresh(), getAdminLocations()])
+      const [s, locs] = await Promise.all([refresh(), asAnswer(getAdminLocations())])
       // A manager cannot address the whole company: their form starts on their own branches.
       if (s && !s.canWholeCompany) setWholeCompany(false)
       if (locs.status === 200 && Array.isArray(locs.data)) setLocations(locs.data.filter((l) => l.isActive))
@@ -136,7 +137,7 @@ export function DailyReportPage() {
     const at = daily ? time : null
     setBusy('recipient')
     if (editingId) {
-      const res = await updateDailyReportRecipient(editingId, name.trim(), ids, at)
+      const res = await asAnswer(updateDailyReportRecipient(editingId, name.trim(), ids, at))
       setBusy(null)
       if (res.status === 200) {
         flash('Alıcı yeniləndi')
@@ -145,7 +146,7 @@ export function DailyReportPage() {
       } else fail(errorText(res.data, 'Yadda saxlanmadı'))
       return
     }
-    const res = await addDailyReportRecipient(name.trim(), ids, at)
+    const res = await asAnswer(addDailyReportRecipient(name.trim(), ids, at))
     setBusy(null)
     if (res.status === 200 && res.data && 'id' in res.data) {
       const link = 'connectLink' in res.data ? res.data.connectLink : null
@@ -160,7 +161,7 @@ export function DailyReportPage() {
   async function onConnectLink(r: DailyReportRecipient) {
     if (r.linked && !window.confirm(`${r.name} artıq qoşulub. Yeni link verilsin? (yeni telefon üçün — köhnə çat link işlənəndə əvəz olunur)`)) return
     setBusy(`link:${r.id}`)
-    const res = await newDailyReportConnectLink(r.id)
+    const res = await asAnswer(newDailyReportConnectLink(r.id))
     setBusy(null)
     if (res.status === 200 && res.data && 'connectLink' in res.data) {
       setConnect({ name: r.name, link: res.data.connectLink })
@@ -174,7 +175,7 @@ export function DailyReportPage() {
   async function onRemove(r: DailyReportRecipient) {
     if (!window.confirm(`${r.name} alıcılardan çıxarılsın? Ona hesabat getməyəcək və köhnə linkləri açılmayacaq.`)) return
     setBusy(`remove:${r.id}`)
-    const res = await removeDailyReportRecipient(r.id)
+    const res = await asAnswer(removeDailyReportRecipient(r.id))
     setBusy(null)
     if (res.status === 200) {
       flash('Alıcı çıxarıldı')
@@ -187,7 +188,7 @@ export function DailyReportPage() {
     const who = r ? r.name : 'bütün qoşulmuş alıcılara'
     if (!window.confirm(`Bugünkü hesabat indi ${r ? `${who} üçün ` : who} göndərilsin?`)) return
     setBusy(r ? `send:${r.id}` : 'send')
-    const res = await sendDailyReportNow(r?.id)
+    const res = await asAnswer(sendDailyReportNow(r?.id))
     setBusy(null)
     if (res.status === 200 && res.data && 'results' in res.data) {
       const failed = res.data.results.filter((x) => !x.sent)
@@ -201,7 +202,8 @@ export function DailyReportPage() {
     // Opened before the request so the browser treats it as the click's own window, not a popup.
     const tab = format === 'html' ? window.open('', '_blank') : null
     setBusy(`preview:${format}:${r?.id ?? ''}`)
-    const blob = await fetchDailyReportPreview(format, r?.id)
+    // A dropped connection throws here; null is what a refusal gives, and it closes the empty tab below.
+    const blob = await fetchDailyReportPreview(format, r?.id).catch(() => null)
     setBusy(null)
     if (!blob) {
       tab?.close()
@@ -247,7 +249,7 @@ export function DailyReportPage() {
       </div>
     )
   }
-  if (!state) return <div className="muted" style={{ padding: 24 }}>Yüklənir…</div>
+  if (!state) return <div className="panel-wait">Yüklənir…</div>
 
   const linkedCount = state.recipients.filter((r) => r.linked).length
   const canSend = state.botConfigured && linkedCount > 0

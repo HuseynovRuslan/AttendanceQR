@@ -42,7 +42,7 @@ describe('a branch that will not delete says why', () => {
     const text = locationInUseText('Mərkəz', { employeeCount: 2, accessCount: 1, approvalCount: 3 })
     expect(text).toContain('1 səlahiyyət təyinatı')
     expect(text).toContain('3 təsdiq sahəsi və ya sorğusu')
-    expect(text).toContain('Dayandır')
+    expect(text).toContain('«Deaktiv et»')
     expect(text).not.toContain('köçürün')
   })
 

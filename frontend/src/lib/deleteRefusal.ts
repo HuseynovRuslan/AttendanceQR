@@ -54,7 +54,7 @@ export function locationInUseText(name: string, d: LocationInUse): string {
   const history = d.historyCount ?? 0
   if (history > 0) {
     return `«${name}» filialında ${history} davamiyyət qeydi var — silinsə tarixçə itərdi. ` +
-      'Əvəzinə «Dayandır» ilə deaktiv edin: kiosk QR bağlanır, məlumat qalır.'
+      'Əvəzinə «Deaktiv et» seçin: kiosk QR bağlanır, məlumat qalır.'
   }
 
   const records: string[] = []
@@ -64,7 +64,7 @@ export function locationInUseText(name: string, d: LocationInUse): string {
   if (other.length > 0) records.push(`başqa qeydlər (${other.join(', ')})`)
   if (records.length > 0) {
     return `«${name}» filialına bağlı qeydlər var: ${records.join(', ')} — silinsə onlar itərdi. ` +
-      'Əvəzinə «Dayandır» ilə deaktiv edin: kiosk QR bağlanır, məlumat qalır.'
+      'Əvəzinə «Deaktiv et» seçin: kiosk QR bağlanır, məlumat qalır.'
   }
 
   return `«${name}» filialında ${d.employeeCount ?? 0} işçi var. Əvvəlcə onları başqa filiala köçürün ` +

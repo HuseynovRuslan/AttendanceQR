@@ -64,6 +64,18 @@ describe('«Çıxışı unudulan günlər» — elastik qrafik', () => {
     expect((within(fixed).getByRole('button', { name: /Bağla/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('offers 18:00 of the company’s day on a computer that keeps another time zone', async () => {
+    const ownZone = process.env.TZ
+    process.env.TZ = 'Europe/Moscow'
+    try {
+      await renderWith(rows)
+      const time = within(rowOf('Sabit İşçi')).getByLabelText('Sabit İşçi — çıxış vaxtı') as HTMLInputElement
+      expect(time.value).toBe('2026-11-14T18:00')
+    } finally {
+      process.env.TZ = ownZone
+    }
+  })
+
   it('leaves the flexible session out of the batch, and says why', async () => {
     await renderWith(rows)
     expect((within(rowOf('Elastik İşçi')).getByLabelText('Elastik İşçi — seç') as HTMLInputElement).disabled).toBe(true)

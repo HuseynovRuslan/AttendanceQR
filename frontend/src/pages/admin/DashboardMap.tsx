@@ -60,7 +60,8 @@ function densestCluster(sites: DashSite[]): DashSite[] {
 
 function FitTo({ sites, people }: { sites: DashSite[]; people: DashPerson[] }) {
   const map = useMap()
-  const key = sites.map((s) => s.id).join(',') + '::' + people.length
+  // Whether there are people, not how many: every check-in would otherwise move the map under the reader's hand.
+  const key = sites.map((s) => s.id).join(',') + '::' + (people.length > 0)
   useEffect(() => {
     // Frame the densest cluster of sites; if we have individual people, include them too.
     const sub = densestCluster(sites)

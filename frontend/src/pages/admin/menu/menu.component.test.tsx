@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IconClock, IconHome, IconUsers } from '../../../components/icons'
 import { MenuGroups, type MenuGroup } from './MenuGroups'
 import { useHoverGroups } from './menuHover'
-import { MENU_PREFS_KEY, readMenuPrefs, useMenuPrefs } from './menuPrefs'
+import { MENU_PREFS_KEY, readMenuPrefs, updateMenuPrefs, useMenuPrefs } from './menuPrefs'
 
 /** The menu's own behaviour: what folds, what is remembered, what the narrow menu offers. Who sees which row is panel.component.test. */
 
@@ -20,15 +20,15 @@ const GROUPS: MenuGroup[] = [
 ]
 
 function Menu() {
-  const { prefs, update } = useMenuPrefs()
+  const prefs = useMenuPrefs()
   const hover = useHoverGroups()
   const navigate = useNavigate()
   const [counts] = useState({ '/admin/device-changes': 3 })
   return (
     <aside onPointerEnter={hover.onMenuEnter} onPointerLeave={hover.onMenuLeave} data-testid="menu">
-      <button onClick={() => update({ narrow: !prefs.narrow })}>en</button>
+      <button onClick={() => updateMenuPrefs({ narrow: !prefs.narrow })}>en</button>
       <button onClick={() => navigate('/admin/dashboard')}>panelə</button>
-      <MenuGroups groups={GROUPS} counts={counts} isNarrow={prefs.narrow} folded={prefs.folded} update={update} hover={hover} />
+      <MenuGroups groups={GROUPS} counts={counts} isNarrow={prefs.narrow} folded={prefs.folded} update={updateMenuPrefs} hover={hover} />
     </aside>
   )
 }

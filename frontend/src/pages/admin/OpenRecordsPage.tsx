@@ -5,6 +5,7 @@ import { adminUpdateRecord, closeOpenDays, getOpenRecords, type OpenRecord } fro
 import { IconCheck, IconClock, IconX } from '../../components/icons'
 import { fmtDate, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { useHolds } from '../../auth/AccessContext'
+import { asAnswer } from '../../lib/asAnswer'
 
 // datetime-local <-> ISO, matching EmployeesPage. The input reads/writes the admin's local time; the
 // wire is always UTC ISO.
@@ -14,14 +15,13 @@ function toLocalInput(d: Date): string {
   return toCompanyInputValue(d.toISOString())
 }
 
-// Default check-out: the check-in's own date at 18:00 local — a plausible end of a work day, which
+// Default check-out: the check-in's own date at 18:00 in the company's time — a plausible end of a work day, which
 // the admin can override. There is no per-employee schedule to derive a truer value from yet.
 // Never for «Elastik qrafik» (r.flexible): it has no end of day, and a blind «Bağla» on 18:00 paid hours that
 // nobody worked — or took away hours somebody did. The box starts empty there and «Bağla» waits for a real time.
 function defaultCheckout(checkInIso: string): string {
-  const d = new Date(checkInIso)
-  d.setHours(18, 0, 0, 0)
-  return toLocalInput(d)
+  const companyDay = toCompanyInputValue(checkInIso).slice(0, 10)
+  return `${companyDay}T18:00`
 }
 
 /** Why a close was refused, said plainly — «Bağlanmadı» alone sent a manager to the owner to ask. */
@@ -54,7 +54,7 @@ export function OpenRecordsPage() {
   }, [])
 
   async function load() {
-    const { status, data } = await getOpenRecords()
+    const { status, data } = await asAnswer(getOpenRecords())
     if (status === 200 && Array.isArray(data)) {
       setRows(data)
       setError(null)
@@ -93,7 +93,7 @@ export function OpenRecordsPage() {
     setBulkBusy(true)
     setError(null)
     setDone(null)
-    const { status, data } = await closeOpenDays(ids, reason)
+    const { status, data } = await asAnswer(closeOpenDays(ids, reason))
     setBulkBusy(false)
 
     if (status !== 200 || !data || 'error' in data) {
@@ -137,7 +137,7 @@ export function OpenRecordsPage() {
     if (!reason) return
     setBusyId(r.recordId)
     setError(null)
-    const { status, data } = await adminUpdateRecord(r.recordId, undefined, iso, reason)
+    const { status, data } = await asAnswer(adminUpdateRecord(r.recordId, undefined, iso, reason))
     if (status === 200) {
       setRows((prev) => (prev ?? []).filter((x) => x.recordId !== r.recordId))
     } else if (status === 202) {
@@ -165,7 +165,7 @@ export function OpenRecordsPage() {
     <div>
       {reasonDialog}
       <div style={{ marginBottom: 14 }}>
-        <h1 style={{ fontSize: 18, fontWeight: 800, color: 'var(--c900)' }}>Çıxışı unudulan günlər</h1>
+        <h1 className="att-title">Çıxışı unudulan günlər</h1>
         <div className="muted" style={{ fontSize: 13 }}>
           Giriş edib çıxış etməyən günlər. Çıxış təyin edilməsə, həmin gün hesabatda 0 saat sayılır.
         </div>
@@ -363,8 +363,8 @@ export function OpenRecordsPage() {
             )}
             {rows === null && !error && (
               <tr>
-                <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  Yüklənir…
+                <td colSpan={6}>
+                  <div className="panel-wait">Yüklənir…</div>
                 </td>
               </tr>
             )}

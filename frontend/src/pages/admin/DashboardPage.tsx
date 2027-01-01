@@ -5,6 +5,7 @@ import {
   type AdminLocation, type DashboardReport, type DayAttendanceRow,
 } from '../../api/admin'
 import { getOpenRecords } from '../../api/attendance'
+import { asAnswer } from '../../lib/asAnswer'
 import { usePolling } from '../../lib/usePolling'
 import { DashboardMap, type DashSite, type DashPerson } from './DashboardMap'
 import { DateRangePicker } from '../../components/DateRangePicker'
@@ -157,33 +158,34 @@ export function DashboardPage() {
   const [feedQuery, setFeedQuery] = useState('')
 
   useEffect(() => {
-    getAdminLocations().then(({ status, data }) => {
+    asAnswer(getAdminLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setLocations(data)
     })
   }, [])
 
   usePolling(async () => {
     const [today, open, devices, problems] = await Promise.all([
-      getToday(),
-      getOpenRecords(),
-      getPendingDeviceChanges(),
-      getProblems(todayIso(), todayIso()),
+      asAnswer(getToday()),
+      asAnswer(getOpenRecords()),
+      asAnswer(getPendingDeviceChanges()),
+      asAnswer(getProblems(todayIso(), todayIso())),
     ])
     if (today.status === 200 && Array.isArray(today.data)) {
       setAllRows(today.data)
       setError(null)
     } else if (today.status === 403) setError('İcazəniz yoxdur')
     else setError('Məlumat yüklənmədi')
-    setActions({
-      open: Array.isArray(open.data) ? open.data.length : 0,
-      devices: Array.isArray(devices.data) ? devices.data.length : 0,
-      problems: problems.data && 'rejectedCount' in problems.data ? problems.data.rejectedCount : 0,
+    // A number that did not come keeps its last value: 0 would say that nothing waits.
+    setActions((last) => ({
+      open: Array.isArray(open.data) ? open.data.length : last.open,
+      devices: Array.isArray(devices.data) ? devices.data.length : last.devices,
+      problems: problems.data && 'rejectedCount' in problems.data ? problems.data.rejectedCount : last.problems,
       // The breakdown, not just the total: «two people stood outside the fence» is a different job
       // from «two people were refused», and the attention list is read as a to-do.
       outsideRadius: problems.data && 'summary' in problems.data
         ? (problems.data.summary.find((s) => s.reason === 'OutsideRadius')?.count ?? 0)
-        : 0,
-    })
+        : last.outsideRadius,
+    }))
   }, 30_000)
 
   // One filter, applied once. Every tile, the rate, the hero number, the activity feed and the map
@@ -377,7 +379,7 @@ export function DashboardPage() {
     // An answer that comes after another period or branch was chosen is not the one asked for.
     let live = true
     // The endpoint has always taken a locationId — the panel simply never sent one.
-    void getDashboard(range.from, range.to, filterLoc || undefined).then(({ status, data }) => {
+    void asAnswer(getDashboard(range.from, range.to, filterLoc || undefined)).then(({ status, data }) => {
       if (live && status === 200 && data && 'trend' in data) setReport(data)
     })
     return () => { live = false }

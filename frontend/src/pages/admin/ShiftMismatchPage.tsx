@@ -4,6 +4,7 @@ import { getShiftMismatch, type ShiftMismatchReport } from '../../api/admin'
 import { recomputeDays } from '../../api/attendance'
 import { useScopedRole } from '../../auth/AccessContext'
 import { fmtDate } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
 
 /**
  * «Növbə uyğunsuzluğu» — people whose arrivals and whose schedule disagree.
@@ -34,25 +35,29 @@ export function ShiftMismatchPage() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    // False once another period was chosen: a slow answer for the old one must not replace the new list.
+    let isCurrent = true
     setLoading(true)
-    void getShiftMismatch(days).then((r) => {
+    void asAnswer(getShiftMismatch(days)).then((r) => {
+      if (!isCurrent) return
       setLoading(false)
       if (r.status === 200 && r.data && 'rows' in r.data) { setReport(r.data); setError('') }
       else setError('Məlumat alınmadı. Çıxıb yenidən girin.')
     })
+    return () => { isCurrent = false }
   }, [days])
 
   return (
     <div>
       <div className="chip-row" style={{ marginBottom: 14 }}>
         {[14, 21, 30, 60].map((d) => (
-          <span key={d} className={`chip${days === d ? ' active' : ''}`} onClick={() => setDays(d)}>
+          <button key={d} type="button" className={`chip${days === d ? ' active' : ''}`} aria-pressed={days === d} onClick={() => setDays(d)}>
             son {d} gün
-          </span>
+          </button>
         ))}
       </div>
 
-      {error && <div className="muted" style={{ marginBottom: 12 }}>{error}</div>}
+      {error && <div className="fb fb-err" style={{ marginBottom: 12 }}><span>{error}</span></div>}
 
       {report && (
         <div className="muted" style={{ fontSize: 12, marginBottom: 14, lineHeight: 1.6 }}>
@@ -72,7 +77,7 @@ export function ShiftMismatchPage() {
         </div>
       )}
 
-      {loading && <div className="muted">Yüklənir…</div>}
+      {loading && <div className="panel-wait">Yüklənir…</div>}
 
       {report && report.rows.length > 0 && (
         <div className="tbl-wrap tbl-cards tbl-dense">
@@ -174,7 +179,7 @@ function RecomputeCard() {
   async function run() {
     if (!from || !to) return
     setBusy(true); setDone(null); setError(null)
-    const { status, data } = await recomputeDays(from, to)
+    const { status, data } = await asAnswer(recomputeDays(from, to))
     setBusy(false)
     if (status === 200 && data && 'days' in data) {
       setDone(`${data.days} gün yenidən hesablandı (${fmtDate(data.from)} – ${fmtDate(data.to)}).`)
@@ -200,15 +205,14 @@ function RecomputeCard() {
         <label className="form-label" style={{ margin: 0 }}>
           Başlanğıc
           <input className="inp" type="date" value={from} onChange={(e) => setFrom(e.target.value)}
-                 style={{ height: 38, padding: '0 12px', fontSize: 13, marginTop: 4 }} />
+                 style={{ marginTop: 4 }} />
         </label>
         <label className="form-label" style={{ margin: 0 }}>
           Son
           <input className="inp" type="date" value={to} onChange={(e) => setTo(e.target.value)}
-                 style={{ height: 38, padding: '0 12px', fontSize: 13, marginTop: 4 }} />
+                 style={{ marginTop: 4 }} />
         </label>
-        <button className="btn btn-primary" disabled={busy || !from || !to} onClick={() => void run()}
-                style={{ height: 38, padding: '0 16px', fontSize: 13 }}>
+        <button className="btn btn-primary" disabled={busy || !from || !to} onClick={() => void run()}>
           {busy ? 'Hesablanır…' : 'Yenidən hesabla'}
         </button>
       </div>

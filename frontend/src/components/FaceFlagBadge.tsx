@@ -60,7 +60,7 @@ export function FaceFlagBadge(
   if (!b) return compact ? null : <span className="muted" style={{ fontSize: 12 }}>—</span>
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${b.cls}`}
+      className={`badge ${b.cls}`}
       title={b.title}
     >
       <span>{b.icon}</span>

@@ -10,6 +10,7 @@ import {
 import { IconDownload, IconX } from '../../components/icons'
 import { fmtHM } from '../../lib/format'
 import { companyDate } from '../../lib/att'
+import { asAnswer } from '../../lib/asAnswer'
 
 // The company's dates: UTC's «today» is still yesterday from 00:00 to 04:00 in Baku (audit P1-C).
 const todayIso = () => companyDate()
@@ -31,7 +32,7 @@ export function ReportsPage() {
   const hasHourly = !!report?.rows.some((r) => (r.hourlyLeaveHours ?? 0) > 0)
 
   useEffect(() => {
-    getMyLocations().then(({ status, data }) => {
+    asAnswer(getMyLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setLocations(data)
     })
   }, [])
@@ -40,7 +41,7 @@ export function ReportsPage() {
     setError(null)
     setLoading(true)
     setReport(null)
-    const { status, data } = await getSummary(from, to, locationId || undefined)
+    const { status, data } = await asAnswer(getSummary(from, to, locationId || undefined))
     if (status === 200 && data && 'rows' in data) setReport(data)
     else if (status === 403) setError('İcazəniz yoxdur')
     else setError('Hesabat yüklənmədi')

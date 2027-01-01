@@ -12,6 +12,7 @@ import {
   type SelfCorrectionList,
 } from '../../api/selfCorrections'
 import { fmtDate, fmtLongDateOfInstant, fmtTime } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
 import { listFailureText } from '../../lib/listFailure'
 
 const KIND: Record<string, string> = {
@@ -45,7 +46,7 @@ export function SelfCorrectionsPage() {
   const mayChangeSetting = access?.mode === 'Enforced' ? !!access.companyAdmin : role === 'Admin'
 
   async function load() {
-    const r = await getSelfCorrections()
+    const r = await asAnswer(getSelfCorrections())
     if (r.status === 200 && r.data && 'items' in r.data) {
       setData(r.data)
       setFailed(null)
@@ -69,7 +70,7 @@ export function SelfCorrectionsPage() {
     if (!reason) return
     setBusy(item.id)
     setError(null)
-    const r = await decideSelfCorrection(item.id, approve, reason)
+    const r = await asAnswer(decideSelfCorrection(item.id, approve, reason))
     setBusy(null)
     if (r.status === 200) await load()
     else setError(correctionError(r.data, 'Alınmadı — yenidən cəhd edin.'))
@@ -77,7 +78,7 @@ export function SelfCorrectionsPage() {
 
   async function toggleApproval(on: boolean) {
     setError(null)
-    const r = await setSelfCorrectionApproval(on)
+    const r = await asAnswer(setSelfCorrectionApproval(on))
     if (r.status === 200) await load()
     else setError(correctionError(r.data, 'Ayar dəyişmədi.'))
   }
@@ -143,7 +144,7 @@ export function SelfCorrectionsPage() {
               <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>Son 90 gündə öz düzəlişi olmayıb</td></tr>
             )}
             {failed === null && !data && (
-              <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>Yüklənir…</td></tr>
+              <tr><td colSpan={8}><div className="panel-wait">Yüklənir…</div></td></tr>
             )}
             {data?.items.map((item) => (
               <tr key={item.id}>

@@ -5,6 +5,7 @@ import { ProblemsMap, parseRejectPoints } from './ProblemsMap'
 import { IconX } from '../../components/icons'
 import { fmtTime } from '../../lib/format'
 import { companyDate } from '../../lib/att'
+import { asAnswer } from '../../lib/asAnswer'
 
 /** Reason → human label + colour. `blocking` = the employee genuinely could NOT check in/out. */
 const REASON: Record<string, { label: string; cls: string; blocking?: boolean }> = {
@@ -126,26 +127,28 @@ export function ProblemsPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    void load(from, to)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // False once other days were chosen: a slow answer for the old ones must not replace the new list.
+    let isCurrent = true
+    async function load() {
+      setLoading(true)
+      setError(null)
+      const { status, data } = await asAnswer(getProblems(from, to))
+      if (!isCurrent) return
+      setLoading(false)
+      if (status === 200 && data && 'rows' in data) setReport(data)
+      else if (status === 403) setError('İcazəniz yoxdur')
+      else setError('Məlumat yüklənmədi')
+    }
+    void load()
+    return () => { isCurrent = false }
   }, [from, to])
 
   // The stuck-device register is date-independent ("stuck NOW"), so it loads once, not per range.
   useEffect(() => {
-    void getStuckDevices().then((r) => {
+    void asAnswer(getStuckDevices()).then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) setStuck(r.data)
     })
   }, [])
-
-  async function load(f: string, t: string) {
-    setLoading(true)
-    setError(null)
-    const { status, data } = await getProblems(f, t)
-    setLoading(false)
-    if (status === 200 && data && 'rows' in data) setReport(data)
-    else if (status === 403) setError('İcazəniz yoxdur')
-    else setError('Məlumat yüklənmədi')
-  }
 
   const rows = report?.rows ?? []
 
@@ -193,7 +196,7 @@ export function ProblemsPage() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
         <div>
-          <h1 style={{ fontSize: 18, fontWeight: 800, color: 'var(--c900)' }}>Problemlər</h1>
+          <h1 className="att-title">Problemlər</h1>
           <div className="muted" style={{ fontSize: 13 }}>Rədd edilmiş skanlar — kim skan edə bilmədi və niyə.</div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
@@ -260,9 +263,9 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
       )}
 
       <div className="chip-row" style={{ marginBottom: 14 }}>
-        <span className={`chip${from === todayLocal() ? ' active' : ''}`} onClick={() => setRange(1)}>Bu gün</span>
-        <span className={`chip${from === daysAgo(6) && to === todayLocal() ? ' active' : ''}`} onClick={() => setRange(7)}>Son 7 gün</span>
-        <span className={`chip${from === daysAgo(29) && to === todayLocal() ? ' active' : ''}`} onClick={() => setRange(30)}>Son 30 gün</span>
+        <button type="button" className={`chip${from === todayLocal() ? ' active' : ''}`} aria-pressed={from === todayLocal()} onClick={() => setRange(1)}>Bu gün</button>
+        <button type="button" className={`chip${from === daysAgo(6) && to === todayLocal() ? ' active' : ''}`} aria-pressed={from === daysAgo(6) && to === todayLocal()} onClick={() => setRange(7)}>Son 7 gün</button>
+        <button type="button" className={`chip${from === daysAgo(29) && to === todayLocal() ? ' active' : ''}`} aria-pressed={from === daysAgo(29) && to === todayLocal()} onClick={() => setRange(30)}>Son 30 gün</button>
       </div>
 
       {error && (
@@ -297,7 +300,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
           <div style={{ fontWeight: 700, color: '#9a3412', marginBottom: 6 }}>📍 Bu filiallarda çoxlu problem var</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {topLocations.map((l) => (
-              <span key={l.name} className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold bg-amber-100 text-amber-800">
+              <span key={l.name} className="badge bg-amber-100 text-amber-800" style={{ whiteSpace: 'normal' }}>
                 {l.name} · {l.count} problem
               </span>
             ))}
@@ -321,7 +324,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
                    style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
                 <b style={{ color: 'var(--c900)' }}><EmployeeLink id={g.employeeId} name={g.employeeName} /></b>
                 <span className="muted">· {g.locationName} ·</span>
-                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ${meta(g.reason).cls}`}>
+                <span className={`badge ${meta(g.reason).cls}`}>
                   {meta(g.reason).label}
                 </span>
                 <span style={{ fontWeight: 700, color: '#991b1b' }}>{g.count} dəfə</span>
@@ -337,7 +340,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
       {report && report.summary.length > 0 && (
         <div className="chip-row">
           {report.summary.map((s) => (
-            <span key={s.reason} className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${meta(s.reason).cls}`}>
+            <span key={s.reason} className={`badge ${meta(s.reason).cls}`}>
               {meta(s.reason).label} · {s.count}
             </span>
           ))}
@@ -363,7 +366,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
                 <td data-label="Filial">{r.locationName}</td>
                 <td data-label="Əməliyyat">{ACTION_AZ[r.action] ?? r.action}</td>
                 <td>
-                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ${meta(r.reason).cls}`}>
+                  <span className={`badge ${meta(r.reason).cls}`}>
                     {meta(r.reason).label}
                   </span>
                   {r.detail && (
@@ -383,8 +386,8 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
             )}
             {loading && (
               <tr>
-                <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  Yüklənir…
+                <td colSpan={5}>
+                  <div className="panel-wait">Yüklənir…</div>
                 </td>
               </tr>
             )}

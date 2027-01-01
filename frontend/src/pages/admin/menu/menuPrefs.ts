@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 /** How this person keeps the menu. Remembered in the browser only: nothing of it goes to the server. */
 export interface MenuPrefs {
@@ -11,33 +11,59 @@ export interface MenuPrefs {
 export const MENU_PREFS_KEY = 'qrlog.panel.menu'
 const FIRST_VISIT: MenuPrefs = { narrow: false, folded: [] }
 
-export function readMenuPrefs(): MenuPrefs {
+function parse(text: string | null): MenuPrefs {
   try {
-    const saved = JSON.parse(localStorage.getItem(MENU_PREFS_KEY) ?? 'null') as Partial<MenuPrefs> | null
+    const saved = JSON.parse(text ?? 'null') as Partial<MenuPrefs> | null
     if (!saved) return FIRST_VISIT
     return {
       narrow: saved.narrow === true,
       folded: Array.isArray(saved.folded) ? saved.folded.filter((title) => typeof title === 'string') : [],
     }
   } catch {
-    return FIRST_VISIT // no storage, or something else wrote there
+    return FIRST_VISIT // something else wrote there
   }
 }
 
-export function useMenuPrefs() {
-  const [prefs, setPrefs] = useState(readMenuPrefs)
+/** Kept here when the browser refuses to store: the choice then lasts until the page is closed. */
+let unsaved: string | null = null
+let last: { text: string | null; prefs: MenuPrefs } = { text: null, prefs: FIRST_VISIT }
+const listeners = new Set<() => void>()
 
-  function update(change: Partial<MenuPrefs>) {
-    const next = { ...prefs, ...change }
-    setPrefs(next)
-    try {
-      localStorage.setItem(MENU_PREFS_KEY, JSON.stringify(next))
-    } catch {
-      // Storage is full or refused: the choice lasts until the page is closed.
-    }
+function savedText(): string | null {
+  if (unsaved !== null) return unsaved
+  try {
+    return localStorage.getItem(MENU_PREFS_KEY)
+  } catch {
+    return null
   }
+}
 
-  return { prefs, update }
+export function readMenuPrefs(): MenuPrefs {
+  const text = savedText()
+  // The same object for the same text, or React would draw without end.
+  if (text !== last.text) last = { text, prefs: parse(text) }
+  return last.prefs
+}
+
+export function updateMenuPrefs(change: Partial<MenuPrefs>) {
+  const text = JSON.stringify({ ...readMenuPrefs(), ...change })
+  try {
+    localStorage.setItem(MENU_PREFS_KEY, text)
+    unsaved = null
+  } catch {
+    unsaved = text
+  }
+  listeners.forEach((tell) => tell())
+}
+
+function subscribe(tell: () => void) {
+  listeners.add(tell)
+  return () => { listeners.delete(tell) }
+}
+
+/** The menu and «Ayarlar» read the same choice, and a change in one is seen in the other at once. */
+export function useMenuPrefs(): MenuPrefs {
+  return useSyncExternalStore(subscribe, readMenuPrefs)
 }
 
 /** The same width at which theme.css turns the menu into a drawer. */

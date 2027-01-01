@@ -12,6 +12,8 @@ import { addLeave, deleteLeave, type LeaveType } from '../../api/leaves'
 import { createManagerLeave, deleteManagerLeave } from '../../api/manager'
 import { useHolds, useScopedRole } from '../../auth/AccessContext'
 import { getCheckOutPhotoUrl, getPhotoUrl, type CheckOutPhotoUrlResponse, type PhotoUrlResponse } from '../../api/attendance'
+import { asAnswer } from '../../lib/asAnswer'
+import { useEscape } from '../../lib/useEscape'
 import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { STATUS_MAP, dayLabel } from '../../components/StatusBadge'
 import { PhotoCompareModal } from '../../components/PhotoCompareModal'
@@ -104,8 +106,8 @@ export function TodayPage() {
   // undo the whole point. Every handler below is written to need nothing from the render it is in.
   const openReasonMenu = useCallback((e: MouseEvent, employeeId: string) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    // Clamp so a menu near the right/bottom edge stays on screen.
-    setMenuPos({ top: Math.min(r.bottom + 4, window.innerHeight - 250), left: Math.min(r.left, window.innerWidth - 210) })
+    // Clamp so a menu near the right/bottom edge stays on screen. 340 is its full height: a heading and eight lines.
+    setMenuPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 340)), left: Math.min(r.left, window.innerWidth - 210) })
     setReasonFor(employeeId)
   }, [])
 
@@ -120,6 +122,10 @@ export function TodayPage() {
   const todayISO = toCompanyInputValue(new Date().toISOString()).slice(0, 10)
   const [date, setDate] = useState(todayISO)
   const isToday = date === todayISO
+  // The date on the screen right now. `load` below compares it with the date it asked for: a slow answer for another day
+  // must not put that day's people under this heading.
+  const dateOnScreen = useRef(date)
+  dateOnScreen.current = date
 
   const [rows, setRows] = useState<DayAttendanceRow[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -166,6 +172,8 @@ export function TodayPage() {
   const [sortDesc, setSortDesc] = useState(false)
   const [filterPosition, setFilterPosition] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  // Shown in the export dialog itself: the page is covered while it is open.
+  const [exportError, setExportError] = useState<string | null>(null)
   const [groupByBranch, setGroupByBranch] = useState(true)
   const [cols, setCols] = useState<Cols>(readCols)
   const [colsOpen, setColsOpen] = useState(false)
@@ -179,6 +187,10 @@ export function TodayPage() {
   // leadership, and one that quietly carried whatever filter happened to be on screen is a report
   // nobody can tell apart from the whole company.
   const [exportOpen, setExportOpen] = useState(false)
+  useEscape(locOpen, () => setLocOpen(false))
+  useEscape(colsOpen, () => setColsOpen(false))
+  useEscape(reasonFor !== null, () => setReasonFor(null))
+  useEscape(exportOpen && !exporting, () => setExportOpen(false))
   const [exportSites, setExportSites] = useState<string[]>([])
   // Which structure the file is built in. HR sends leadership the «sənəd üzrə» view every morning;
   // somebody else wants the branches. Both are the same people on the same day — only the shape of
@@ -211,7 +223,7 @@ export function TodayPage() {
     setBusyId(row.recordId)
     setPhotoError(null)
     // Fetch fresh presigned URLs each time — they expire (~5 min).
-    const { status, data } = await getPhotoUrl(row.recordId)
+    const { status, data } = await asAnswer(getPhotoUrl(row.recordId))
     setBusyId(null)
     if (status !== 200 || !data || 'error' in data || !data.hasPhoto) {
       setPhotoError('Şəkil yüklənmədi')
@@ -226,7 +238,7 @@ export function TodayPage() {
     if (!row.recordId) return
     setBusyId(`exit:${row.recordId}`)
     setPhotoError(null)
-    const { status, data } = await getCheckOutPhotoUrl(row.recordId)
+    const { status, data } = await asAnswer(getCheckOutPhotoUrl(row.recordId))
     setBusyId(null)
     if (status !== 200 || !data || 'error' in data || !data.hasPhoto) {
       // Past the retention period the photograph is gone, and the answer says so (410).
@@ -244,14 +256,17 @@ export function TodayPage() {
   // real reason.
   async function assignLeave(employeeId: string, type: LeaveType, existingLeaveId?: string | null) {
     setAssigningId(employeeId)
+    setPhotoError(null)
     // Changing an already-assigned reason: drop the old single-day leave first, then add the new one.
-    if (existingLeaveId) await (leaveRole === 'Manager' ? deleteManagerLeave(existingLeaveId) : deleteLeave(existingLeaveId))
-    const res = leaveRole === 'Manager'
-      ? await createManagerLeave({ employeeIds: [employeeId], fromDate: date, toDate: date, type, note: null })
-      : await addLeave({ employeeIds: [employeeId], fromDate: date, toDate: date, type })
+    if (existingLeaveId) await asAnswer(leaveRole === 'Manager' ? deleteManagerLeave(existingLeaveId) : deleteLeave(existingLeaveId))
+    const res = await asAnswer(leaveRole === 'Manager'
+      ? createManagerLeave({ employeeIds: [employeeId], fromDate: date, toDate: date, type, note: null })
+      : addLeave({ employeeIds: [employeeId], fromDate: date, toDate: date, type }))
     setAssigningId(null)
     setReasonFor(null)
-    if (res.status === 200) await load()
+    if (res.status !== 200) setPhotoError('Səbəb yazılmadı — yenidən cəhd edin')
+    // After a failure too: the old reason may already be gone, and the row has to show what the server has.
+    await load()
   }
 
   // «Qayıb yaz» — say, in so many words, that this person did not come.
@@ -279,7 +294,7 @@ export function TodayPage() {
     })
     if (why === null) return
     setAssigningId(employeeId)
-    const res = await markAbsent(employeeId, date, why)
+    const res = await asAnswer(markAbsent(employeeId, date, why))
     setAssigningId(null)
     if (res.status === 200) { await load(); return }
     const code = res.data && typeof res.data === 'object' && 'error' in res.data
@@ -305,7 +320,7 @@ export function TodayPage() {
     })
     if (why === null) return
     setAssigningId(employeeId)
-    const res = await unmarkAbsent(employeeId, date, why)
+    const res = await asAnswer(unmarkAbsent(employeeId, date, why))
     setAssigningId(null)
     if (res.status === 200) { await load(); return }
     const code = res.data && typeof res.data === 'object' && 'error' in res.data
@@ -316,14 +331,17 @@ export function TodayPage() {
   // Undo a mistaken reason — delete the single-day leave so the row goes back to Qayıb.
   async function removeLeave(employeeId: string, leaveId: string) {
     setAssigningId(employeeId)
-    const res = leaveRole === 'Manager' ? await deleteManagerLeave(leaveId) : await deleteLeave(leaveId)
+    setPhotoError(null)
+    const res = await asAnswer(leaveRole === 'Manager' ? deleteManagerLeave(leaveId) : deleteLeave(leaveId))
     setAssigningId(null)
     setReasonFor(null)
-    if (res.status === 200) await load()
+    if (res.status !== 200) setPhotoError('Səbəb silinmədi — yenidən cəhd edin')
+    await load()
   }
 
   const load = useCallback(async () => {
-    const { status, data } = await getToday(isToday ? undefined : date)
+    const { status, data } = await asAnswer(getToday(isToday ? undefined : date))
+    if (dateOnScreen.current !== date) return
     if (status === 200 && Array.isArray(data)) {
       setRows(data)
       setError(null)
@@ -339,6 +357,8 @@ export function TodayPage() {
 
   useEffect(() => {
     setLoadedOnce(false)
+    // The old day's people leave with their date, also when the new day does not load.
+    setRows([])
     void load()
     // Poll only the live "today" board — a past day's data doesn't change.
     if (!isToday) return
@@ -497,6 +517,7 @@ export function TodayPage() {
     setExportView('actual')
     setExportTemplate(null)
     setExportSites(picked.length ? picked : uniqueAreas(rows, 'actual'))
+    setExportError(null)
     setExportOpen(true)
   }
 
@@ -521,17 +542,18 @@ export function TodayPage() {
 
   useEffect(() => {
     let alive = true
-    void getDayTemplates().then(({ status, data }) => {
+    void asAnswer(getDayTemplates()).then(({ status, data }) => {
       if (alive && status === 200 && Array.isArray(data)) setDayTemplates(data)
     })
     return () => { alive = false }
   }, [])
 
   async function runExport() {
+    setExportError(null)
     // The dialog cannot tick an area the form has no line for; this is the same rule, once more,
     // before anything is sent — the server would refuse the file anyway.
     if (chosenTemplate && unlistedAreas(exportSites, chosenTemplate.areas).length > 0) {
-      setPhotoError('Seçilmiş ərazilərdən biri şablonda yoxdur')
+      setExportError('Seçilmiş ərazilərdən biri şablonda yoxdur')
       return
     }
     const chosen = new Set(exportSites)
@@ -591,7 +613,7 @@ export function TodayPage() {
     })
     setExporting(false)
     if (ok) setExportOpen(false)
-    else setPhotoError('Excel çıxarıla bilmədi')
+    else setExportError('Excel çıxarıla bilmədi')
   }
 
   const dateLabel = fmtLongDate(date)
@@ -924,7 +946,7 @@ export function TodayPage() {
               <IconTable />
               Əraziyə görə
             </button>
-            <button className={`att-tool${colsOpen ? ' on' : ''}`} onClick={() => setColsOpen((v) => !v)}>
+            <button className={`att-tool${colsOpen ? ' on' : ''}`} aria-expanded={colsOpen} onClick={() => setColsOpen((v) => !v)}>
               <IconColumns />
               Sütunlar
             </button>
@@ -1120,6 +1142,7 @@ export function TodayPage() {
           onAll={() => setExportSites(exportAreas.map((a) => a.name).filter((name) => fitsTemplate(name)))}
           onNone={() => setExportSites([])}
           busy={exporting}
+          error={exportError}
           onRun={() => void runExport()}
           onClose={() => setExportOpen(false)}
         />
@@ -1172,7 +1195,7 @@ export function TodayPage() {
  */
 export function ExportDialog({
   date, areas, view, onView, hasPaper, templates, template, onTemplate, fits,
-  selected, onToggle, onAll, onNone, busy, onRun, onClose,
+  selected, onToggle, onAll, onNone, busy, error, onRun, onClose,
 }: {
   date: string
   /** The areas of the CHOSEN view, with how many people each holds. */
@@ -1193,6 +1216,8 @@ export function ExportDialog({
   onAll: () => void
   onNone: () => void
   busy: boolean
+  /** Why the last «Çıxar» gave no file. */
+  error?: string | null
   onRun: () => void
   onClose: () => void
 }) {
@@ -1208,6 +1233,9 @@ export function ExportDialog({
     >
       <div
         className="card card-pad"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Excel-ə çıxar"
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: 560, width: '100%', maxHeight: '85vh', overflow: 'auto' }}
       >
@@ -1227,7 +1255,8 @@ export function ExportDialog({
               <button
                 key={v}
                 type="button"
-                className={`btn btn-sm${view === v ? '' : ' btn-outline'}`}
+                className={`chip${view === v ? ' active' : ''}`}
+                aria-pressed={view === v}
                 onClick={() => onView(v)}
               >
                 {v === 'actual' ? 'Faktiki ərazi' : 'Sənəd üzrə'}
@@ -1262,7 +1291,8 @@ export function ExportDialog({
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className={`btn btn-sm${template === null ? '' : ' btn-outline'}`}
+                className={`chip${template === null ? ' active' : ''}`}
+                aria-pressed={template === null}
                 onClick={() => onTemplate(null)}
               >
                 Standart
@@ -1271,7 +1301,8 @@ export function ExportDialog({
                 <button
                   key={t.key}
                   type="button"
-                  className={`btn btn-sm${template?.key === t.key ? '' : ' btn-outline'}`}
+                  className={`chip${template?.key === t.key ? ' active' : ''}`}
+                  aria-pressed={template?.key === t.key}
                   onClick={() => onTemplate(t.key)}
                 >
                   {t.name}
@@ -1328,9 +1359,11 @@ export function ExportDialog({
           )}
         </div>
 
+        {error && <div className="fb fb-err" style={{ marginBottom: 14 }}><IconX /><span>{error}</span></div>}
+
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button className="btn btn-outline" onClick={onClose}>Ləğv et</button>
-          <button className="btn" disabled={busy || selected.length === 0} onClick={onRun}>
+          <button className="btn" onClick={onClose}>Ləğv et</button>
+          <button className="btn btn-primary" disabled={busy || selected.length === 0} onClick={onRun}>
             {busy ? 'Çıxarılır…' : 'Çıxar'}
           </button>
         </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { getNotifications, type NotificationsSummary } from '../api/notifications'
 import {
@@ -9,6 +9,7 @@ import {
   type CenterNotification,
   type NotificationPreferences,
 } from '../api/notificationCenter'
+import { asAnswer } from '../lib/asAnswer'
 import { subscribeLive, type LiveItem } from '../lib/notificationHub'
 import { groupByEvent, lookOf, metaLine, type EventGroup } from '../lib/notificationKinds'
 import { activityBesideFeed, feedCoversOffice, toastOf } from '../lib/bellActivity'
@@ -17,11 +18,8 @@ import { usePolling } from '../lib/usePolling'
 import { IconBell, IconX } from './icons'
 import { NotificationEntryIcon } from './NotificationKindIcon'
 
-const SEC: CSSProperties = { padding: '10px 14px 4px', fontSize: 12, fontWeight: 700, color: 'var(--c600)' }
 const UNREAD_BG = '#EEF4FF'
 const UNREAD_BAR = '#2563EB'
-
-const ITEM: CSSProperties = { display: 'block', padding: '10px 14px', fontSize: 13, color: 'var(--c700)', textDecoration: 'none', borderBottom: '1px solid var(--c50)' }
 
 /**
  * The admin bell. Two things in one place, kept apart inside:
@@ -40,6 +38,8 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
   const [unreadMore, setUnreadMore] = useState(false)
   const [latest, setLatest] = useState<CenterNotification[] | null>(null)
   const [open, setOpen] = useState(false)
+  /** The list did not come. Opening the bell again asks again. */
+  const [failed, setFailed] = useState(false)
   const [toast, setToast] = useState<{ lead: LiveItem; others: number } | null>(null)
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -48,12 +48,12 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
   usePolling(async () => {
     // The «needs attention» list is the admin's (and Enforced dashboard holders'); a manager's bell is their center only.
     if (!actionItems) return
-    const { status, data } = await getNotifications()
+    const { status, data } = await asAnswer(getNotifications())
     if (status === 200) setSummary(data)
   }, 30_000)
 
   const refreshUnread = useCallback(async () => {
-    const { status, data } = await getUnreadCount()
+    const { status, data } = await asAnswer(getUnreadCount())
     if (status === 200 && data) {
       setUnread(data.unread)
       setUnreadMore(!!data.more)
@@ -89,15 +89,17 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
 
   useEffect(() => {
     if (!open || latest) return
-    void getCenter({ limit: 8 }).then(({ status, data }) => {
+    setFailed(false)
+    void asAnswer(getCenter({ limit: 8 })).then(({ status, data }) => {
       if (status === 200 && data) setLatest(data.items)
+      else setFailed(true)
     })
   }, [open, latest])
 
   // What the person receives decides what «Son hərəkət» still has to say. Read once, when the bell is first opened.
   useEffect(() => {
     if (!open || !actionItems || prefs) return
-    void getPreferences().then(({ status, data }) => {
+    void asAnswer(getPreferences()).then(({ status, data }) => {
       if (status === 200 && data) setPrefs(data)
     })
   }, [open, actionItems, prefs])
@@ -127,7 +129,7 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
       const now = new Date().toISOString()
       setLatest((cur) => cur?.map((c) => (ids.includes(c.id) ? { ...c, readAtUtc: now } : c)) ?? null)
       setUnread((u) => Math.max(0, u - 1))
-      void Promise.all(ids.map((id) => markRead(id))).then(() => emitNotificationsChanged())
+      void Promise.all(ids.map((id) => asAnswer(markRead(id)))).then(() => emitNotificationsChanged())
     }
     if (g.lead.url) navigate(g.lead.url)
   }
@@ -142,66 +144,31 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
   const label = count > 0 ? `Bildirişlər, ${many ? '99-dan çox' : count} yeni` : 'Bildirişlər'
 
   return (
-    <div ref={rootRef} style={{ position: 'relative' }}>
+    <div ref={rootRef} className="bell">
       <button
         ref={buttonRef}
-        className="btn btn-ghost btn-sm"
+        type="button"
+        className="bell-button"
         onClick={() => setOpen((v) => !v)}
-        style={{ position: 'relative', padding: 10, minWidth: 44, minHeight: 44 }}
         aria-label={label}
         aria-expanded={open}
         aria-haspopup="dialog"
       >
         <IconBell />
-        {count > 0 && (
-          <span
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              top: 4,
-              right: 4,
-              minWidth: 16,
-              height: 16,
-              padding: '0 4px',
-              borderRadius: 999,
-              background: 'var(--clay)',
-              color: '#fff',
-              fontSize: 10,
-              fontWeight: 800,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              lineHeight: 1,
-            }}
-          >
-            {many ? '99+' : count}
-          </span>
-        )}
+        {count > 0 && <span aria-hidden="true" className="bell-count">{many ? '99+' : count}</span>}
       </button>
 
       {open && (
-        <div
-          className="card"
-          role="dialog"
-          aria-label="Bildirişlər"
-          style={{
-            position: 'absolute',
-            right: 0,
-            top: '110%',
-            width: 'min(340px, calc(100vw - 24px))',
-            maxHeight: 460,
-            overflowY: 'auto',
-            zIndex: 40,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', padding: '10px 14px', borderBottom: '1px solid var(--c100)' }}>
-            <span style={{ flex: 1, fontWeight: 700, fontSize: 13, color: 'var(--c900)' }}>Bildirişlər</span>
-            <Link to="/admin/notifications" onClick={() => setOpen(false)} style={{ fontSize: 12.5, fontWeight: 600 }}>
+        <div className="bell-panel" role="dialog" aria-label="Bildirişlər">
+          <div className="bell-head">
+            <span className="bell-title">Bildirişlər</span>
+            <Link to="/admin/notifications" onClick={() => setOpen(false)} className="bell-all">
               Hamısına bax
             </Link>
           </div>
 
-          {latest === null && unread > 0 && <div style={{ padding: 14, fontSize: 13, color: 'var(--c600)' }}>Yüklənir…</div>}
+          {latest === null && failed && <div className="bell-note">Bildirişlər yüklənmədi. Zəngi bağlayıb yenidən açın.</div>}
+          {latest === null && !failed && unread > 0 && <div className="bell-note">Yüklənir…</div>}
           {entries && entries.length > 0 && (
             <div>
               {entries.map((g) => {
@@ -217,17 +184,17 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
                     onClick={() => openEntry(g)}
                     aria-label={kindLabel + ': ' + n.body + ' ' + meta + (g.unread ? ', oxunmayıb' : '')}
                     style={{
-                      display: 'flex', gap: 10, alignItems: 'center', width: '100%', padding: '10px 14px', border: 'none',
+                      display: 'flex', gap: 12, alignItems: 'center', width: '100%', padding: '11px 16px', border: 'none',
                       borderBottom: '1px solid var(--c100)', textAlign: 'left', cursor: 'pointer', font: 'inherit',
                       ['--row-bg' as string]: g.unread ? UNREAD_BG : '#fff',
                       boxShadow: g.unread ? 'inset 3px 0 0 ' + UNREAD_BAR : undefined,
                     }}
                   >
-                    <NotificationEntryIcon typeKeys={kinds} size={30} ring={g.unread ? UNREAD_BG : '#fff'} />
+                    <NotificationEntryIcon typeKeys={kinds} size={34} ring={g.unread ? UNREAD_BG : '#fff'} />
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span
                         style={{
-                          display: 'block', fontSize: 13, lineHeight: 1.4, fontWeight: g.unread ? 700 : 500,
+                          display: 'block', fontSize: 13.5, lineHeight: 1.4, fontWeight: g.unread ? 700 : 500,
                           color: g.unread ? 'var(--c900)' : 'var(--c600)',
                         }}
                       >
@@ -248,9 +215,9 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
 
           {summary && summary.items.length > 0 && (
             <div>
-              <div style={SEC}>Diqqət tələb edir</div>
+              <div className="bell-section">Diqqət tələb edir</div>
               {summary.items.map((item, i) => (
-                <Link key={i} to={item.linkTo} onClick={() => setOpen(false)} style={ITEM}>
+                <Link key={i} to={item.linkTo} onClick={() => setOpen(false)} className="bell-item">
                   {item.message}
                 </Link>
               ))}
@@ -259,21 +226,19 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
 
           {activity.length > 0 && (
             <div>
-              <div style={SEC}>Son hərəkət</div>
+              <div className="bell-section">Son hərəkət</div>
               {activity.map((a, i) => (
-                <Link key={i} to={a.linkTo} onClick={() => setOpen(false)} style={{ ...ITEM, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ flex: 'none', width: 7, height: 7, borderRadius: 999, background: a.isIn ? 'var(--leaf, #2e9e44)' : '#c0762a' }} />
-                  <span style={{ flex: 1, minWidth: 0 }}>{a.message}</span>
-                  <span style={{ flex: 'none', color: 'var(--c500)', fontVariantNumeric: 'tabular-nums' }}>{a.at}</span>
+                <Link key={i} to={a.linkTo} onClick={() => setOpen(false)} className="bell-item">
+                  <span className={`bell-dot${a.isIn ? ' is-in' : ''}`} />
+                  <span>{a.message}</span>
+                  <span className="bell-time">{a.at}</span>
                 </Link>
               ))}
             </div>
           )}
 
           {(!summary || (summary.items.length === 0 && activity.length === 0)) && latest?.length === 0 && (
-            <div style={{ padding: 16, fontSize: 13, textAlign: 'center', color: 'var(--c600)' }}>
-              Hələ bildiriş yoxdur
-            </div>
+            <div className="bell-note">Hələ bildiriş yoxdur</div>
           )}
         </div>
       )}

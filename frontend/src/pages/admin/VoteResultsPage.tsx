@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { getVoteResults, type VoteResults } from '../../api/vote'
+import { asAnswer } from '../../lib/asAnswer'
+import { listFailureText } from '../../lib/listFailure'
 import { VoteCampaignCard } from './VoteCampaignCard'
 
 const MONTHS = [
@@ -21,6 +23,8 @@ export function VoteResultsPage() {
   const [offset, setOffset] = useState(0)
   const [data, setData] = useState<VoteResults | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /** The results did not come: with what status. */
+  const [failed, setFailed] = useState<number | null>(null)
   // Bumped when the campaign card changes something, so the results below reload with it.
   const [reloadKey, setReloadKey] = useState(0)
   // Results belong to a ballot. With no campaign for the month there is nothing to show — any
@@ -30,11 +34,16 @@ export function VoteResultsPage() {
   const period = periodOf(offset)
 
   useEffect(() => {
+    // False once another month was chosen: a slow answer for the old one must not stand under the new name.
+    let isCurrent = true
     setLoaded(false)
-    void getVoteResults(period).then(({ status, data }) => {
+    void asAnswer(getVoteResults(period)).then(({ status, data }) => {
+      if (!isCurrent) return
       setData(status === 200 && data && 'branches' in data ? data : null)
+      setFailed(status === 200 ? null : status)
       setLoaded(true)
     })
+    return () => { isCurrent = false }
   }, [period, reloadKey])
 
   const d = new Date()
@@ -46,9 +55,9 @@ export function VoteResultsPage() {
   return (
     <div>
       <div className="chip-row">
-        <span className={`chip${offset === 0 ? ' active' : ''}`} onClick={() => setOffset(0)}>Bu ay</span>
-        <span className={`chip${offset === -1 ? ' active' : ''}`} onClick={() => setOffset(-1)}>Keçən ay</span>
-        <span className={`chip${offset === -2 ? ' active' : ''}`} onClick={() => setOffset(-2)}>2 ay əvvəl</span>
+        <button type="button" className={`chip${offset === 0 ? ' active' : ''}`} aria-pressed={offset === 0} onClick={() => setOffset(0)}>Bu ay</button>
+        <button type="button" className={`chip${offset === -1 ? ' active' : ''}`} aria-pressed={offset === -1} onClick={() => setOffset(-1)}>Keçən ay</button>
+        <button type="button" className={`chip${offset === -2 ? ' active' : ''}`} aria-pressed={offset === -2} onClick={() => setOffset(-2)}>2 ay əvvəl</button>
       </div>
 
       <VoteCampaignCard
@@ -59,8 +68,8 @@ export function VoteResultsPage() {
       />
 
       {hasCampaign && loaded && (!data || data.branches.length === 0) && (
-        <div className="card card-pad muted" style={{ textAlign: 'center' }}>
-          Hələ səs verilməyib.
+        <div className="card panel-empty">
+          {failed != null ? listFailureText(failed) : 'Hələ səs verilməyib.'}
         </div>
       )}
 

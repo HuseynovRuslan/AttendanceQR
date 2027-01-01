@@ -23,6 +23,7 @@ import {
 } from '../../api/fieldVisits'
 import { getPosition, isJunkTargetLabel } from '../../lib/geo'
 import { fmtTime } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
 import { matchesSearch } from '../../lib/searchFold'
 
 // Resolved once: the key does not change while the page is open.
@@ -309,6 +310,8 @@ export function FieldVisitsAdminPage() {
   const [people, setPeople] = useState<AssignablePerson[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // The day itself did not load. Apart from `error`, which the form uses too: only then is «no visits» not known.
+  const [loadFailed, setLoadFailed] = useState(false)
 
   // filters
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -348,7 +351,7 @@ export function FieldVisitsAdminPage() {
   useEffect(() => {
     // The same endpoint the branches screen uses, so a manager gets their own branches and an admin
     // gets all of them — the scope is already decided in one place.
-    void getAdminLocations().then(({ status, data }) => {
+    void asAnswer(getAdminLocations()).then(({ status, data }) => {
       if (status === 200 && Array.isArray(data)) setSites(data.filter((l) => l.isActive))
     })
   }, [])
@@ -374,24 +377,43 @@ export function FieldVisitsAdminPage() {
   const [lightbox, setLightbox] = useState<string | null>(null)
   const detailReq = useRef(0)
 
+  // An open visit card covers the page, so what one of its buttons could not do is said on the card too.
+  const [detailError, setDetailError] = useState<string | null>(null)
+  function sayFailed(text: string) {
+    setError(text)
+    setDetailError(text)
+  }
+
   const isToday = date === todayStr()
+  // The date on the screen right now. `load` compares it with the date it asked for: a slow answer for another day must
+  // not put that day's visits under this one.
+  const dateOnScreen = useRef(date)
+  dateOnScreen.current = date
 
   async function load(spinner = true) {
+    // Called after a save too, and by then another day may have been chosen — that day loads itself.
+    if (dateOnScreen.current !== date) return
     if (spinner) setLoading(true)
-    const res = await getFieldVisitBoard(date)
+    const res = await asAnswer(getFieldVisitBoard(date))
+    if (dateOnScreen.current !== date) return
     if (spinner) setLoading(false)
     if (res.status === 200 && Array.isArray(res.data)) {
       setRows(res.data)
       setError(null)
-    } else if (res.status === 403) setError('İcazəniz yoxdur')
-    else setError('Yüklənmədi')
+      setLoadFailed(false)
+    } else {
+      setError(res.status === 403 ? 'İcazəniz yoxdur' : 'Yüklənmədi')
+      setLoadFailed(true)
+    }
   }
   useEffect(() => {
+    // The old day's visits leave with their date, also when the new day does not load.
+    setRows([])
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date])
   useEffect(() => {
-    void getAssignablePeople().then((r) => {
+    void asAnswer(getAssignablePeople()).then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) setPeople(r.data)
     })
   }, [])
@@ -460,7 +482,7 @@ export function FieldVisitsAdminPage() {
     if (!employeeId) { setError('İşçi seçin'); return }
     setSaving(true)
     setError(null)
-    const { status } = await assignFieldVisit({
+    const { status } = await asAnswer(assignFieldVisit({
       employeeId,
       targetLabel: label.trim() || null,
       targetLatitude: useTarget ? lat : null,
@@ -469,19 +491,19 @@ export function FieldVisitsAdminPage() {
       visitDate: date,
       note: note.trim() || null,
       checklist: checklist.length > 0 ? checklist : null,
-    })
+    }))
     setSaving(false)
     if (status === 200) {
-      setLabel(''); setNote(''); setEmployeeId(''); setUseTarget(false); setChecklist([]); setShowForm(false)
+      setSiteId(''); setLabel(''); setNote(''); setEmployeeId(''); setUseTarget(false); setChecklist([]); setShowForm(false)
       await load()
     } else setError('Tapşırıq yaradıla bilmədi')
   }
 
   async function cancel(v: BoardFieldVisit) {
     if (!window.confirm(`«${v.employeeName}» tapşırığı ləğv edilsin?`)) return
-    const { status } = await cancelFieldVisit(v.id)
+    const { status } = await asAnswer(cancelFieldVisit(v.id))
     if (status === 200) { setDetail(null); await load() }
-    else setError('Ləğv edilmədi')
+    else sayFailed('Ləğv edilmədi')
   }
 
   /**
@@ -502,9 +524,9 @@ export function FieldVisitsAdminPage() {
         : v.status === 'CheckedIn' ? 'Bu ziyarət HƏLƏ AÇIQDIR — işçi çıxış etməyib.\n' : '') +
       'Ziyarət «Ləğv olundu» kimi işarələnir (silinmir, iz qalır) və həmin gün yenidən hesablanır.')) return
 
-    const { status } = await discardFieldVisit(v.id, 'kabus ziyarət')
+    const { status } = await asAnswer(discardFieldVisit(v.id, 'kabus ziyarət'))
     if (status === 200) { setDetail(null); await load() }
-    else setError('Silinmədi')
+    else sayFailed('Silinmədi')
   }
 
   /**
@@ -519,11 +541,12 @@ export function FieldVisitsAdminPage() {
     // A cancelled prompt is a cancelled action — only an explicit empty string means "no note".
     if (note === undefined) return
 
-    const { status, data } = await reviewFieldVisit(v.id, ok, note)
+    const { status, data } = await asAnswer(reviewFieldVisit(v.id, ok, note))
     if (status !== 200 || !data || 'error' in data) {
-      setError('Qeyd olunmadı')
+      sayFailed('Qeyd olunmadı')
       return
     }
+    setDetailError(null)
     const saved = data
     setRows((prev) => (prev ?? []).map((x) => (x.id === saved.id ? { ...x, ...saved } : x)))
     setDetail((d) => (d && d.id === saved.id ? { ...d, ...saved } : d))
@@ -551,34 +574,36 @@ export function FieldVisitsAdminPage() {
     if (local.trim()) {
       // dd.MM.yyyy HH:mm, read as Baku time — the admin types the clock they and the worker share.
       const m = local.trim().match(/^(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})$/)
-      if (!m) { setError('Vaxt formatı: GG.AA.İİİİ SS:DD'); return }
+      if (!m) { sayFailed('Vaxt formatı: GG.AA.İİİİ SS:DD'); return }
       const [, dd, mm, yyyy, hh, mi] = m
       // Baku is UTC+4 year-round (no DST since 2016), which is what COMPANY_TZ encodes elsewhere.
       atUtc = new Date(Date.UTC(+yyyy, +mm - 1, +dd, +hh - 4, +mi)).toISOString()
     }
 
-    const { status, data } = await forceCheckOutFieldVisit(v.id, atUtc)
+    const { status, data } = await asAnswer(forceCheckOutFieldVisit(v.id, atUtc))
     if (status === 200) { setDetail(null); await load(); return }
     const code = (data as { error?: string } | null)?.error
-    setError(code === 'BeforeCheckIn' ? 'Yazdığınız vaxt girişdən əvvəldir'
+    sayFailed(code === 'BeforeCheckIn' ? 'Yazdığınız vaxt girişdən əvvəldir'
       : code === 'InFuture' ? 'Yazdığınız vaxt gələcəkdədir'
       : 'Bağlanmadı')
   }
 
   async function openDetail(v: BoardFieldVisit) {
     setDetail(v)
+    setDetailError(null)
     setDetailChecklist(null)
     setDetailWorkPhoto(null)
     // One request counter guards BOTH fetches: opening A, closing it and opening B must never let A's
     // slower response paint into B's panel.
     const reqId = ++detailReq.current
     if (v.checklistTotal > 0) {
-      const { status, data } = await getFieldVisitChecklist(v.id)
+      const { status, data } = await asAnswer(getFieldVisitChecklist(v.id))
       if (reqId !== detailReq.current) return
       setDetailChecklist(status === 200 && data ? data.items : [])
+      if (status !== 200) setDetailError('İşlərin siyahısı yüklənmədi')
     }
     if (v.hasWorkPhoto) {
-      const { status, data } = await getFieldVisitWorkPhoto(v.id)
+      const { status, data } = await asAnswer(getFieldVisitWorkPhoto(v.id))
       if (reqId !== detailReq.current) return
       setDetailWorkPhoto(status === 200 && data ? { url: data.url } : { url: null })
     }
@@ -599,6 +624,18 @@ export function FieldVisitsAdminPage() {
     params.delete('v')
     setParams(params, { replace: true })
   }, [wantedVisit, rows])
+
+  // Escape closes what is on top: the large photo first, then the visit card under it.
+  useEffect(() => {
+    if (!detail && !lightbox) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return
+      if (lightbox) setLightbox(null)
+      else setDetail(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [detail, lightbox])
 
   function shiftDay(delta: number) {
     // Local-component math — see todayStr; toISOString() would skew the date by the Baku offset.
@@ -623,15 +660,15 @@ export function FieldVisitsAdminPage() {
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18, flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0 }}>
-          <h1 style={{ fontSize: 18, fontWeight: 800, color: 'var(--c900)', margin: 0 }}>Sahə ziyarətləri</h1>
+          <h1 className="att-title">Sahə ziyarətləri</h1>
           <div className="muted" style={{ fontSize: 13 }}>QR-suz GPS davamiyyət — kim harada, nə vaxt oldu.</div>
         </div>
         <div style={{ flex: 1 }} />
         {isToday && <span className="lux-live"><i />CANLI</span>}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <button className="btn btn-sm" onClick={() => shiftDay(-1)}>←</button>
+          <button type="button" className="btn" aria-label="Əvvəlki gün" onClick={() => shiftDay(-1)}>←</button>
           <input className="inp" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ maxWidth: 160 }} />
-          <button className="btn btn-sm" onClick={() => shiftDay(1)}>→</button>
+          <button type="button" className="btn" aria-label="Növbəti gün" onClick={() => shiftDay(1)}>→</button>
         </div>
         {mayManage && (
           <button className="btn btn-primary" onClick={() => setShowForm((s) => !s)}>
@@ -729,7 +766,7 @@ export function FieldVisitsAdminPage() {
             onChange={setChecklist}
             lastUsed={rows.find((r) => r.checklistTotal > 0)?.id}
             onCopyLast={async (visitId) => {
-              const { status, data } = await getFieldVisitChecklist(visitId)
+              const { status, data } = await asAnswer(getFieldVisitChecklist(visitId))
               if (status === 200 && data) setChecklist(data.items.map((i) => i.label).slice(0, MAX_CHECKLIST))
             }}
           />
@@ -780,15 +817,15 @@ export function FieldVisitsAdminPage() {
       )}
 
       {loading ? (
-        <div className="card card-pad muted" style={{ textAlign: 'center', padding: 28 }}>Yüklənir…</div>
+        <div className="card panel-wait">Yüklənir…</div>
       ) : rows.length === 0 ? (
-        <div className="card card-pad" style={{ textAlign: 'center', padding: '40px 20px' }}>
+        !loadFailed && <div className="card card-pad" style={{ textAlign: 'center', padding: '40px 20px' }}>
           <div style={{ fontSize: 34, marginBottom: 6 }}>📍</div>
           <div style={{ fontWeight: 700, color: 'var(--c900)' }}>Bu gün üçün sahə ziyarəti yoxdur</div>
           <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>«+ Yeni tapşırıq» ilə bir işçini əraziyə tapşırın.</div>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="card card-pad muted" style={{ textAlign: 'center', padding: 28 }}>Bu filtrə uyğun ziyarət yoxdur.</div>
+        <div className="card panel-empty">Bu filtrə uyğun ziyarət yoxdur.</div>
       ) : (
         <div className="tbl-wrap tbl-cards">
           <table>
@@ -976,6 +1013,7 @@ export function FieldVisitsAdminPage() {
           onForceCheckout={mayManage ? () => void forceCheckout(detail) : undefined}
           onReview={mayManage ? (ok) => void review(detail, ok) : undefined}
           stuck={isStuck(detail, date)}
+          error={detailError}
         />
       )}
 
@@ -1085,7 +1123,7 @@ function StatCard({ variant, label, value, sub, active, onClick }: {
   )
 }
 
-function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, onCancel, onDiscard, onForceCheckout, onReview, stuck }: {
+function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, onCancel, onDiscard, onForceCheckout, onReview, stuck, error }: {
   onReview?: (ok: boolean) => void
   sites: AdminLocation[]
   v: BoardFieldVisit
@@ -1099,6 +1137,8 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
   onDiscard?: () => void
   onForceCheckout?: () => void
   stuck: boolean
+  /** What the last button on the card could not do. */
+  error: string | null
 }) {
   const st = STATUS[v.status] ?? { label: v.status, bg: 'rgba(0,0,0,0.05)', fg: 'var(--c400)' }
   const far = isFarFromTarget(v)
@@ -1152,7 +1192,7 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
               </span>
               <span style={{ fontSize: 12, fontWeight: 700, color: open ? '#B45309' : '#64748B' }}>
                 ⏱ {fmtTime(v.checkInAtUtc)}
-                {v.checkOutAtUtc ? ` → ${fmtTime(v.checkOutAtUtc)}` : '-dən bəri'}
+                {v.checkOutAtUtc ? ` → ${fmtTime(v.checkOutAtUtc)}` : ' – indiyədək'}
                 {mins != null ? ` · ${fmtMins(mins)}` : ''}
               </span>
             </div>
@@ -1269,6 +1309,8 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
           </div>
         )}
 
+        {error && <div className="fb fb-err" style={{ marginBottom: 12 }}>{error}</div>}
+
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {onReview && (v.status === 'Completed' || v.status === 'CheckedIn') && (
             <>
@@ -1332,7 +1374,7 @@ function WorkEvidence({ v, checklist, workPhoto, onOpenPhoto }: {
           {/* Advisory grammar, never fb-err: on an open visit an incomplete list is simply normal. */}
           {v.status === 'Completed' && (
             <div className={`fb ${allDone ? 'fb-ok' : 'fb-warn'}`} style={{ marginBottom: 10 }}>
-              {allDone ? '✅ Bütün işlər işarələnib' : `⚠️ ${v.checklistTotal} işdən ${missed}-si işarələnməyib`}
+              {allDone ? '✅ Bütün işlər işarələnib' : `⚠️ İşarələnməyən iş: ${missed} / ${v.checklistTotal}`}
             </div>
           )}
         </>

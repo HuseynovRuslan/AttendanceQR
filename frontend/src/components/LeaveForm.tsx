@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { IconCheck, IconX } from './icons'
 import { matchesSearch } from '../lib/searchFold'
 import { companyDate } from '../lib/att'
+import { fmtDate } from '../lib/format'
 
 /**
  * Filing a leave, permission or rest day — the one form both the admin and the manager use.
@@ -156,7 +157,7 @@ export function LeaveForm({
                     {s.reason === 'Overlaps'
                       ? ` — bu tarixlərdə artıq ${
                           LEAVE_TYPES.find((t) => t.key === s.conflictType)?.label ?? s.conflictType
-                        } var (${s.conflictFrom} – ${s.conflictTo})`
+                        } var (${fmtDate(s.conflictFrom!)} – ${fmtDate(s.conflictTo!)})`
                       : s.reason === 'EmployeeNotManaged'
                         ? ' — sizin filialınızda deyil'
                         : ' — əlavə edilmədi'}

@@ -12,6 +12,7 @@ import {
   type DeviceBinding,
   type PendingDeviceChange,
 } from '../../api/admin'
+import { asAnswer } from '../../lib/asAnswer'
 import { usePolling } from '../../lib/usePolling'
 import { IconCheck, IconPhone, IconTrash, IconX } from '../../components/icons'
 import { fmtDateTime, fmtFullDateTime } from '../../lib/format'
@@ -28,11 +29,13 @@ export function DeviceChangesPage() {
   const mayApprove = useHolds('devices.approve', true)
   const [rows, setRows] = useState<PendingDeviceChange[]>([])
   const [error, setError] = useState<string | null>(null)
+  /** A decision that did not go through. Apart from `error`, which every reading of the list clears. */
+  const [actError, setActError] = useState<string | null>(null)
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   async function refresh() {
-    const { status, data } = await getPendingDeviceChanges()
+    const { status, data } = await asAnswer(getPendingDeviceChanges())
     if (status === 200 && Array.isArray(data)) {
       setRows(data)
       setError(null)
@@ -48,12 +51,13 @@ export function DeviceChangesPage() {
 
   async function act(id: string, kind: 'approve' | 'reject') {
     setBusyId(id)
+    setActError(null)
     const call = kind === 'approve' ? approveDeviceChange : rejectDeviceChange
-    const { status } = await call(id)
+    const { status } = await asAnswer(call(id))
     if (status === 200) {
       setRows((prev) => prev.filter((r) => r.requestId !== id))
     } else {
-      setError(kind === 'approve' ? 'Təsdiq alınmadı' : 'Rədd alınmadı')
+      setActError(kind === 'approve' ? 'Təsdiq alınmadı' : 'Rədd alınmadı')
     }
     await refresh()
     setBusyId(null)
@@ -61,6 +65,12 @@ export function DeviceChangesPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      {actError && (
+        <div className="fb fb-err">
+          <IconX />
+          <span>{actError}</span>
+        </div>
+      )}
       {error && (
         <div className="fb fb-err">
           <IconX />
@@ -117,7 +127,7 @@ export function DeviceChangesPage() {
                     <button className="btn btn-primary btn-sm" disabled={busyId === r.requestId} onClick={() => act(r.requestId, 'approve')}>
                       <IconCheck /> Təsdiqlə
                     </button>
-                    <button className="btn btn-danger btn-sm" disabled={busyId === r.requestId} onClick={() => act(r.requestId, 'reject')}>
+                    <button className="btn btn-ghost-danger btn-sm" disabled={busyId === r.requestId} onClick={() => act(r.requestId, 'reject')}>
                       <IconX /> Rədd et
                     </button>
                   </div>
@@ -151,7 +161,7 @@ function SharedDevices() {
   useEffect(() => { void load() }, [])
 
   async function load() {
-    const { status, data } = await getSharedDevices()
+    const { status, data } = await asAnswer(getSharedDevices())
     if (status === 200 && Array.isArray(data)) setDevices(data)
     else setError('Ortaq cihaz siyahısı yüklənmədi')
   }
@@ -164,7 +174,7 @@ function SharedDevices() {
       'Telefon itibsə bunu edin. Heç kim hesabdan ÇIXMIR — yalnız bu telefondan skan bağlanır.'))
       return
     setBusy(d.fingerprint)
-    const { status } = await revokeSharedDevice(d.fingerprint)
+    const { status } = await asAnswer(revokeSharedDevice(d.fingerprint))
     setBusy(null)
     if (status === 200) void load()
     else setError('Ləğv edilmədi')
@@ -233,7 +243,7 @@ function BoundDevices() {
   }, [])
 
   async function load() {
-    const { status, data } = await getDeviceBindings()
+    const { status, data } = await asAnswer(getDeviceBindings())
     if (status === 200 && Array.isArray(data)) setAll(data)
     else setError('Cihaz siyahısı yüklənmədi')
   }
@@ -242,7 +252,7 @@ function BoundDevices() {
     if (!confirm(`${b.employeeName} — "${b.deviceLabel ?? 'cihaz'}" ləğv edilsin?\n\nBu cihaz bir daha avtomatik bağlanmayacaq; yalnız admin təsdiqi ilə qayıda bilər.`))
       return
     setBusyId(b.id)
-    const { status } = await revokeDeviceBinding(b.id)
+    const { status } = await asAnswer(revokeDeviceBinding(b.id))
     if (status === 200) setAll((prev) => (prev ?? []).filter((x) => x.id !== b.id))
     else setError('Ləğv edilmədi')
     setBusyId(null)
@@ -291,7 +301,7 @@ function BoundDevices() {
                 <td data-label="İşçi" style={{ fontWeight: 700, color: 'var(--c900)' }}><EmployeeLink id={b.employeeId} name={b.employeeName} /></td>
                 <td data-label="Cihaz">{b.deviceLabel ?? <span className="muted">Naməlum cihaz</span>}</td>
                 <td>
-                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ${ORIGIN[b.boundVia].cls}`}>
+                  <span className={`badge ${ORIGIN[b.boundVia].cls}`}>
                     {ORIGIN[b.boundVia].label}
                   </span>
                 </td>
@@ -315,8 +325,8 @@ function BoundDevices() {
             )}
             {all === null && !error && (
               <tr>
-                <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  Yüklənir…
+                <td colSpan={6}>
+                  <div className="panel-wait">Yüklənir…</div>
                 </td>
               </tr>
             )}

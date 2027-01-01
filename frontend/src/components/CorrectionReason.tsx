@@ -80,6 +80,9 @@ function ReasonDialog({
   const input = useRef<HTMLTextAreaElement>(null)
   const done = useRef(onDone)
   done.current = onDone
+  // Selecting the text and letting the mouse go outside also ends as a click on the backdrop, and the reason was lost.
+  // Only a press that began outside closes the dialog.
+  const pressedOutside = useRef(false)
 
   useEffect(() => {
     input.current?.focus()
@@ -98,7 +101,11 @@ function ReasonDialog({
   const valid = trimmed.length >= 3 && trimmed.length <= 500
 
   return (
-    <div className="acc-modal-backdrop" onClick={() => onDone(null)}>
+    <div
+      className="acc-modal-backdrop"
+      onMouseDown={(e) => { pressedOutside.current = e.target === e.currentTarget }}
+      onClick={() => { if (pressedOutside.current) onDone(null) }}
+    >
       <div className="acc-modal" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <h3 className="acc-modal-title">{title}</h3>
         {detail && <p className="acc-modal-detail">{detail}</p>}

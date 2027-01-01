@@ -10,6 +10,7 @@ import {
 import { getEmployeeSelection, type EmployeeSelectionRow } from '../../api/admin'
 import { sendTestPush, TEST_PUSH_TRANSIENT } from '../../lib/push'
 import { IconSend, IconTrash, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDateOfInstant, fmtFullDateTime } from '../../lib/format'
 import { listFailureText } from '../../lib/listFailure'
 import { matchesSearch } from '../../lib/searchFold'
@@ -45,13 +46,17 @@ export function AnnouncementsPage() {
   const [testMsg, setTestMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  /** «Söndür» or «Sil» in the list did not go through. */
+  const [rowError, setRowError] = useState<string | null>(null)
 
   /** Why the list did not come: the feature is off for this company (the menu hides it, a URL still
    *  opens it), or the request failed. Either way not «Hələ elan yoxdur». */
   const [listFailure, setListFailure] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
 
   async function load() {
-    const [a, e] = await Promise.all([getAdminAnnouncements(), getEmployeeSelection()])
+    const [a, e] = await Promise.all([asAnswer(getAdminAnnouncements()), asAnswer(getEmployeeSelection())])
+    setLoading(false)
     if (a.status === 200 && Array.isArray(a.data)) setItems(a.data)
     const code = (a.data as { error?: string } | null)?.error
     setListFailure(a.status === 200 ? null
@@ -88,13 +93,13 @@ export function AnnouncementsPage() {
     if (schedule && !scheduledFor) return setError('Planlaşdırma vaxtını seçin')
 
     setSaving(true)
-    const { status, data } = await createAnnouncement({
+    const { status, data } = await asAnswer(createAnnouncement({
       title: title.trim() || null,
       message: message.trim(),
       audience,
       scheduledForLocal: schedule ? scheduledFor : null,
       recipientIds: audience === 'Selected' ? recipientIds : undefined,
-    })
+    }))
     setSaving(false)
     if (status === 200 && data && 'id' in data) {
       reset()
@@ -116,16 +121,21 @@ export function AnnouncementsPage() {
   }
 
   async function onRetire(id: string) {
+    setRowError(null)
     setBusyId(id)
-    await retireAnnouncement(id)
+    const { status } = await asAnswer(retireAnnouncement(id))
     setBusyId(null)
+    if (status !== 200) setRowError('Elan söndürülmədi')
     void load()
   }
 
   async function onDelete(id: string) {
+    if (!window.confirm('Bu elan silinsin?')) return
+    setRowError(null)
     setBusyId(id)
-    await deleteAnnouncement(id)
+    const { status } = await asAnswer(deleteAnnouncement(id))
     setBusyId(null)
+    if (status !== 200) setRowError('Elan silinmədi')
     void load()
   }
 
@@ -204,8 +214,8 @@ export function AnnouncementsPage() {
           Göndərmə vaxtı
         </label>
         <div className="chip-row" style={{ marginTop: 4 }}>
-          <span className={`chip${!schedule ? ' active' : ''}`} onClick={() => setSchedule(false)}>⚡ Dərhal</span>
-          <span className={`chip${schedule ? ' active' : ''}`} onClick={() => setSchedule(true)}>🕒 Planlaşdır</span>
+          <button type="button" className={`chip${!schedule ? ' active' : ''}`} aria-pressed={!schedule} onClick={() => setSchedule(false)}>⚡ Dərhal</button>
+          <button type="button" className={`chip${schedule ? ' active' : ''}`} aria-pressed={schedule} onClick={() => setSchedule(true)}>🕒 Planlaşdır</button>
         </div>
         {schedule && (
           <input
@@ -239,10 +249,18 @@ export function AnnouncementsPage() {
 
       <div className="card card-pad">
         <div className="card-title">Elanlar</div>
-        {listFailure ? (
-          <div className="muted" style={{ padding: '16px 0' }}>{listFailure}</div>
+        {rowError && (
+          <div className="fb fb-err" style={{ marginBottom: 10 }}>
+            <IconX />
+            <span>{rowError}</span>
+          </div>
+        )}
+        {loading ? (
+          <div className="panel-wait">Yüklənir…</div>
+        ) : listFailure ? (
+          <div className="panel-empty">{listFailure}</div>
         ) : items.length === 0 ? (
-          <div className="muted" style={{ padding: '16px 0' }}>Hələ elan yoxdur</div>
+          <div className="panel-empty">Hələ elan yoxdur</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {items.map((a) => {

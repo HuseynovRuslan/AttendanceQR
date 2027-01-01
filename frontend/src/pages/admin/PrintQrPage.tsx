@@ -5,6 +5,7 @@ import { QRCodeCanvas } from 'qrcode.react'
 import { generateStaticQr, invalidateLocationQr, type StaticQrResult } from '../../api/admin'
 import { useBranding } from '../../branding/BrandingContext'
 import { IconCheck, IconDownload, IconQr, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDateOfInstant } from '../../lib/format'
 import {
   DEFAULT_STATIC_QR_VALIDITY_DAYS,
@@ -118,7 +119,7 @@ export function PrintQrPage() {
     setLoading(true)
     setQr(null)
     setError(null)
-    const { status, data } = await generateStaticQr(locationId, validity)
+    const { status, data } = await asAnswer(generateStaticQr(locationId, validity))
     setLoading(false)
     if (status === 200 && data && 'token' in data) {
       setQr(data)
@@ -438,7 +439,7 @@ export function PrintQrPage() {
     setInvalidating(true)
     setError(null)
     setOk(null)
-    const { status } = await invalidateLocationQr(locationId)
+    const { status } = await asAnswer(invalidateLocationQr(locationId))
     if (status === 200) {
       await load(validity, 'Köhnə kodlar ləğv edildi — seçdiyiniz müddətlə yeni kod aşağıdadır.')
     } else {

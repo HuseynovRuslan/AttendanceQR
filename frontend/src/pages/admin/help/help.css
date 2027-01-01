@@ -1,0 +1,18 @@
+.help-topics { border: 1px solid var(--c100); border-radius: var(--r); }
+.help-topic + .help-topic { border-top: 1px solid var(--c100); }
+.help-topic summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 10px 14px; border-radius: var(--r); color: var(--c900); font-size: 14px; font-weight: 600; line-height: 1.4; list-style: none; cursor: pointer; }
+.help-topic summary::-webkit-details-marker { display: none; }
+.help-topic summary:hover { background: var(--c50); }
+.help-topic summary:focus-visible { outline: 2px solid var(--leaf-d); outline-offset: -2px; }
+.help-topic summary svg { flex: none; width: 16px; height: 16px; color: var(--c500); }
+.help-topic[open] summary svg { transform: rotate(180deg); }
+.help-answer { padding: 2px 14px 16px; }
+.help-answer ol { display: grid; gap: 6px; margin: 0 0 12px; padding-left: 20px; list-style: decimal; color: var(--c600); font-size: 13.5px; line-height: 1.55; }
+.help-answer b { color: var(--c900); font-weight: 600; }
+.help-none { margin: 0; padding: 24px 8px; color: var(--c500); font-size: 13.5px; text-align: center; }
+.help-note { margin: 0; color: var(--c500); font-size: 12.5px; line-height: 1.5; }
+.help-foot { flex-direction: column; }
+.help-ways { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .help-topic summary svg { transition: transform .2s; }
+}

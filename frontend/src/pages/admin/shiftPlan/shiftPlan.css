@@ -24,7 +24,7 @@
 
 /* ---- board ---- */
 .sp-board{padding:0;overflow:hidden;position:relative}
-.sp-busy{opacity:.65;transition:opacity .15s}
+.sp-busy{opacity:.65;transition:opacity .15s;pointer-events:none}
 .sp-scroll{overflow:auto;max-height:calc(100vh - 250px);min-height:240px}
 .sp-table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .sp-table th,.sp-table td{border-bottom:1px solid var(--c100);text-align:left;vertical-align:middle}

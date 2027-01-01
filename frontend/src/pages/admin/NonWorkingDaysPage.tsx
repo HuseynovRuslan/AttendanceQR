@@ -2,8 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { addNonWorkingDay, deleteNonWorkingDay, getNonWorkingDays, type NonWorkingDay } from '../../api/calendar'
 import { getAdminLocations, type AdminLocation } from '../../api/admin'
 import { IconCheck, IconTrash, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDate } from '../../lib/format'
 import { limitErrorText } from '../../lib/limitErrors'
+import { listFailureText } from '../../lib/listFailure'
 
 /** NonWorkingDays.Description is varchar(200) (NonWorkingDayConfiguration). The server says the same with the
  *  limit if this is ever out of step, and the field stops the admin before they get that far. */
@@ -16,6 +18,8 @@ const ERRORS: Record<string, string> = {
 
 export function NonWorkingDaysPage() {
   const [rows, setRows] = useState<NonWorkingDay[]>([])
+  /** How the list request ended; null until its first answer. */
+  const [listStatus, setListStatus] = useState<number | null>(null)
   const [locations, setLocations] = useState<AdminLocation[]>([])
   const [date, setDate] = useState('')
   const [description, setDescription] = useState('')
@@ -26,8 +30,9 @@ export function NonWorkingDaysPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
   async function refresh() {
-    const [daysRes, locsRes] = await Promise.all([getNonWorkingDays(), getAdminLocations()])
+    const [daysRes, locsRes] = await Promise.all([asAnswer(getNonWorkingDays()), asAnswer(getAdminLocations())])
     if (daysRes.status === 200 && Array.isArray(daysRes.data)) setRows(daysRes.data)
+    setListStatus(daysRes.status)
     if (locsRes.status === 200 && Array.isArray(locsRes.data)) setLocations(locsRes.data)
   }
 
@@ -40,7 +45,7 @@ export function NonWorkingDaysPage() {
     setError(null)
     setOk(null)
     setSaving(true)
-    const { status, data } = await addNonWorkingDay(date, description.trim(), locationId || null)
+    const { status, data } = await asAnswer(addNonWorkingDay(date, description.trim(), locationId || null))
     setSaving(false)
 
     if (status === 200) {
@@ -61,7 +66,7 @@ export function NonWorkingDaysPage() {
     setError(null)
     setOk(null)
     setDeletingId(d.id)
-    const { status } = await deleteNonWorkingDay(d.id)
+    const { status } = await asAnswer(deleteNonWorkingDay(d.id))
     setDeletingId(null)
     if (status === 200) await refresh()
     else setError('Silinmədi')
@@ -152,7 +157,9 @@ export function NonWorkingDaysPage() {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  Hələ qeyri-iş günü yoxdur
+                  {listStatus === null ? <span className="panel-wait">Yüklənir…</span>
+                    : listStatus === 200 ? 'Hələ qeyri-iş günü yoxdur'
+                      : listFailureText(listStatus)}
                 </td>
               </tr>
             )}

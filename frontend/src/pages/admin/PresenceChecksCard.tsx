@@ -120,7 +120,7 @@ export function PresenceChecksCard({ employeeId }: { employeeId: string }) {
                   className="inp"
                   value={days}
                   onChange={(e) => setDays(Number(e.target.value))}
-                  style={{ height: 38, padding: '0 12px', fontSize: 13, marginTop: 4 }}
+                  style={{ marginTop: 4 }}
                 >
                   {view.allowedDays.map((d) => (
                     <option key={d} value={d}>{d} gün</option>
@@ -131,7 +131,6 @@ export function PresenceChecksCard({ employeeId }: { employeeId: string }) {
                 className="btn btn-primary"
                 disabled={busy}
                 onClick={() => void change(days)}
-                style={{ height: 38, padding: '0 16px', fontSize: 13 }}
               >
                 <IconCheck /> Aç
               </button>

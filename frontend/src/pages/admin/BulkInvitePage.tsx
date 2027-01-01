@@ -12,6 +12,7 @@ import {
 import type { Role } from '../../lib/jwt'
 import { parseBulkText } from './bulkParse'
 import { IconCheck, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { roleOptionName } from '../../lib/roleNames'
 import { useAccess } from '../../auth/AccessContext'
 
@@ -29,11 +30,15 @@ const ERROR_AZ: Record<string, string> = {
 }
 
 
+/** Asked before the list of new PINs or links goes away: the server does not keep them, so it cannot be opened again. */
+export const LIST_GOES_QUESTION = 'Siyahı bağlanacaq və bir daha açılmayacaq. Kopyaladınızmı?'
+
 function activationLink(url: string): string {
   return `${window.location.origin}${url}`
 }
 
-export function BulkInvitePage() {
+/** @param onImported Somebody was added, and their PINs or links are on screen now. */
+export function BulkInvitePage({ onImported }: { onImported?: () => void }) {
   // The role picker's words (lib/roleNames): Timekeeper where the company has a Structure Manager. Display only.
   const hierarchy = !!useAccess().access?.roleHierarchy
   const [locations, setLocations] = useState<AdminLocation[]>([])
@@ -49,7 +54,7 @@ export function BulkInvitePage() {
   const [importing, setImporting] = useState(false)
 
   useEffect(() => {
-    void getAdminLocations().then((r) => {
+    void asAnswer(getAdminLocations()).then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) {
         setLocations(r.data)
         setLocationId(r.data[0]?.id ?? '')
@@ -62,24 +67,28 @@ export function BulkInvitePage() {
 
   async function submit() {
     if (rows.length === 0 || !locationId) return
+    // A second import takes the first one's list off the screen.
+    if (createdCount > 0 && !window.confirm(LIST_GOES_QUESTION)) return
     setBusy(true)
     setError(null)
     setPinResult(null)
     setLinkResult(null)
 
     if (mode === 'pin') {
-      const { status, data } = await bulkImport({ locationId, role, rows })
+      const { status, data } = await asAnswer(bulkImport({ locationId, role, rows }))
       setBusy(false)
       if (status === 200 && data && 'created' in data) {
         setPinResult(data)
         setText('')
+        if (data.createdCount > 0) onImported?.()
       } else setError(status === 403 ? 'İcazəniz yoxdur' : 'Əlavə edilmədi')
     } else {
-      const { status, data } = await bulkInvite({ locationId, role, rows })
+      const { status, data } = await asAnswer(bulkInvite({ locationId, role, rows }))
       setBusy(false)
       if (status === 200 && data && 'created' in data) {
         setLinkResult(data)
         setText('')
+        if (data.createdCount > 0) onImported?.()
       } else setError(status === 403 ? 'İcazəniz yoxdur' : 'Əlavə edilmədi')
     }
   }
@@ -155,7 +164,7 @@ export function BulkInvitePage() {
   return (
     <div>
       <div style={{ marginBottom: 14 }}>
-        <h1 style={{ fontSize: 18, fontWeight: 800, color: 'var(--c900)' }}>Toplu işçi əlavəsi</h1>
+        <h1 className="att-title">Toplu işçi əlavəsi</h1>
         <div className="muted" style={{ fontSize: 13 }}>
           Excel-dən sətirləri kopyalayıb aşağı yapışdırın — hər sətir bir işçi.
         </div>

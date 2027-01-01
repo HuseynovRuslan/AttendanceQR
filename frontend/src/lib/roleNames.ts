@@ -1,3 +1,5 @@
+import type { MyAccess } from '../api/me'
+
 /**
  * The names roles are SHOWN under — the owner's hierarchy of 2026-11-12:
  * Company Admin → Structure Manager → Timekeeper → Employee, in English everywhere in the panel.
@@ -60,4 +62,22 @@ export function roleDefinitionName(name: string | null | undefined, templateKey:
   if (!t || stored !== t.stored) return stored
   if (t.onlyInHierarchy && !hierarchy) return stored
   return t.shown
+}
+
+/**
+ * Somebody whose panel comes only from a role in the new model — plain staff by today's role. Today's manager
+ * stays today's manager after the switch (the model mirrors them), and so does an admin who is still the
+ * Company administrator; a token admin the model no longer makes one is named by their roles instead.
+ */
+export function hasOnlyModelRoles(role: LegacyRole | string | null, access: MyAccess | null): boolean {
+  if (role === 'Admin') return access?.mode === 'Enforced' && !access.companyAdmin
+  return role !== 'Manager'
+}
+
+/** What stands under one's own e-mail in the panel: the server's name for the person, or the names of their roles
+ *  for somebody today's two roles do not describe. */
+export function panelRoleName(role: LegacyRole | string | null, access: MyAccess | null): string {
+  if (!hasOnlyModelRoles(role, access)) return displayRoleName(access?.displayRole, role)
+  const names = (access?.assignments ?? []).map((a) => roleDefinitionName(a.roleName, a.template, !!access?.roleHierarchy))
+  return [...new Set(names.filter(Boolean))].join(', ') || 'Panel'
 }

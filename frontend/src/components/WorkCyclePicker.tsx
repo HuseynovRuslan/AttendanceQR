@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 /**
  * Picking an employee's rotation ("növbə").
@@ -60,15 +60,20 @@ export function WorkCyclePicker({
   value: WorkCycleValue
   onChange: (v: WorkCycleValue) => void
 }) {
-  // Which preset the current value matches; -1 means the numbers were typed by hand ("Fərdi").
+  // Which preset the current value matches; -1 means it is none of them ("Fərdi").
   const presetIndex = useMemo(() => {
     const i = PRESETS.findIndex((p) => p.days === value.days && (p.days === null || p.onDays === value.onDays))
     return i
   }, [value.days, value.onDays])
 
-  const custom = presetIndex === -1
+  // «Fərdi…» stays chosen until another choice is made: its numbers may well be a preset's, right after it is chosen or
+  // on the way to the number being typed. A form emptied from outside (no days) is the weekly one again.
+  const [customChosen, setCustomChosen] = useState(presetIndex === -1)
+  const custom = presetIndex === -1 || (customChosen && value.days !== null)
+  const restDays = Math.max((value.days ?? 2) - value.onDays, 1)
 
   function pickPreset(index: number) {
+    setCustomChosen(index === -1)
     if (index === -1) {
       // Entering "Fərdi" from a preset keeps whatever is already there so the strip doesn't blank out.
       onChange({ ...value, days: value.days ?? 5, onDays: value.onDays || 2, anchor: value.anchor || iso(new Date()) })
@@ -122,7 +127,11 @@ export function WorkCyclePicker({
               min={1}
               max={27}
               value={value.onDays}
-              onChange={(e) => onChange({ ...value, onDays: Number(e.target.value) || 1 })}
+              onChange={(e) => {
+                // The cycle is work + rest, so it grows with the work days; otherwise they would eat the rest days.
+                const onDays = Number(e.target.value) || 1
+                onChange({ ...value, onDays, days: onDays + restDays })
+              }}
             />
           </div>
           <div>
@@ -132,7 +141,7 @@ export function WorkCyclePicker({
               type="number"
               min={1}
               max={27}
-              value={Math.max((value.days ?? 2) - value.onDays, 1)}
+              value={restDays}
               onChange={(e) =>
                 onChange({ ...value, days: value.onDays + (Number(e.target.value) || 1) })
               }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NON_PAYING_PLAN, getMyBilling, type MyBilling } from '../../api/admin'
 import { IconAlert, IconCheck, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { formatMoney as azn } from '../../lib/money'
 
 const MONTHS = [
@@ -32,7 +33,7 @@ export function BillingPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    void getMyBilling().then(({ status, data: d }) => {
+    void asAnswer(getMyBilling()).then(({ status, data: d }) => {
       if (status === 200 && d && 'monthly' in d) setData(d)
       else if (status === 403) setError('Bu bölmə yalnız admin üçündür')
       else setError('Məlumat yüklənmədi')
@@ -48,7 +49,7 @@ export function BillingPage() {
     )
   }
 
-  if (!data) return <div className="muted">Yüklənir…</div>
+  if (!data) return <div className="panel-wait">Yüklənir…</div>
 
   const m = data.monthly
   const nonPaying = data.plan === NON_PAYING_PLAN && !m.isNegotiated

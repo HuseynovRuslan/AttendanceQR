@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { IconCalendar } from './icons'
 import { fmtDate } from '../lib/format'
 import { companyDate, companyMonthStart, dayBefore } from '../lib/att'
+import { useEscape } from '../lib/useEscape'
 
 // Manual selection is capped at ~3 months so a report can't be pointed at the entire history by
 // accident (and the query stays fast). Presets below never exceed this on their own.
@@ -55,6 +56,7 @@ export function DateRangePicker({
   const [manualFrom, setManualFrom] = useState(from)
   const [manualTo, setManualTo] = useState(to)
   const rootRef = useRef<HTMLDivElement>(null)
+  useEscape(open, () => { setOpen(false); setManual(false) })
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
@@ -100,6 +102,7 @@ export function DateRangePicker({
       <button
         type="button"
         className="inp"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, minWidth: 230, cursor: 'pointer' }}
       >
@@ -109,8 +112,8 @@ export function DateRangePicker({
 
       {open && (
         <div
-          className="card"
-          style={{ position: 'absolute', top: '110%', left: 0, minWidth: 230, zIndex: 40, padding: 6 }}
+          className="pop"
+          style={{ minWidth: 230 }}
         >
           {!manual ? (
             <>

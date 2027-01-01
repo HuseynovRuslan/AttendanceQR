@@ -8,6 +8,7 @@ import {
   createManagerLeave, deleteManagerLeave, getLeaveSubjects, getManagerLeaves,
 } from '../../api/manager'
 import { IconTrash, IconX } from '../../components/icons'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDate } from '../../lib/format'
 import { listFailureText } from '../../lib/listFailure'
 
@@ -35,6 +36,8 @@ export function LeavesPage() {
   /** The register's own request failed: its empty row must not read «Qeyd yoxdur» — this register
    *  decides whether a day counts as unexcused absence. */
   const [listFailed, setListFailed] = useState<number | null>(null)
+  /** The first answer has not come yet: «Qeyd yoxdur» would be a guess. */
+  const [loading, setLoading] = useState(true)
 
   async function refresh() {
     // A manager reads the same register through their own endpoints, which return only their
@@ -45,14 +48,15 @@ export function LeavesPage() {
       // branch — another manager, the admin who clocks in there — and the roster deliberately
       // returns plain staff only. Using it here is why «menecer digər menecerə icazə yaza bilmir»
       // was reported: the endpoint allowed it, the picker never listed them.
-      ? await Promise.all([getManagerLeaves(), getLeaveSubjects()])
-      : await Promise.all([getLeaves(), getEmployeeSelection()])
+      ? await Promise.all([asAnswer(getManagerLeaves()), asAnswer(getLeaveSubjects())])
+      : await Promise.all([asAnswer(getLeaves()), asAnswer(getEmployeeSelection())])
     // The manager rows are the same shape minus what a manager must not see — no salary on the
     // person, no cross-branch record — which is the point, so the cast goes through `unknown` rather
     // than pretending the two types overlap. Every field this screen reads is on both.
     if (leavesRes.status === 200 && Array.isArray(leavesRes.data))
       setRows(leavesRes.data as unknown as LeaveRecord[])
     setListFailed(leavesRes.status === 200 ? null : leavesRes.status)
+    setLoading(false)
     if (empsRes.status === 200 && Array.isArray(empsRes.data))
       setEmployees(empsRes.data as unknown as EmployeeSelectionRow[])
   }
@@ -65,7 +69,7 @@ export function LeavesPage() {
     if (!window.confirm(`${l.employeeName} — ${TYPE_LABELS[l.type]} (${fmtDate(l.fromDate)}–${fmtDate(l.toDate)}) silinsin?`)) return
     setError(null)
     setDeletingId(l.id)
-    const { status } = isManager ? await deleteManagerLeave(l.id) : await deleteLeave(l.id)
+    const { status } = await asAnswer(isManager ? deleteManagerLeave(l.id) : deleteLeave(l.id))
     setDeletingId(null)
     if (status === 200) await refresh()
     else setError('Silinmədi')
@@ -116,7 +120,7 @@ export function LeavesPage() {
             type: input.type as LeaveType,
             note: input.note,
           }
-          const { status, data } = isManager ? await createManagerLeave(body) : await addLeave(body)
+          const { status, data } = await asAnswer(isManager ? createManagerLeave(body) : addLeave(body))
           setSaving(false)
           await refresh()
           if (status === 200 && data && 'created' in data) return data
@@ -128,11 +132,11 @@ export function LeavesPage() {
       />}
 
       <div className="chip-row" style={{ marginBottom: 12 }}>
-        <span className={`chip${!filterType ? ' active' : ''}`} onClick={() => setFilterType('')}>Hamısı</span>
+        <button type="button" className={`chip${!filterType ? ' active' : ''}`} aria-pressed={!filterType} onClick={() => setFilterType('')}>Hamısı</button>
         {(Object.keys(TYPE_LABELS) as LeaveType[]).map((t) => (
-          <span key={t} className={`chip${filterType === t ? ' active' : ''}`} onClick={() => setFilterType(t)}>
+          <button key={t} type="button" className={`chip${filterType === t ? ' active' : ''}`} aria-pressed={filterType === t} onClick={() => setFilterType(t)}>
             {TYPE_LABELS[t]}
-          </span>
+          </button>
         ))}
       </div>
 
@@ -166,7 +170,7 @@ export function LeavesPage() {
             {visible.length === 0 && (
               <tr>
                 <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  {listFailed != null ? listFailureText(listFailed) : 'Qeyd yoxdur'}
+                  {loading ? <span className="panel-wait">Yüklənir…</span> : listFailed != null ? listFailureText(listFailed) : 'Qeyd yoxdur'}
                 </td>
               </tr>
             )}

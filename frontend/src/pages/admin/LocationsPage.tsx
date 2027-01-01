@@ -17,6 +17,7 @@ import {
 } from '../../api/admin'
 import { IconCheck, IconMapPin, IconQr, IconTrash, IconX } from '../../components/icons'
 import { LocationMapPicker } from '../../components/LocationMapPicker'
+import { asAnswer } from '../../lib/asAnswer'
 import { listFailureText } from '../../lib/listFailure'
 import { locationInUseText, type LocationInUse } from '../../lib/deleteRefusal'
 import { shiftParenLabel } from '../../lib/shiftLabel'
@@ -117,14 +118,17 @@ export function LocationsPage() {
   // The refusal used to go to `error`, which only the closed add/edit form shows — so it was never seen,
   // and the list read «Hələ filial yoxdur». It is the list's own row now.
   const [listFailed, setListFailed] = useState<number | null>(null)
+  /** The first answer has not come yet: «Hələ filial yoxdur» would be a guess. */
+  const [listing, setListing] = useState(true)
   async function refresh() {
-    const { status, data } = await getAdminLocations()
+    const { status, data } = await asAnswer(getAdminLocations())
     if (status === 200 && Array.isArray(data)) setRows(data)
     setListFailed(status === 200 ? null : status)
+    setListing(false)
   }
 
   async function loadSchedules() {
-    const { status, data } = await getSchedules()
+    const { status, data } = await asAnswer(getSchedules())
     if (status === 200 && Array.isArray(data)) setSchedules(data)
   }
 
@@ -152,7 +156,7 @@ export function LocationsPage() {
       setError('Qrafikin adını yazın')
       return
     }
-    const { status, data } = await createSchedule({
+    const { status, data } = await asAnswer(createSchedule({
       name,
       shiftStart: newSchedule.start,
       shiftEnd: newSchedule.end,
@@ -169,7 +173,7 @@ export function LocationsPage() {
       // A shift created from a branch's form is one pair of times; per-day hours are set on the
       // Növbələr screen, where the whole week is in view.
       dayHours: {},
-    })
+    }))
     if (status === 200 && data && !('error' in data) && 'id' in data) {
       const created = data as Schedule
       setSchedules((prev) => [...prev, created])
@@ -204,6 +208,8 @@ export function LocationsPage() {
     setForm(EMPTY)
     setSelectedScheduleId('')
     setShowForm(false)
+    // A form given up takes its own message with it; the list below has a place for messages too.
+    setError(null)
   }
 
   function startEdit(l: AdminLocation) {
@@ -228,6 +234,8 @@ export function LocationsPage() {
     setError(null)
     setOk(null)
     setShowForm(true)
+    // The form is at the top of the page: from a low row it would open off-screen.
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   async function onSubmit(e: FormEvent) {
@@ -252,8 +260,8 @@ export function LocationsPage() {
       ...(isAdmin ? { presenceCheckEveryHours: form.presenceEveryHours } : {}),
     }
     const { status, data } = editingId
-      ? await updateLocation(editingId, payload)
-      : await createLocation(payload)
+      ? await asAnswer(updateLocation(editingId, payload))
+      : await asAnswer(createLocation(payload))
     setSaving(false)
 
     if (status === 200) {
@@ -272,7 +280,7 @@ export function LocationsPage() {
     setError(null)
     setOk(null)
     setDeletingId(l.id)
-    const { status, data } = await deleteLocation(l.id)
+    const { status, data } = await asAnswer(deleteLocation(l.id))
     setDeletingId(null)
     if (status === 200) {
       if (editingId === l.id) closeForm()
@@ -289,7 +297,7 @@ export function LocationsPage() {
     setError(null)
     setOk(null)
     setTogglingId(l.id)
-    const { status } = await setLocationActive(l.id, !l.isActive)
+    const { status } = await asAnswer(setLocationActive(l.id, !l.isActive))
     setTogglingId(null)
     if (status === 200) {
       setOk(l.isActive ? 'Filial deaktiv edildi' : 'Filial aktiv edildi')
@@ -658,6 +666,10 @@ export function LocationsPage() {
       </form>
       )}
 
+      {/* The answer to a row's own menu («Sil», «Deaktiv et»): the form, which shows them otherwise, is closed then. */}
+      {!showForm && error && <div className="fb fb-err" style={{ marginBottom: 14 }}><IconX /><span>{error}</span></div>}
+      {!showForm && ok && <div className="fb fb-ok" style={{ marginBottom: 14 }}><IconCheck /><span>{ok}</span></div>}
+
       <div className="tbl-wrap tbl-cards">
         <table>
           <thead>
@@ -680,19 +692,7 @@ export function LocationsPage() {
                 <td data-label="Növbə" className="mono">{l.shiftStart}–{l.shiftEnd}</td>
                 <td data-label="Gecikmə" className="num mono">{l.lateThresholdMinutes} dəq</td>
                 <td data-label="Status">
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      padding: '2px 10px',
-                      borderRadius: 999,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: l.isActive ? '#2e7d32' : '#9a3412',
-                      background: l.isActive ? 'rgba(124,179,66,0.15)' : 'rgba(154,52,18,0.12)',
-                    }}
-                  >
-                    {l.isActive ? 'Aktiv' : 'Deaktiv'}
-                  </span>
+                  <span className={`badge ${l.isActive ? 'b-present' : 'b-absent'}`}>{l.isActive ? 'Aktiv' : 'Deaktiv'}</span>
                 </td>
                 <td data-label="">
                   {/* "Çap üçün QR" stays out front — a poster on a wall is what a location is for.
@@ -752,7 +752,7 @@ export function LocationsPage() {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                  {listFailed != null ? listFailureText(listFailed) : 'Hələ filial yoxdur — «Filial əlavə et» ilə başlayın'}
+                  {listing ? <span className="panel-wait">Yüklənir…</span> : listFailed != null ? listFailureText(listFailed) : 'Hələ filial yoxdur — «Filial əlavə et» ilə başlayın'}
                 </td>
               </tr>
             )}

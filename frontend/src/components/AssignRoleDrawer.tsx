@@ -4,6 +4,7 @@ import {
   type AccessScope, type Assignable, type AssignableRole, type PersonHit,
 } from '../api/access'
 import { SCOPE_LABEL, TEMPLATE_HINT } from '../lib/accessGroups'
+import { asAnswer } from '../lib/asAnswer'
 import { IconX } from './icons'
 import { matchesSearch } from '../lib/searchFold'
 import { roleDefinitionName } from '../lib/roleNames'
@@ -56,13 +57,22 @@ export function AssignRoleDrawer({
     const text = query.trim()
     if (text.length < 2) {
       setHits(null)
+      setError(null)
       return
     }
+    // Clearing the timer does not stop a search that is already on its way, so an answer to older text is left out.
+    let live = true
     const t = window.setTimeout(async () => {
-      const { status, data } = await searchAccessPeople(text)
-      setHits(status === 200 && Array.isArray(data) ? data : [])
+      const { status, data } = await asAnswer(searchAccessPeople(text))
+      if (!live) return
+      const found = status === 200 && Array.isArray(data)
+      setHits(found ? data : null)
+      setError(found ? null : 'Axtarış alınmadı — yenidən yazın.')
     }, 250)
-    return () => window.clearTimeout(t)
+    return () => {
+      live = false
+      window.clearTimeout(t)
+    }
   }, [query, who])
 
   // What and where: asked once a person is chosen.
@@ -76,7 +86,7 @@ export function AssignRoleDrawer({
     setRoleId(null)
     setScope(null)
     setError(null)
-    void getAssignable(who.id).then(({ status, data }) => {
+    void asAnswer(getAssignable(who.id)).then(({ status, data }) => {
       if (!live) return
       if (status === 200 && !isAccessError(data)) setOffer(data)
       else setError(accessErrorText(data, labelsRef.current))
@@ -123,13 +133,13 @@ export function AssignRoleDrawer({
     if (!who || !role || !scope) return
     setBusy(true)
     setError(null)
-    const { status, data } = await assignRole({
+    const { status, data } = await asAnswer(assignRole({
       employeeId: who.id,
       roleId: role.roleId,
       scope,
       structureId: scope === 'Structure' ? structureId : null,
       locationIds: scope === 'Branch' ? [...branchIds] : null,
-    })
+    }))
     setBusy(false)
     if (status === 200 && !isAccessError(data)) {
       const n = data.created.length

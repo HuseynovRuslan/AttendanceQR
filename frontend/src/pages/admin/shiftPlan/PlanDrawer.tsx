@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { applyShiftPlan, type PlanApply, type PlanEmployee, type PlanPreview, type PlanShift, type PlanStep } from '../../../api/shiftPlan'
 import { IconX } from '../../../components/icons'
+import { asAnswer } from '../../../lib/asAnswer'
 import { PreviewSummary } from './PreviewSummary'
 import {
   addDays, bandOf, cellsOf, daysBetween, hoursText, maskOf, needsSecondShift, rotationSteps, ROTATIONS, weekday, WEEKDAYS_SHORT, WORKWEEK,
@@ -57,12 +58,16 @@ export function PlanDrawer(props: {
   const [problemFromServer, setProblemFromServer] = useState<string | null>(null)
   const panel = useRef<HTMLDivElement>(null)
 
+  // Once, when the window opens. The planner gives a new onClose on every draw, and running again would take the focus
+  // back to the first field in the middle of typing.
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
     panel.current?.querySelector<HTMLInputElement>('input, select, button')?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
 
   // Any change to the plan sends it back to the first screen: a preview is only true for what it was asked about.
   useEffect(() => { setPreview(null); setProblemFromServer(null) }, [picked, shift, from, to, open, repeat, weekdays, restOthers, rotation, second])
@@ -108,7 +113,7 @@ export function PlanDrawer(props: {
   async function check() {
     if (problem) return
     setChecking(true)
-    const { status, data } = await applyShiftPlan({ ...body(), locationId, preview: true })
+    const { status, data } = await asAnswer(applyShiftPlan({ ...body(), locationId, preview: true }))
     setChecking(false)
     if (status === 200 && data && 'preview' in data) setPreview(data)
     else setProblemFromServer(data && 'error' in data ? ERRORS[data.error] ?? 'Plan yoxlanmadı. Yenidən cəhd edin.' : 'Plan yoxlanmadı. Yenidən cəhd edin.')
@@ -275,7 +280,7 @@ export function PlanDrawer(props: {
           {!preview && (
             <p className="sp-summary" aria-live="polite">
               {problemFromServer ?? problem ?? (open
-                ? `${picked.size} işçi — ${from.slice(8, 10)}.${from.slice(5, 7)}-dən etibarən, bitmə tarixi yoxdur.`
+                ? `${picked.size} işçi — ${from.slice(8, 10)}.${from.slice(5, 7)} tarixindən etibarən, bitmə tarixi yoxdur.`
                 : `${picked.size} işçi × ${span} gün — cəmi ${cells} plan günü.`)}
             </p>
           )}

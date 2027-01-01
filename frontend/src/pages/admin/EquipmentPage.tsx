@@ -15,7 +15,10 @@ import { getAllEmployees, type AdminEmployeeRow } from '../../api/admin'
 // and it reads the VIEWER'S timezone. A date-only rendering of an instant taken in the device's zone
 // shows the wrong day either side of midnight — the bug this project has already been bitten by.
 import { fmtDateOfInstant } from '../../lib/format'
+import { asAnswer } from '../../lib/asAnswer'
+import { useEscape } from '../../lib/useEscape'
 import { limitErrorText } from '../../lib/limitErrors'
+import { listFailureText } from '../../lib/listFailure'
 import { countKit, groupByArea, hasKind, KIT_LABEL, kitLabel, ordinaryKinds, readKit, unlinkedIsExceptional, type KitKind } from '../../lib/equipmentKit'
 import {
   IconAlert,
@@ -244,6 +247,8 @@ export function EquipmentPage() {
   const [rows, setRows] = useState<EquipmentRecord[]>([])
   const [employees, setEmployees] = useState<AdminEmployeeRow[]>([])
   const [loaded, setLoaded] = useState(false)
+  /** The register did not come. «Siyahı boşdur» over it would invite importing the file on top of what is there. */
+  const [listFailed, setListFailed] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -252,6 +257,7 @@ export function EquipmentPage() {
   const [search, setSearch] = useState('')
   const [view, setView] = useState<'cards' | 'table'>('cards')
   const [menu, setMenu] = useState(false)
+  useEscape(menu, () => setMenu(false))
   /** Which shape to print. Two different documents: an overview somebody files, and the full list. */
   const [printing, setPrinting] = useState<'summary' | 'full' | null>(null)
   const [filter, setFilter] = useState<KitKind | 'all' | 'unlinked'>('all')
@@ -277,15 +283,16 @@ export function EquipmentPage() {
    * its `q` support for other callers.
    */
   async function load() {
-    const list = await getEquipment()
+    const list = await asAnswer(getEquipment())
     if (list.status === 200 && Array.isArray(list.data)) setRows(list.data)
+    setListFailed(list.status === 200 ? null : list.status)
     setLoaded(true)
   }
 
   useEffect(() => { void load() }, [])
 
   useEffect(() => {
-    void getAllEmployees().then((r) => {
+    void asAnswer(getAllEmployees()).then((r) => {
       if (r.status === 200 && r.data) setEmployees(r.data)
     })
   }, [])
@@ -409,7 +416,7 @@ export function EquipmentPage() {
     e.preventDefault()
     setBusy(true)
     setErr(null)
-    const { status, data } = editingId ? await updateEquipment(editingId, form) : await createEquipment(form)
+    const { status, data } = await asAnswer(editingId ? updateEquipment(editingId, form) : createEquipment(form))
     setBusy(false)
     if (status === 200) {
       setShowForm(false)
@@ -425,7 +432,7 @@ export function EquipmentPage() {
     if (!window.confirm(`«${row.fullName}» qeydi silinsin?`)) return
     setBusy(true)
     setErr(null)
-    const { status, data } = await deleteEquipment(row.id)
+    const { status, data } = await asAnswer(deleteEquipment(row.id))
     setBusy(false)
     if (status === 200) {
       setOpenId(null)
@@ -504,7 +511,7 @@ export function EquipmentPage() {
           {/* Editing the register is a once-a-month job and printing it is a once-a-quarter one;
               reading it is daily. The three of them used to sit across the top with equal weight. */}
           <div className="eq-more">
-            <button className="btn eq-more-btn" onClick={() => setMenu((m) => !m)} aria-label="Digər əməliyyatlar">
+            <button className="btn eq-more-btn" aria-expanded={menu} onClick={() => setMenu((m) => !m)} aria-label="Digər əməliyyatlar">
               <IconDots />
             </button>
             {menu && (
@@ -859,9 +866,11 @@ export function EquipmentPage() {
           ))}
           {loaded && visible.length === 0 && (
             <div className="eq-none">
-              {rows.length === 0
-                ? 'Siyahı boşdur — «⋯ → Excel-dən idxal» ilə mövcud faylı yükləyin.'
-                : 'Bu şərtlərə uyğun qeyd tapılmadı.'}
+              {listFailed != null
+                ? listFailureText(listFailed)
+                : rows.length === 0
+                  ? 'Siyahı boşdur — «⋯ → Excel-dən idxal» ilə mövcud faylı yükləyin.'
+                  : 'Bu şərtlərə uyğun qeyd tapılmadı.'}
             </div>
           )}
         </div>
@@ -908,9 +917,11 @@ export function EquipmentPage() {
               {loaded && visible.length === 0 && (
                 <tr>
                   <td colSpan={9} className="muted" style={{ textAlign: 'center', padding: 28 }}>
-                    {rows.length === 0
-                      ? 'Siyahı boşdur — «⋯ → Excel-dən idxal» ilə mövcud faylı yükləyin.'
-                      : 'Bu şərtlərə uyğun sətir tapılmadı.'}
+                    {listFailed != null
+                      ? listFailureText(listFailed)
+                      : rows.length === 0
+                        ? 'Siyahı boşdur — «⋯ → Excel-dən idxal» ilə mövcud faylı yükləyin.'
+                        : 'Bu şərtlərə uyğun sətir tapılmadı.'}
                   </td>
                 </tr>
               )}

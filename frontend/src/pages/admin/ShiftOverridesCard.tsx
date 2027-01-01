@@ -7,7 +7,9 @@ import {
   type Schedule,
   type ShiftOverrideRow,
 } from '../../api/admin'
+import { asAnswer } from '../../lib/asAnswer'
 import { fmtDate } from '../../lib/format'
+import { listFailureText } from '../../lib/listFailure'
 import { shiftOptionLabel } from '../../lib/shiftLabel'
 import { IconCalendar, IconCheck, IconX } from '../../components/icons'
 
@@ -32,6 +34,8 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
   onChanged?: () => void
 }) {
   const [rows, setRows] = useState<ShiftOverrideRow[] | null>(null)
+  /** The list did not come: with what status. */
+  const [listFailed, setListFailed] = useState<number | null>(null)
   const [schedules, setSchedules] = useState<Schedule[]>([])
   const [date, setDate] = useState('')
   const [scheduleId, setScheduleId] = useState('')
@@ -42,21 +46,22 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
 
   useEffect(() => {
     void load()
-    void getSchedules().then((r) => {
+    void asAnswer(getSchedules()).then((r) => {
       if (r.status === 200 && Array.isArray(r.data)) setSchedules(r.data)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employeeId])
 
   async function load() {
-    const { status, data } = await getShiftOverrides(employeeId)
+    const { status, data } = await asAnswer(getShiftOverrides(employeeId))
     setRows(status === 200 && Array.isArray(data) ? data : [])
+    setListFailed(status === 200 ? null : status)
   }
 
   async function add() {
     if (!date || !scheduleId) return
     setBusy(true); setError(null); setOk(null)
-    const { status, data } = await setShiftOverride({ employeeId, date, scheduleId, note: note.trim() || null })
+    const { status, data } = await asAnswer(setShiftOverride({ employeeId, date, scheduleId, note: note.trim() || null }))
     setBusy(false)
     if (status !== 200 || (data && 'error' in data)) { setError('Yadda saxlanmadı'); return }
     setOk(`${fmtDate(date)} — əvəzləmə yazıldı`)
@@ -69,7 +74,7 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
     if (!window.confirm(`${fmtDate(r.date)} — «${r.scheduleName}» əvəzləməsi silinsin? Həmin gün işçinin öz növbəsinə qayıdacaq.`))
       return
     setBusy(true); setError(null); setOk(null)
-    const { status } = await removeShiftOverride(r.id)
+    const { status } = await asAnswer(removeShiftOverride(r.id))
     setBusy(false)
     if (status !== 200) { setError('Silinmədi'); return }
     await load()
@@ -78,7 +83,7 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
 
   // One height for every control in the row, whatever the browser gives a <select> or a date
   // picker by default — the four of them sat at three different heights before this.
-  const control = { height: 38, padding: '0 12px', fontSize: 13, marginTop: 4 } as const
+  const control = { marginTop: 4 } as const
 
   return (
     <div className="card card-pad">
@@ -143,7 +148,6 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
           className="btn btn-primary"
           onClick={() => void add()}
           disabled={busy || !date || !scheduleId}
-          style={{ height: 38, padding: '0 16px', fontSize: 13 }}
         >
           <IconCheck /> Əlavə et
         </button>
@@ -151,6 +155,8 @@ export function ShiftOverridesCard({ employeeId, onChanged }: {
 
       {rows === null ? (
         <div className="muted" style={{ fontSize: 13 }}>Yüklənir…</div>
+      ) : listFailed !== null ? (
+        <div className="muted" style={{ fontSize: 13 }}>{listFailureText(listFailed)}</div>
       ) : rows.length === 0 ? (
         <div
           style={{

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getGeofenceFit, type GeofenceFitReport } from '../../api/admin'
+import { asAnswer } from '../../lib/asAnswer'
 
 /**
  * «Radius uyğunsuzluğu» — sites whose GPS circle refuses people who are standing at them.
@@ -25,25 +26,29 @@ export function GeofenceFitPage() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    // False once another period was chosen: a slow answer for the old one must not replace the new list.
+    let isCurrent = true
     setLoading(true)
-    void getGeofenceFit(days).then((r) => {
+    void asAnswer(getGeofenceFit(days)).then((r) => {
+      if (!isCurrent) return
       setLoading(false)
       if (r.status === 200 && r.data && 'rows' in r.data) { setReport(r.data); setError('') }
       else setError('Məlumat alınmadı. Çıxıb yenidən girin.')
     })
+    return () => { isCurrent = false }
   }, [days])
 
   return (
     <div>
       <div className="chip-row" style={{ marginBottom: 14 }}>
         {[14, 30, 40, 90].map((d) => (
-          <span key={d} className={`chip${days === d ? ' active' : ''}`} onClick={() => setDays(d)}>
+          <button key={d} type="button" className={`chip${days === d ? ' active' : ''}`} aria-pressed={days === d} onClick={() => setDays(d)}>
             son {d} gün
-          </span>
+          </button>
         ))}
       </div>
 
-      {error && <div className="muted" style={{ marginBottom: 12 }}>{error}</div>}
+      {error && <div className="fb fb-err" style={{ marginBottom: 12 }}><span>{error}</span></div>}
 
       {report && (
         <div className="muted" style={{ fontSize: 12, marginBottom: 14, lineHeight: 1.6 }}>
@@ -55,7 +60,7 @@ export function GeofenceFitPage() {
         </div>
       )}
 
-      {loading && <div className="muted">Yüklənir…</div>}
+      {loading && <div className="panel-wait">Yüklənir…</div>}
 
       {report && report.rows.length > 0 && (
         <div className="tbl-wrap tbl-cards tbl-dense">
