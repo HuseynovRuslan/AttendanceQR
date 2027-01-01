@@ -2,6 +2,11 @@
    the page. Each rule starts at body.panel-font, the class AdminLayout puts on <body>, so no other screen takes any of it. */
 
 body.panel-font {
+  /* Words and tints that mean something, whatever the company's own colour is. The dark look gives them other values. */
+  --ok-t: #1F6F35; --ok-bg: #F0FDF4; --ok-line: #BBF7D0;
+  --warn-t: #9A5B0F; --warn-bg: #FFF7ED; --warn-line: #FED7AA;
+  --bad-t: #A8432A; --bad-bg: #FEF2F2; --bad-line: #FECACA;
+  --info-t: #1D4ED8; --violet-t: #6D28D9; --teal-t: #0F766E;
   --pop-shadow: 0 2px 6px rgba(0, 0, 0, .06), 0 16px 36px -10px rgba(0, 0, 0, .22);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236E6F6F' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
@@ -17,17 +22,18 @@ body.panel-font select:disabled { opacity: .6; cursor: not-allowed; }
 @supports (appearance: base-select) {
   @media (hover: hover) and (pointer: fine) {
     body.panel-font select, body.panel-font select::picker(select) { appearance: base-select; }
-    /* A long choice is cut off at the arrow. text-overflow has no effect here, so the arrow stands on a fade of its own. */
-    body.panel-font select { display: inline-block; position: relative; contain: paint; background-image: none; white-space: nowrap; }
-    body.panel-font select::picker-icon { content: ''; position: absolute; inset: 0 0 0 auto; width: 34px; background: var(--chevron) no-repeat right 10px center / 15px, linear-gradient(to right, transparent, var(--white) 10px); }
+    /* Flex, or the choice stands at the top of the field. The arrow is the one of the rule above, not the browser's. */
+    body.panel-font select { display: inline-flex; align-items: center; white-space: nowrap; }
+    body.panel-font select::picker-icon { display: none; }
 
     /* Such a list is as wide as its choice, no more, and would jump with every new one. */
-    body.panel-font :is(.hl-sel, .emp-sel, .apx-select, .sp-bar .sp-select, .inp[style*="width: auto"]) { min-width: 200px !important; max-width: 340px; }
-    body.panel-font .content select.inp:not([style*="width"]) { min-width: min(200px, 100%); }
+    body.panel-font :is(.emp-sel, .apx-select, .sp-bar .sp-select, .lux-head-r .inp, .inp[style*="width: auto"]) { min-width: 200px !important; max-width: 340px; }
+    body.panel-font .hl-sel { min-width: 150px; max-width: 220px; }
+    body.panel-font .content select.inp:not([style*="width"], .lux-head-r *) { min-width: min(200px, 100%); }
     body.panel-font .lux-map-jump { min-width: 170px; }
     body.panel-font .content .tb-month select.inp { min-width: 116px; }
 
-    body.panel-font select::picker(select) { max-width: min(440px, calc(100vw - 24px)); max-height: min(380px, 62vh); margin-block: 6px; padding: 6px; border: 1px solid var(--c100); border-radius: 12px; background: var(--white); box-shadow: var(--pop-shadow); overscroll-behavior: contain; scrollbar-width: thin; }
+    body.panel-font select::picker(select) { max-width: min(440px, calc(100vw - 24px)); max-height: min(380px, 62vh); margin: 6px 12px 6px 0; padding: 6px; border: 1px solid var(--c100); border-radius: 12px; background: var(--white); box-shadow: var(--pop-shadow); overscroll-behavior: contain; scrollbar-width: thin; }
     body.panel-font option { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 7px 10px; border-radius: 8px; outline: none; color: var(--c800); font-size: 13.5px; font-weight: 500; line-height: 1.35; white-space: normal; cursor: pointer; }
     body.panel-font option:is(:hover, :focus-visible) { background: var(--c50); }
     body.panel-font option:checked { background: var(--leaf-bg); color: var(--leaf-d); font-weight: 600; }
@@ -51,16 +57,14 @@ body.panel-font .reason-pop { max-height: calc(100vh - 16px); overflow-y: auto; 
 .panel-drawer-back { z-index: 70; }
 .panel-drawer { z-index: 71; outline: none; }
 
-/* ── The bar over the page ────────────────────────────────────────────────────────────────────── */
+/* ── The bar over the page: whose panel it is. The page's name stands on the page ─────────────── */
 body.panel-font .topbar { height: 64px; }
-body.panel-font .topbar-title { overflow: hidden; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
-body.panel-font .topbar-sub { overflow: hidden; color: var(--c500); text-overflow: ellipsis; white-space: nowrap; }
+.topbar-company { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.topbar-name { overflow: hidden; color: var(--c900); font-size: 16px; font-weight: 700; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
 .company-mark { flex: none; }
-@media (max-width: 680px) {
-  body.panel-font .topbar-title { font-size: 15px; }
-  body.panel-font .topbar-sub { display: -webkit-box; font-size: 11.5px; line-height: 1.3; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  body.panel-font .topbar-company { display: none; }
-}
+
+.page-head { margin-bottom: 18px; }
+@media print { .page-head { display: none; } }
 
 /* ── The bell ─────────────────────────────────────────────────────────────────────────────────── */
 .bell { position: relative; }
@@ -68,7 +72,7 @@ body.panel-font .topbar-sub { overflow: hidden; color: var(--c500); text-overflo
 .bell-button svg { width: 22px; height: 22px; }
 .bell-button:hover, .bell-button[aria-expanded="true"] { border-color: var(--c300); background: var(--c50); color: var(--c900); }
 .bell-button:focus-visible { outline: 2px solid var(--leaf-d); outline-offset: 2px; }
-.bell-count { position: absolute; top: -7px; right: -7px; display: grid; place-items: center; min-width: 21px; height: 21px; padding: 0 5px; border: 2px solid var(--white); border-radius: 999px; background: #C2412D; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; box-sizing: content-box; font-variant-numeric: tabular-nums; }
+.bell-count { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; min-width: 9px; height: 16px; padding: 0 4px; border: 2px solid var(--white); border-radius: 999px; background: #C2412D; color: #fff; font-size: 10px; font-weight: 700; line-height: 1; box-sizing: content-box; font-variant-numeric: tabular-nums; }
 
 .bell-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 40; width: min(400px, calc(100vw - 24px)); max-height: min(560px, calc(100vh - 96px)); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--c100); border-radius: 14px; background: var(--white); box-shadow: var(--pop-shadow); scrollbar-width: thin; }
 .bell-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 12px; border-bottom: 1px solid var(--c100); background: var(--white); }
@@ -79,7 +83,7 @@ body.panel-font .topbar-sub { overflow: hidden; color: var(--c500); text-overflo
 .bell-item:hover { background: var(--c50); }
 .bell-item:focus-visible { outline: 2px solid var(--leaf-d); outline-offset: -2px; }
 .bell-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
-.bell-dot.is-in { background: var(--leaf); }
+.bell-dot.is-in { background: var(--ok-t); }
 .bell-time { flex: none; margin-left: auto; color: var(--c500); font-variant-numeric: tabular-nums; }
 .bell-note { padding: 20px 16px; color: var(--c600); font-size: 13.5px; text-align: center; }
 

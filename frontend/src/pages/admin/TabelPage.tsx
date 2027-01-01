@@ -163,7 +163,7 @@ export function TabelPage() {
         <div className="tb-actions">
           <button className="btn btn-sm" onClick={() => window.print()}>Çap et</button>
           <button className="btn btn-primary btn-sm" disabled={exporting || !report} onClick={() => void onExport()}>
-            <IconDownload /> {exporting ? 'Yüklənir…' : 'Excel'}
+            <IconDownload /> {exporting ? 'Yüklənir…' : 'Excel-ə çıxar'}
           </button>
         </div>
       </div>

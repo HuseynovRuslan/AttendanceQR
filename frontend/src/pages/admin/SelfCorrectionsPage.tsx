@@ -23,7 +23,8 @@ const KIND: Record<string, string> = {
   MissedCheckout: 'Unudulmuş çıxışını təsdiqləyib',
 }
 
-const times = (inUtc: string | null, outUtc: string | null) => `${fmtTime(inUtc)}–${fmtTime(outUtc)}`
+const times = (inUtc: string | null, outUtc: string | null) =>
+  inUtc || outUtc ? `${fmtTime(inUtc, 'girişsiz')} – ${fmtTime(outUtc, 'çıxışsız')}` : 'qeyd yoxdur'
 
 /**
  * «Öz düzəlişləri» — every correction somebody made to their OWN day.
@@ -122,8 +123,8 @@ export function SelfCorrectionsPage() {
 
       {error && <div className="fb fb-err" style={{ marginBottom: 12 }}><IconX /><span>{error}</span></div>}
 
-      <div className="card" style={{ overflowX: 'auto' }}>
-        <table className="tbl">
+      <div className="tbl-wrap tbl-cards own-table">
+        <table>
           <thead>
             <tr>
               <th>Gün</th>
@@ -152,10 +153,10 @@ export function SelfCorrectionsPage() {
                 <td data-label="İşçi" style={{ fontWeight: 700 }}><EmployeeLink id={item.employeeId} name={item.employeeName} /></td>
                 <td data-label="Nə edilib">{KIND[item.kind] ?? item.kind}</td>
                 <td data-label="Əvvəl → sonra" className="mono">
-                  {times(item.checkInBeforeUtc, item.checkOutBeforeUtc)} → {times(item.checkInAfterUtc, item.checkOutAfterUtc)}
+                  <span><span className="keep">{times(item.checkInBeforeUtc, item.checkOutBeforeUtc)}</span> → <span className="keep">{times(item.checkInAfterUtc, item.checkOutAfterUtc)}</span></span>
                 </td>
-                <td data-label="Səbəb" style={{ maxWidth: 260 }}>{item.reason}</td>
-                <td data-label="Nə vaxt" className="mono">{fmtLongDateOfInstant(item.atUtc)} {fmtTime(item.atUtc)}</td>
+                <td data-label="Səbəb" className="wide-cell" style={{ maxWidth: 260 }}>{item.reason}</td>
+                <td data-label="Nə vaxt" className="mono wide-cell">{fmtLongDateOfInstant(item.atUtc)} {fmtTime(item.atUtc)}</td>
                 <td data-label="Vəziyyət">
                   {item.awaitsApproval ? (
                     <span className="badge b-pending">Təsdiq gözləyir</span>

@@ -28,13 +28,14 @@ export const STATUS_MAP: Record<string, { cls: string; label: string; icon: 'che
   // Checked in, no check-out yet. On a live "today" view this just means "still at work" — correct.
   // On a PAST day it means a check-out was never recorded (a real problem) — callers viewing a past
   // date should override this via StatusBadge's `override` prop (see TodayPage.tsx).
-  Incomplete: { cls: 'b-permitted', label: 'İşdə', icon: 'clock' },
+  // The st-… classes are the admin panel's own colours (look.css); elsewhere they say nothing.
+  Incomplete: { cls: 'b-permitted st-in', label: 'İşdə', icon: 'clock' },
   // «Həftəlik istirahət», not a bare «İstirahət»: this is the ROSTER's own day off — a Sunday, a
   // rotation's off-day — and it used to render identically to a rest day a manager granted, which
   // made the granted one impossible to find again. The granted one is leaveVisual('Rest') below.
-  DayOff: { cls: 'b-sick', label: 'Həftəlik istirahət', icon: 'calendar' },
+  DayOff: { cls: 'b-sick st-rest', label: 'Həftəlik istirahət', icon: 'calendar' },
   OnLeave: { cls: 'b-leave', label: 'Məzuniyyət', icon: 'calendar' },
-  Permission: { cls: 'b-permission', label: 'İcazə', icon: 'check' },
+  Permission: { cls: 'b-permission st-allowed', label: 'İcazə', icon: 'check' },
   // Board-only: checked in from an ad-hoc field site (no office scan) — present, out in the field.
   Field: { cls: 'b-trip', label: 'Sahədə', icon: 'check' },
 }
@@ -82,18 +83,18 @@ export function leaveVisual(leaveType?: string | null): StatusVisual | undefined
     case 'Vacation':
       return { cls: 'b-leave', label: 'Məzuniyyət', icon: 'calendar' }
     case 'Sick':
-      return { cls: 'b-sick', label: 'Xəstəlik', icon: 'calendar' }
+      return { cls: 'b-sick st-away', label: 'Xəstəlik', icon: 'calendar' }
     case 'Unpaid':
       return { cls: 'b-leave', label: 'Ödənişsiz məzuniyyət', icon: 'calendar' }
     case 'Rest':
       // Deliberately distinct from STATUS_MAP.DayOff, which it used to duplicate exactly. A rest day
       // somebody granted is a decision; a weekend is the calendar. It is still NOT məzuniyyət and
       // keeps its own colour family, away from the blue leave badges.
-      return { cls: 'b-permitted', label: 'İstirahət (təyin edilmiş)', icon: 'calendar' }
+      return { cls: 'b-permitted st-rest', label: 'İstirahət (təyin edilmiş)', icon: 'calendar' }
     case 'BusinessTrip':
       return { cls: 'b-trip', label: 'Ezamiyyət', icon: 'calendar' }
     case 'Permission':
-      return { cls: 'b-permission', label: 'İcazə', icon: 'check' }
+      return { cls: 'b-permission st-allowed', label: 'İcazə', icon: 'check' }
     default:
       return undefined // unknown/missing → caller falls back to the plain status visual
   }
@@ -120,12 +121,12 @@ export function StatusBadge({ status, override }: { status: string; override?: S
  *   • check-in, no check-out, past    → red    "Çıxış yoxdur"
  *   • no check-in                     → the record's own status (Qayıb, İstirahət, …)
  */
-export function RecordBadge({ r }: { r: AttendanceRecord }) {
+export function RecordBadge({ r, done = 'Tamamlandı' }: { r: AttendanceRecord; done?: string }) {
   if (r.checkInAtUtc && r.checkOutAtUtc)
     return (
-      <span className="badge" style={{ background: '#E7F6EC', color: '#1B7F3B' }}>
+      <span className="badge" style={{ background: 'var(--ok-bg, #E7F6EC)', color: 'var(--ok-t, #1B7F3B)' }}>
         <IconCheck />
-        Tamamlandı
+        {done}
       </span>
     )
   if (r.checkInAtUtc && !r.checkOutAtUtc)

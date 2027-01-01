@@ -1,3 +1,5 @@
+/* In a low window the drawer pressed its search box down to a thin line. */
+.panel-drawer .acc-drawer-body > .inp { flex: none; }
 .help-topics { border: 1px solid var(--c100); border-radius: var(--r); }
 .help-topic + .help-topic { border-top: 1px solid var(--c100); }
 .help-topic summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 10px 14px; border-radius: var(--r); color: var(--c900); font-size: 14px; font-weight: 600; line-height: 1.4; list-style: none; cursor: pointer; }

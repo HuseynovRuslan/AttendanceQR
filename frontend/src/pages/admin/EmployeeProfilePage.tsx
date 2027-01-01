@@ -23,8 +23,9 @@ import { exitCheckView } from '../../lib/exitSelfie'
 import { COMPANY_FEATURE, useCompanyFeature } from '../../lib/companyFeatures'
 import { ShiftOverridesCard } from './ShiftOverridesCard'
 import { PresenceChecksCard } from './PresenceChecksCard'
-import { RecordBadge, leaveVisual } from '../../components/StatusBadge'
+import { RecordBadge, STATUS_MAP, leaveVisual } from '../../components/StatusBadge'
 import { companyDate, companyMonthStart, initials } from '../../lib/att'
+import { formatNumber } from '../../lib/numberFormat'
 import { fmtDate, fmtDuration, fmtPhone, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import { manualRecordTimes } from '../../lib/manualRecord'
 import { deactivatedLine } from '../../lib/activation'
@@ -491,7 +492,7 @@ function EmployeeProfile() {
             </div>
             <div className="muted" style={{ fontSize: 13, marginTop: 3 }}>
               {[emp.position, emp.locationName].filter(Boolean).join(' · ') || '—'}
-              <span style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 11, color: 'var(--c400)', marginLeft: 8, whiteSpace: 'nowrap' }}>ID {emp.id.slice(0, 8)}</span>
+              <span style={{ fontSize: 11, color: 'var(--c400)', marginLeft: 8, whiteSpace: 'nowrap' }}>ID {emp.id.slice(0, 8)}</span>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 9 }}>
               <span className="tag">{roleLabels.nameOf(emp.id, emp.role)}</span>
@@ -577,7 +578,7 @@ function EmployeeProfile() {
                 up only when there is something to look at. */}
             <div className="stat-grid" style={{ marginBottom: 0, gridTemplateColumns: 'repeat(auto-fit, minmax(104px, 1fr))', gap: 8 }}>
               <Stat label="İş günü" value={summary.workDays} metric="workDays" tone="good" open={openMetric} onOpen={setOpenMetric} />
-              <Stat label="Saat" value={summary.totalWorkedHours.toFixed(1)} metric="hours" tone="good" open={openMetric} onOpen={setOpenMetric} />
+              <Stat label="Saat" value={formatNumber(summary.totalWorkedHours, 1)} metric="hours" tone="good" open={openMetric} onOpen={setOpenMetric} />
               <Stat label="Gecikmə" value={summary.lateCount} metric="late" tone="warn" open={openMetric} onOpen={setOpenMetric} />
               <Stat label="Qayıb" value={summary.absentDays} metric="absent" tone="bad" open={openMetric} onOpen={setOpenMetric} />
               <Stat label="Natamam" value={summary.incompleteDays} metric="incomplete" tone="warn" open={openMetric} onOpen={setOpenMetric} />
@@ -593,7 +594,7 @@ function EmployeeProfile() {
               <Stat label="İcazə" value={summary.permissionDays} metric="permission" open={openMetric} onOpen={setOpenMetric} />
               {/* Hourly leave, in hours, beside «Saat» — never inside it. Hidden at zero, like Ezamiyyət. */}
               {(summary.hourlyLeaveHours ?? 0) > 0 && (
-                <Stat label="Saatlıq icazə" value={(summary.hourlyLeaveHours ?? 0).toFixed(1)} metric="hourlyLeave" open={openMetric} onOpen={setOpenMetric} />
+                <Stat label="Saatlıq icazə" value={formatNumber(summary.hourlyLeaveHours ?? 0, 1)} metric="hourlyLeave" open={openMetric} onOpen={setOpenMetric} />
               )}
               {/* Apart from leave: on Ezamiyyət the person WAS working, away from a poster.
                   Folded into the leave figure, a driver on a month-long route read as a month
@@ -747,17 +748,17 @@ function EmployeeProfile() {
                             AttendanceRecord here to edit, close or delete. Said on the row, with
                             where to go instead, because the buttons being absent explains nothing. */}
                         {r.isFieldDay && (
-                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--leaf-d)' }}>
+                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--ok-t)' }}>
                             📍 Səyyar iş günü — «Sahə ziyarətləri»ndən redaktə olunur
                           </div>
                         )}
                         {r.manualByName && (
-                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--amber)' }}>Əl ilə daxil edilib · {r.manualByName}</div>
+                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--warn-t)' }}>Əl ilə daxil edilib · {r.manualByName}</div>
                         )}
                         {/* The person fixed this day themselves — only possible where nobody else could;
                             the old times and the reason are kept on «Öz düzəlişləri». */}
                         {r.selfCorrected && (
-                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--clay)', fontWeight: 700 }}>
+                          <div style={{ fontSize: 11, marginTop: 2, color: 'var(--bad-t)', fontWeight: 700 }}>
                             Öz düzəlişi — işçi bu günü özü düzəldib
                           </div>
                         )}
@@ -765,7 +766,7 @@ function EmployeeProfile() {
                           <div style={{ fontSize: 11, marginTop: 2, color: 'var(--c600)' }}>📍 Ərazi çıxışı ilə bağlandı</div>
                         )}
                       </td>
-                      <td data-label="Status"><RecordBadge r={r} /></td>
+                      <td data-label="Status"><RecordBadge r={r} done={STATUS_MAP.OnTime.label} /></td>
                       <td className="mono" data-label="Giriş">{fmtTime(r.checkInAtUtc)}</td>
                       <td className="mono" data-label="Çıxış">
                         {fmtTime(r.checkOutAtUtc)}
@@ -925,7 +926,7 @@ function Stat({ label, value, metric, tone = 'info', open, onOpen }: {
   const zero = Number(value) === 0
   const quiet = (tone === 'warn' || tone === 'bad') && zero
   const stripe = quiet ? '' : tone === 'good' ? 'leaf' : tone === 'warn' ? 'amber' : tone === 'bad' ? 'clay' : 'slate'
-  const valueColor = quiet ? 'var(--c400)' : tone === 'warn' ? 'var(--amber)' : tone === 'bad' ? 'var(--clay)' : 'var(--c900)'
+  const valueColor = quiet ? 'var(--c400)' : tone === 'warn' ? 'var(--warn-t)' : tone === 'bad' ? 'var(--bad-t)' : 'var(--c900)'
   return (
     <div
       className={`stat-card ${stripe}`}
@@ -988,9 +989,9 @@ function dayDetail(d: EmployeeDay, metric: string): string {
   if (metric === 'late') return `Giriş ${ci} · ${d.lateMinutes} dəq gecikmə`
   if (metric === 'absent') return 'Giriş yoxdur'
   if (metric === 'incomplete') return `Giriş ${ci} · çıxış yoxdur`
-  if (metric === 'hours') return `${ci}–${co} · ${(d.workedMinutes / 60).toFixed(1)} saat`
+  if (metric === 'hours') return `${ci}–${co} · ${formatNumber(d.workedMinutes / 60, 1)} saat`
   if (metric === 'hourlyLeave')
-    return `${ci}–${co} · işlənib ${(d.workedMinutes / 60).toFixed(1)} saat · icazə ${((d.hourlyLeaveMinutes ?? 0) / 60).toFixed(1)} saat`
+    return `${ci}–${co} · işlənib ${formatNumber(d.workedMinutes / 60, 1)} saat · icazə ${formatNumber((d.hourlyLeaveMinutes ?? 0) / 60, 1)} saat`
   if (['leave', 'sick', 'unpaid', 'permission', 'trip', 'rest'].includes(metric))
     return leaveVisual(d.leaveType)?.label ?? (d.status === 'Permission' ? 'İcazə' : 'Məzuniyyət')
   return `${ci}–${co}`

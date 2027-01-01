@@ -106,17 +106,12 @@ export function fmtDateTime(iso: string): string {
 
 /** An instant → "DD.MM.YYYY HH:mm" in the company's timezone — the long form for audit-style lists. */
 export function fmtFullDateTime(iso: string): string {
-  return new Date(iso).toLocaleString('az-AZ', {
-    day: '2-digit', month: '2-digit', year: 'numeric',
-    hour: '2-digit', minute: '2-digit', timeZone: COMPANY_TZ,
-  })
+  return `${fmtDateOfInstant(iso)} ${toCompanyInputValue(iso).slice(11, 16)}`
 }
 
 /** An instant → "DD.MM.YYYY" in the company's timezone. Not the same as fmtDate: this one converts. */
 export function fmtDateOfInstant(iso: string): string {
-  return new Date(iso).toLocaleDateString('az-AZ', {
-    day: '2-digit', month: '2-digit', year: 'numeric', timeZone: COMPANY_TZ,
-  })
+  return fmtDate(toCompanyInputValue(iso).slice(0, 10))
 }
 
 // --- editing an instant ------------------------------------------------------------------------

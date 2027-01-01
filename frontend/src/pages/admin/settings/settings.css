@@ -17,6 +17,8 @@
 .set-row + .set-row { border-top: 1px solid var(--c100); }
 .set-row > .set-text { flex: 1; min-width: 0; }
 .set-row > .set-buttons { flex: none; }
+.set-row .seg { flex-wrap: nowrap; }
+.set-row .seg-btn { padding-inline: 12px; white-space: nowrap; }
 .set-version { color: var(--c600); font-size: 13px; font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
   .set-row:has(> .set-buttons) { flex-wrap: wrap; gap: 8px; }
@@ -46,7 +48,7 @@
 .set-pin-dialog { width: min(380px, 100%); outline: none; }
 .set-pin { margin-top: 4px; font-size: 18px; letter-spacing: .3em; }
 .set-error { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--r); background: var(--clay-bg); color: #9a3b22; font-size: 13px; line-height: 1.45; }
-.set-done { margin: 8px 0 0; color: var(--leaf-d); font-size: 13px; font-weight: 600; }
+.set-done { margin: 8px 0 0; color: var(--ok-t); font-size: 13px; font-weight: 600; }
 .set-done:empty { display: none; }
 .set-wait { padding: 16px 0; }
 

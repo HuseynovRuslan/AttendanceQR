@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { asShown } from '../admin/lang/useLanguage'
 
 /**
  * The pieces of the approval screens that know nothing about where their data comes from: Baku-time dates, how long
@@ -57,7 +58,7 @@ export function useSheet(onClose: () => void) {
     const focusable = () => el
       ? [...el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')]
       : []
-    const first = focusable().find((x) => x.getAttribute('aria-label') !== 'Bağla')
+    const first = focusable().find((x) => x.getAttribute('aria-label') !== asShown('Bağla'))
     ;(first ?? el)?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.stopPropagation(); close.current() }

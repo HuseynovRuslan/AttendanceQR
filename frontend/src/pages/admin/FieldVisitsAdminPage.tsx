@@ -30,9 +30,9 @@ import { matchesSearch } from '../../lib/searchFold'
 const BASE = basemap()
 
 const STATUS: Record<string, { label: string; bg: string; fg: string }> = {
-  Assigned: { label: 'Tapşırılıb', bg: 'var(--purple-bg)', fg: 'var(--purple)' },
-  CheckedIn: { label: 'Ərazidə', bg: 'var(--amber-bg)', fg: 'var(--amber)' },
-  Completed: { label: 'Tamamlandı', bg: 'var(--leaf-bg)', fg: 'var(--leaf-d)' },
+  Assigned: { label: 'Tapşırılıb', bg: 'var(--purple-bg)', fg: 'var(--violet-t)' },
+  CheckedIn: { label: 'Ərazidə', bg: 'var(--amber-bg)', fg: 'var(--warn-t)' },
+  Completed: { label: 'Tamamlandı', bg: 'var(--ok-bg)', fg: 'var(--ok-t)' },
   Cancelled: { label: 'Ləğv', bg: 'rgba(0,0,0,0.05)', fg: 'var(--c400)' },
 }
 
@@ -827,7 +827,7 @@ export function FieldVisitsAdminPage() {
       ) : filtered.length === 0 ? (
         <div className="card panel-empty">Bu filtrə uyğun ziyarət yoxdur.</div>
       ) : (
-        <div className="tbl-wrap tbl-cards">
+        <div className="tbl-wrap tbl-cards visits-table">
           <table>
             <thead>
               <tr>
@@ -852,13 +852,13 @@ export function FieldVisitsAdminPage() {
                     </td>
                     <td data-label="Status">
                       <span className="badge" style={{ background: st.bg, color: st.fg }}>{st.label}</span>
-                      {stuck && <div className="tag" style={{ marginTop: 4, background: 'var(--clay-bg)', color: 'var(--clay)' }}>çıxış edilməyib</div>}
+                      {stuck && <div className="tag" style={{ marginTop: 4, background: 'var(--clay-bg)', color: 'var(--bad-t)' }}>çıxış edilməyib</div>}
                     </td>
-                    <td data-label="Filial" style={{ maxWidth: 160 }}>
+                    <td data-label="Filial" className="wide-cell" style={{ maxWidth: 160 }}>
                       {/* The fact, next to the claim. «Hədəf» beside it is what the worker typed. */}
                       {v.locationName || <span className="muted">—</span>}
                     </td>
-                    <td data-label="Hədəf" style={{ maxWidth: 190 }}>
+                    <td data-label="Hədəf" className="wide-cell" style={{ maxWidth: 190 }}>
                       {(() => {
                         const t = targetText(v, sites)
                         return (
@@ -893,9 +893,9 @@ export function FieldVisitsAdminPage() {
                             className="tag"
                             style={
                               v.checklistDone === v.checklistTotal
-                                ? { background: 'var(--leaf-bg)', color: 'var(--leaf-d)' }
+                                ? { background: 'var(--ok-bg)', color: 'var(--ok-t)' }
                                 : v.status === 'Completed'
-                                  ? { background: 'var(--amber-bg)', color: 'var(--amber)' }
+                                  ? { background: 'var(--amber-bg)', color: 'var(--warn-t)' }
                                   : undefined
                             }
                           >
@@ -912,7 +912,7 @@ export function FieldVisitsAdminPage() {
                           {v.checkOutAtUtc ? <b>{fmtTime(v.checkOutAtUtc)}</b> : <span className="muted">{v.status === 'CheckedIn' ? 'davam edir' : '—'}</span>}
                           <div style={{ fontSize: 11, marginTop: 2, display: 'flex', gap: 8, alignItems: 'center' }}>
                             {v.checkInDistanceMeters != null && (
-                              <span style={{ color: far ? 'var(--clay)' : 'var(--leaf-d)' }}>
+                              <span style={{ color: far ? 'var(--bad-t)' : 'var(--ok-t)' }}>
                                 {far ? `⚠️ ${fmtDist(v.checkInDistanceMeters)} uzaq` : '✅ ərazidə'}
                               </span>
                             )}
@@ -938,8 +938,8 @@ export function FieldVisitsAdminPage() {
                           <span
                             className="tag"
                             style={
-                              d.level === 'stuck' ? { background: 'var(--clay-bg)', color: 'var(--clay)', fontWeight: 700 }
-                                : d.level === 'long' ? { background: 'var(--amber-bg)', color: 'var(--amber)', fontWeight: 700 }
+                              d.level === 'stuck' ? { background: 'var(--clay-bg)', color: 'var(--bad-t)', fontWeight: 700 }
+                                : d.level === 'long' ? { background: 'var(--amber-bg)', color: 'var(--warn-t)', fontWeight: 700 }
                                   : undefined
                             }
                             title={d.level === 'stuck' ? 'Bu qədər uzun ziyarət demək olar ki, unudulmuş çıxışdır'
@@ -974,9 +974,9 @@ export function FieldVisitsAdminPage() {
                               title={v.reviewNote ?? 'Verdikti dəyiş'}
                               onClick={() => void review(v, !v.reviewOk)}
                               style={{
-                                color: v.reviewOk ? '#15803D' : '#B91C1C',
-                                borderColor: v.reviewOk ? '#BBF7D0' : '#FECACA',
-                                background: v.reviewOk ? '#F0FDF4' : '#FEF2F2',
+                                color: v.reviewOk ? 'var(--ok-t)' : 'var(--bad-t)',
+                                borderColor: v.reviewOk ? 'var(--ok-line)' : 'var(--bad-line)',
+                                background: v.reviewOk ? 'var(--ok-bg)' : 'var(--bad-bg)',
                               }}
                             >
                               {v.reviewOk ? '✓ Həll olundu' : '✕ Həll olunmadı'}
@@ -1177,20 +1177,20 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
             had been on site since 06:58; the one number a director wants was the one number missing. */}
         {v.checkInAtUtc && (
           <div style={{
-            background: open ? '#F0FDF4' : '#F8FAFC',
-            border: `1px solid ${open ? '#BBF7D0' : '#E2E8F0'}`,
+            background: open ? 'var(--ok-bg)' : 'var(--c50)',
+            border: `1px solid ${open ? 'var(--ok-line)' : 'var(--c200)'}`,
             borderRadius: 12, padding: '11px 13px', marginBottom: 14,
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
               <span style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6,
                 fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 999,
-                background: open ? '#DCFCE7' : '#E2E8F0', color: open ? '#15803D' : '#475569',
+                background: open ? 'var(--ok-bg)' : 'var(--c200)', color: open ? 'var(--ok-t)' : 'var(--c600)',
               }}>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />
                 {open ? 'HAZIRDA ƏRAZİDƏDİR' : 'ZİYARƏT BİTİB'}
               </span>
-              <span style={{ fontSize: 12, fontWeight: 700, color: open ? '#B45309' : '#64748B' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: open ? 'var(--warn-t)' : 'var(--c500)' }}>
                 ⏱ {fmtTime(v.checkInAtUtc)}
                 {v.checkOutAtUtc ? ` → ${fmtTime(v.checkOutAtUtc)}` : ' – indiyədək'}
                 {mins != null ? ` · ${fmtMins(mins)}` : ''}
@@ -1237,7 +1237,7 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
           <div
             style={{
               display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', marginBottom: 12,
-              background: '#F8FAFC', border: '1px solid var(--c100)', borderRadius: 10,
+              background: 'var(--c50)', border: '1px solid var(--c100)', borderRadius: 10,
               fontSize: 12.5, color: 'var(--c600)',
             }}
           >
@@ -1299,9 +1299,9 @@ function DetailOverlay({ v, sites, checklist, workPhoto, onOpenPhoto, onClose, o
             style={{
               display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', marginBottom: 12,
               borderRadius: 10, fontSize: 13,
-              background: v.reviewOk ? '#F0FDF4' : '#FEF2F2',
-              border: `1px solid ${v.reviewOk ? '#BBF7D0' : '#FECACA'}`,
-              color: v.reviewOk ? '#15803D' : '#B91C1C',
+              background: v.reviewOk ? 'var(--ok-bg)' : 'var(--bad-bg)',
+              border: `1px solid ${v.reviewOk ? 'var(--ok-line)' : 'var(--bad-line)'}`,
+              color: v.reviewOk ? 'var(--ok-t)' : 'var(--bad-t)',
             }}
           >
             <b>{v.reviewOk ? '✓ Həll olundu' : '✕ Həll olunmadı'}</b>
@@ -1361,7 +1361,7 @@ function WorkEvidence({ v, checklist, workPhoto, onOpenPhoto }: {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
               {checklist.map((i) => (
                 <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-                  <span style={{ color: i.isDone ? 'var(--leaf-d)' : 'var(--c400)' }}>{i.isDone ? '☑' : '☐'}</span>
+                  <span style={{ color: i.isDone ? 'var(--ok-t)' : 'var(--c400)' }}>{i.isDone ? '☑' : '☐'}</span>
                   {/* No strikethrough: struck text reads as "done" and would invert the meaning. */}
                   <span style={{ color: i.isDone ? 'var(--c900)' : 'var(--c500)' }}>{i.label}</span>
                   {i.doneAtUtc && (

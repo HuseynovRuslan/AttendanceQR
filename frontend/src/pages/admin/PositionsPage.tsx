@@ -245,7 +245,7 @@ export function PositionsPage() {
                     onClick={() => { setEditing(row.id); setEditName(row.name); setErr(null) }}
                     style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
                   >
-                    <div style={{ fontWeight: 700, color: 'var(--c900)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div style={{ fontWeight: 700, color: 'var(--c900)', overflowWrap: 'anywhere' }}>
                       {row.name}
                     </div>
                     <div className="muted" style={{ fontSize: 12 }}>{row.count} işçi</div>

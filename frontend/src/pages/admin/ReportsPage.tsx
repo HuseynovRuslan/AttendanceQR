@@ -93,7 +93,7 @@ export function ReportsPage() {
           </button>
           <button className="btn" onClick={onExport} disabled={exporting || !report}>
             <IconDownload />
-            {exporting ? 'Hazırlanır…' : 'Excel export'}
+            {exporting ? 'Hazırlanır…' : 'Excel-ə çıxar'}
           </button>
         </div>
       </div>

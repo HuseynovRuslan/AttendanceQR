@@ -112,9 +112,9 @@ export function exitCheckView(
 
 /** The admin theme's colours for each tone (theme.css tokens). */
 export const EXIT_TONE_STYLE: Record<ExitCheckTone, { background: string; color: string }> = {
-  ok: { background: 'var(--leaf-bg)', color: 'var(--leaf-d)' },
-  flag: { background: 'var(--clay-bg, #FDECEA)', color: 'var(--clay, #B91C1C)' },
-  missing: { background: 'var(--amber-bg)', color: 'var(--amber)' },
+  ok: { background: 'var(--ok-bg, var(--leaf-bg))', color: 'var(--ok-t, var(--leaf-d))' },
+  flag: { background: 'var(--clay-bg, #FDECEA)', color: 'var(--bad-t, var(--clay, #B91C1C))' },
+  missing: { background: 'var(--amber-bg)', color: 'var(--warn-t, var(--amber))' },
   muted: { background: 'var(--c100)', color: 'var(--c500)' },
   pending: { background: 'var(--c100)', color: 'var(--c500)' },
 }

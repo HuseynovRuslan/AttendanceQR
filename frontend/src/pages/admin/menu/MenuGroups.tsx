@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom'
 import { IconChevronDown } from '../../../components/icons'
 import { MenuFlyout } from './MenuFlyout'
 import { useFlyout, type Flyout, type HoverGroups } from './menuHover'
-import type { MenuPrefs } from './menuPrefs'
+import type { PanelPrefs } from '../panelPrefs'
 
 type Icon = ComponentType<SVGProps<SVGSVGElement>>
 export interface MenuLink { to: string; label: string; Icon: Icon }
@@ -19,7 +19,7 @@ interface Props {
   counts: Counts
   isNarrow: boolean
   folded: string[]
-  update: (change: Partial<MenuPrefs>) => void
+  update: (change: Partial<PanelPrefs>) => void
   hover: HoverGroups
 }
 

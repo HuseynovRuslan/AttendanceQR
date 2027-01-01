@@ -124,3 +124,15 @@
   src: url('/fonts/onest-latin.woff2') format('woff2');
   unicode-range: U+D, U+20-7E, U+A0-A3, U+A5, U+A7-AB, U+AE-B4, U+B6-FF, U+131, U+152-153, U+1D5-1D8, U+1DB-1DC, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-309, U+323, U+329, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2009, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212;
 }
+
+/*
+ * The signs of the panel. Its pages write a camera, a map or a warning as an emoji, which every system draws in its own
+ * colours. Here the same characters are Lucide's line icons (ISC, /fonts/panel-signs-LICENSE.txt), in the colour of the
+ * words beside them. Made by scripts/panel-signs.py; an emoji that is not in it looks as before.
+ */
+@font-face {
+  font-family: 'Panel Signs';
+  font-display: swap;
+  src: url('/fonts/panel-signs.woff2') format('woff2');
+  unicode-range: U+2190-2193, U+23F1, U+23F3, U+2600, U+2610-2611, U+26A0, U+26F6, U+26A1, U+2705, U+270B, U+2713, U+2715-2716, U+27A1, U+2B50, U+F8FF, U+FE0F, U+FF0B, U+1F319, U+1F382, U+1F389, U+1F3AD, U+1F3AF, U+1F3C6, U+1F3E2, U+1F441, U+1F464-1F465, U+1F4C4-1F4C5, U+1F4CB, U+1F4CD, U+1F4DE, U+1F4E1, U+1F4E3, U+1F4E5, U+1F4F4-1F4F5, U+1F4F7-1F4F8, U+1F504, U+1F50D, U+1F512, U+1F514, U+1F552, U+1F5BC, U+1F5D1, U+1F5D3, U+1F5FA, U+1F64B, U+1F6AA, U+1F6B6, U+1F916;
+}

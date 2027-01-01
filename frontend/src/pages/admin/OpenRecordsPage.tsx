@@ -186,10 +186,10 @@ export function OpenRecordsPage() {
       )}
 
       {count > 0 && (
-        <div className="card card-pad" style={{ marginBottom: 14, borderColor: '#fde68a', background: '#fffbeb' }}>
+        <div className="card card-pad" style={{ marginBottom: 14, borderColor: 'var(--warn-line)', background: 'var(--warn-bg)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ flex: 1, minWidth: 220 }}>
-              <div style={{ fontWeight: 700, color: '#92400e' }}>
+              <div style={{ fontWeight: 700, color: 'var(--warn-t)' }}>
                 ⚠️ {count} gün çıxış gözləyir
               </div>
               <div style={{ fontSize: 13, color: 'var(--c600)', marginTop: 2 }}>
@@ -262,7 +262,7 @@ export function OpenRecordsPage() {
                     <EmployeeLink id={e.id} name={e.name} />
                   </span>
                   <span className="muted" style={{ fontSize: 12 }}>{e.location}</span>
-                  <span style={{ fontWeight: 800, color: 'var(--clay)', fontSize: 14 }}>{e.n} gün</span>
+                  <span style={{ fontWeight: 800, color: 'var(--bad-t)', fontSize: 14 }}>{e.n} gün</span>
                 </div>
               ))}
             </div>
@@ -311,8 +311,8 @@ export function OpenRecordsPage() {
                   <div className="muted" style={{ fontSize: 12 }}>{r.locationName}</div>
                 </td>
                 <td data-label="Tarix" className="mono">{fmtDate(r.attendanceDate)}</td>
-                <td data-label="Giriş" className="mono" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <IconClock /> {fmtTime(r.checkInAtUtc)}
+                <td data-label="Giriş" className="mono">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><IconClock /> {fmtTime(r.checkInAtUtc)}</span>
                 </td>
                 <td>
                   <input
@@ -335,7 +335,7 @@ export function OpenRecordsPage() {
                 <td data-label="">
                   {canClose(r) && mayCorrect ? (
                     <button
-                      className="btn btn-primary btn-sm"
+                      className="btn btn-sm btn-go"
                       disabled={busyId === r.recordId || !timeFor(r)}
                       title={!timeFor(r) ? 'Əvvəlcə çıxış vaxtını yazın' : undefined}
                       onClick={() => close(r)}

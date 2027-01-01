@@ -153,7 +153,7 @@ export function NewEmployeeRequestSheet({ branch, onClose, onSent }: {
             </label>
           </div>
           {problem && (
-            <p className="apx-lock" role="alert" style={{ margin: 0, background: 'var(--clay-bg)', color: '#6E2A18' }}>
+            <p className="apx-lock" role="alert" style={{ margin: 0, background: 'var(--clay-bg)', color: 'var(--warn-t)' }}>
               <IconAlert aria-hidden /> {problem}
             </p>
           )}

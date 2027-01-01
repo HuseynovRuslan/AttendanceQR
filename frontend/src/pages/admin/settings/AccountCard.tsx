@@ -20,7 +20,7 @@ export function AccountCard({ role, access, isVisiting }: { role: Role | null; a
       <div className="set-hint">{[panelRoleName(role, access), displayName].filter(Boolean).join(' · ')}</div>
       <div className="set-buttons set-account-buttons">
         {!isVisiting && <button type="button" className="btn" onClick={() => { setIsPinChanged(false); setIsChangingPin(true) }}><IconKey /> PIN-i dəyiş</button>}
-        <button type="button" className="btn" onClick={logout}><IconLogout /> Çıxış</button>
+        <button type="button" className="btn" data-words="Hesabdan çıxış" onClick={logout}><IconLogout />Çıxış</button>
       </div>
       {isVisiting && <p className="set-hint">Dəstək girişində PIN və bildirişlər dəyişdirilmir.</p>}
       <p role="status" className="set-done">{isPinChanged && 'PIN-iniz dəyişdirildi'}</p>

@@ -86,13 +86,13 @@ export function PinResetsPage() {
             <div
               key={r.requestId}
               className="card card-pad"
-              style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, background: '#E7F6EC', borderColor: '#8BD3A5' }}
+              style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, background: 'var(--ok-bg)', borderColor: 'var(--ok-line)' }}
             >
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 700, color: 'var(--c900)' }}>{r.employeeName}</div>
                 <div style={{ fontSize: 13, color: 'var(--c600)', marginTop: 4 }}>
                   Yeni müvəqqəti PIN:{' '}
-                  <b style={{ fontSize: 22, letterSpacing: 3, color: '#1B7F3B' }}>{r.tempPin}</b>
+                  <b style={{ fontSize: 22, letterSpacing: 3, color: 'var(--ok-t)' }}>{r.tempPin}</b>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--c500)', marginTop: 2 }}>
                   İşçiyə deyin — bununla daxil olub öz PIN-ini təyin edəcək.

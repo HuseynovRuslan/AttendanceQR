@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NotificationPreferences } from '../../../api/notificationCenter'
 import type { MyAccess } from '../../../api/me'
 import { canOpen, pagesAfterSwitch } from '../../../lib/panelAccess'
-import { readMenuPrefs, updateMenuPrefs } from '../menu/menuPrefs'
+import { readPanelPrefs, updatePanelPrefs } from '../panelPrefs'
 import { SettingsPage } from './SettingsPage'
 
 const now = vi.hoisted(() => ({
@@ -69,12 +69,12 @@ describe('«Ayarlar»', () => {
     await screen.findByText('İşçi gəldi')
   })
 
-  it('narrows the menu by the same choice as the button over the page', async () => {
+  it('narrows the menu by the same choice as the button in the menu', async () => {
     show()
     const narrow = screen.getByRole('switch', { name: /Yığcam menyu/ })
     fireEvent.click(narrow)
-    expect(readMenuPrefs().narrow).toBe(true)
-    updateMenuPrefs({ narrow: false })
+    expect(readPanelPrefs().narrow).toBe(true)
+    updatePanelPrefs({ narrow: false })
     await waitFor(() => expect(narrow.getAttribute('aria-checked')).toBe('false'))
   })
 
@@ -231,5 +231,32 @@ describe('changing the PIN', () => {
     fireEvent.submit(screen.getByRole('dialog'))
     expect((await screen.findByRole('alert')).textContent).toBe('Cari PIN yanlışdır — 3 cəhdiniz qaldı')
     expect(now.saveToken).not.toHaveBeenCalled()
+  })
+})
+
+describe('«Panelin görünüşü»', () => {
+  const choose = (question: string, answer: string) => fireEvent.click(within(screen.getByRole('group', { name: question })).getByRole('button', { name: answer }))
+  const chosen = (question: string) => within(screen.getByRole('group', { name: question })).getAllByRole('button').filter((button) => button.getAttribute('aria-pressed') === 'true').map((button) => button.textContent)
+
+  it('starts light and in Azerbaijani, as the panel has always been', async () => {
+    show()
+    expect([chosen('Dil'), chosen('Rəng')]).toEqual([['Azərbaycanca'], ['İşıqlı']])
+    await screen.findByText('İşçi gəldi')
+  })
+
+  it('keeps the language and the colour in this browser, and one choice does not undo the other', async () => {
+    show()
+    choose('Dil', 'Русский')
+    choose('Rəng', 'Tünd')
+    expect(readPanelPrefs()).toMatchObject({ lang: 'ru', theme: 'dark', narrow: false })
+    expect([chosen('Dil'), chosen('Rəng')]).toEqual([['Русский'], ['Tünd']])
+    await screen.findByText('İşçi gəldi')
+  })
+
+  it('goes back to the usual look when the browser holds a value nobody knows', async () => {
+    localStorage.setItem('qrlog.panel', '{"theme":"pink","lang":"xx"}')
+    show()
+    expect([chosen('Dil'), chosen('Rəng')]).toEqual([['Azərbaycanca'], ['İşıqlı']])
+    await screen.findByText('İşçi gəldi')
   })
 })

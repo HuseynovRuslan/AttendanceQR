@@ -109,7 +109,7 @@ describe("the panel's typeface", () => {
     const named = own.filter((path) => /font-?family:[^;,]*(Manrope|Inter\b|Onest)/i.test(readFileSync(path, 'utf8')))
     expect(named.map((path) => path.slice(ROOT.length).replace(/\\/g, '/'))).toEqual([])
     expect(readFileSync(join(ROOT, 'src/theme.css'), 'utf8')).toContain("--app-font:'Manrope',sans-serif")
-    expect(readFileSync(join(ROOT, 'src/pages/admin/menu/menu.css'), 'utf8')).toContain("--app-font: 'Onest', sans-serif")
+    expect(readFileSync(join(ROOT, 'src/pages/admin/menu/menu.css'), 'utf8')).toContain("--app-font: 'Onest', 'Panel Signs', sans-serif")
   })
 
   it('is never heavier than 700', () => {

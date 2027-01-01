@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../../auth/AuthContext'
-import { fmtLongDateOfInstant } from '../../lib/format'
+import { fmtDayMonth, fmtLongDateOfInstant } from '../../lib/format'
 import { asAnswer } from '../../lib/asAnswer'
 import { useEscape } from '../../lib/useEscape'
 import { companyDate } from '../../lib/att'
@@ -31,7 +31,7 @@ function dueInfo(due: string | null): { label: string; tone: 'today' | 'over' | 
   if (due < today) return { label: 'Gecikib', tone: 'over' }
   if (due === today) return { label: 'Bu gün', tone: 'today' }
   if (due === tmrw) return { label: 'Sabah', tone: 'soon' }
-  return { label: new Date(due + 'T00:00:00').toLocaleDateString('az-AZ', { day: 'numeric', month: 'short' }), tone: 'future' }
+  return { label: fmtDayMonth(due), tone: 'future' }
 }
 
 const initialsOf = (name: string) =>

@@ -180,17 +180,19 @@ export function BulkInvitePage({ onImported }: { onImported?: () => void }) {
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         {/* How each new account gets its first PIN. */}
         <label className="form-label">Necə əlavə olunsun?</label>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+        <div className="seg" role="group" aria-label="Necə əlavə olunsun?" style={{ marginBottom: 14 }}>
           <button
             type="button"
-            className={`btn ${mode === 'pin' ? 'btn-primary' : ''}`}
+            className="seg-btn"
+            aria-pressed={mode === 'pin'}
             onClick={() => setMode('pin')}
           >
             Müvəqqəti PIN
           </button>
           <button
             type="button"
-            className={`btn ${mode === 'link' ? 'btn-primary' : ''}`}
+            className="seg-btn"
+            aria-pressed={mode === 'link'}
             onClick={() => setMode('link')}
           >
             Aktivləşdirmə linki
@@ -224,7 +226,7 @@ export function BulkInvitePage({ onImported }: { onImported?: () => void }) {
           <button type="button" className="btn btn-sm" onClick={() => void downloadXlsxTemplate()}>
             📥 Excel şablonu yüklə
           </button>
-          <label className="btn" style={{ cursor: importing ? 'default' : 'pointer' }}>
+          <label className="btn btn-sm" style={{ cursor: importing ? 'default' : 'pointer' }}>
             {importing ? 'Oxunur…' : '📄 Excel / CSV faylı seç'}
             <input
               type="file"
@@ -362,7 +364,7 @@ export function BulkInvitePage({ onImported }: { onImported?: () => void }) {
 
           {failed.length > 0 && (
             <section>
-              <h2 style={{ fontSize: 15, fontWeight: 800, color: '#991b1b', marginBottom: 8 }}>
+              <h2 style={{ fontSize: 15, fontWeight: 800, color: 'var(--bad-t)', marginBottom: 8 }}>
                 Keçməyən sətirlər ({failed.length})
               </h2>
               <div className="tbl-wrap tbl-cards">
@@ -372,7 +374,7 @@ export function BulkInvitePage({ onImported }: { onImported?: () => void }) {
                     {failed.map((f, i) => (
                       <tr key={`${f.fullName}-${i}`}>
                         <td>{f.fullName || <span className="muted">(ad yoxdur)</span>}</td>
-                        <td style={{ color: '#b91c1c' }}>{ERROR_AZ[f.error] ?? f.error}</td>
+                        <td style={{ color: 'var(--bad-t)' }}>{ERROR_AZ[f.error] ?? f.error}</td>
                       </tr>
                     ))}
                   </tbody>

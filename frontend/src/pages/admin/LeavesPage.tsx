@@ -81,8 +81,8 @@ export function LeavesPage() {
     <div>
       <div className="fb" style={{ marginBottom: 16, background: 'var(--c50, #f6f8f4)', color: 'var(--c500)' }}>
         <span>
-          Bu aralıqdakı günlərdə işçi <b>"Qayıb"</b> sayılmır və maaşdan tutulmur. Hər növ öz adı ilə
-          görünür: <b>İstirahət</b> tabeldə <b>İs</b> (həftəlik istirahət isə H), <b>Məzuniyyət</b> M,
+          Bu aralıqdakı günlərdə işçi <b>«Qayıb»</b> sayılmır. Maaşdan yalnız ödənişsiz məzuniyyət günləri çıxılır.
+          Hər növ öz adı ilə görünür: <b>İstirahət</b> tabeldə <b>İs</b> (həftəlik istirahət isə H), <b>Məzuniyyət</b> M,{' '}
           <b>Xəstəlik</b> X, <b>Ödənişsiz</b> ÖM, <b>Ezamiyyət</b> Ez, <b>İcazə</b> İC. Həmin gündə
           giriş edilsə, gün yenə normal işlənmiş kimi sayılır.
         </span>

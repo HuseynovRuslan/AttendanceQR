@@ -13,6 +13,30 @@ export function SettingRow({ title, hint, children }: { title: ReactNode; hint?:
   )
 }
 
+interface ChoiceProps<T extends string> {
+  title: string
+  hint?: string
+  options: readonly T[]
+  names: Record<T, string>
+  value: T
+  onChange: (value: T) => void
+}
+
+/** One of a few, all of them in sight. */
+export function Choice<T extends string>({ title, hint, options, names, value, onChange }: ChoiceProps<T>) {
+  return (
+    <SettingRow title={title} hint={hint}>
+      <div className="seg" role="group" aria-label={title}>
+        {options.map((option) => (
+          <button key={option} type="button" className="seg-btn" aria-pressed={option === value} onClick={() => onChange(option)}>
+            {names[option]}
+          </button>
+        ))}
+      </div>
+    </SettingRow>
+  )
+}
+
 interface ToggleProps {
   label: string
   hint?: string

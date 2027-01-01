@@ -5,12 +5,34 @@
 
 /* ── Text that can be read: two greys and the colours of words on a tint, each at least 4.5 : 1 ───────────────────── */
 body.panel-font :is(.content, .acc-modal, .panel-drawer, .bell-panel) { --c400: #6B6C6C; --c500: #5E5F5F; }
-body.panel-font :is(.b-late, .fb-warn, .att-t-amber, .tbl-note, .live-late, .acc-badge.sys, .eq-flag, .emp-sev-mid, .emp-note-amber, .sp-hint) { color: #9A5B0F; }
-body.panel-font :is(.b-absent, .b-nodevice, .fb-err, .att-t-clay, .emp-sev-high, .dash-pri.hot) { color: #A8432A; }
-body.panel-font :is(.b-sick, .fb-info, .att-t-blue, .pill-info, .acc-badge.role, .emp-note-blue) { color: #1D4ED8; }
-body.panel-font :is(.b-leave, .att-t-purple, .acc-badge.lock) { color: #6D28D9; }
-body.panel-font :is(.b-trip, .att-t-teal, .acc-badge.area, .sp-tag-leave) { color: #0F766E; }
-body.panel-font .apx-embed { --apx-wait: #9A5B0F; --apx-bad: #A8432A; }
+body.panel-font :is(.b-late, .fb-warn, .att-t-amber, .tbl-note, .live-late, .acc-badge.sys, .eq-flag, .emp-sev-mid, .emp-note-amber, .sp-hint) { color: var(--warn-t); }
+body.panel-font :is(.b-absent, .b-nodevice, .fb-err, .att-t-clay, .emp-sev-high, .dash-pri.hot) { color: var(--bad-t); }
+body.panel-font :is(.b-sick, .fb-info, .att-t-blue, .pill-info, .acc-badge.role, .emp-note-blue) { color: var(--info-t); }
+body.panel-font :is(.b-leave, .att-t-purple, .acc-badge.lock) { color: var(--violet-t); }
+body.panel-font :is(.b-trip, .att-t-teal, .acc-badge.area) { color: var(--teal-t); }
+body.panel-font .apx-embed { --apx-wait: var(--warn-t); --apx-bad: var(--bad-t); --apx-ok: var(--ok-t); --apx-ok-bg: var(--ok-bg); }
+
+/* ── «Good» is green, whatever the company's own colour is ────────────────────────────────────────
+   The company's colour is for what can be pressed or is chosen. With a crimson one, «done» looked like «failed». */
+body.panel-font :is(.b-present, .b-device, .fb-ok, .att-t-leaf, .dash-pri.ok, .dash-attn-ok) { background: var(--ok-bg); color: var(--ok-t); }
+body.panel-font :is(.emp-note-leaf, .dash-perf-f.ok, .photo-audit-done, .lux-spark-delta .up, .tb-total-work) { color: var(--ok-t); }
+/* The bright red, amber, blue and teal are for dots and tints: a word needs the darker one to be read. */
+body.panel-font :is(.btn-ghost-danger, .btn-outline-danger, .dash-perf-f.bad, .tdx-due.over, .tb-absent, .tb-total-absent, .tb-weekly-short) { color: var(--bad-t); }
+body.panel-font .tb-perm { color: var(--warn-t); }
+body.panel-font .tb-trip { color: var(--teal-t); }
+body.panel-font .tdx-who { color: var(--info-t); }
+body.panel-font .nav-badge { color: #F87171; }
+body.panel-font .pill-ok { border-color: var(--ok-line); background: var(--ok-bg); color: var(--ok-t); }
+body.panel-font .pill-info { color: var(--info-t); }
+body.panel-font .dash-perf-k i.ok { background: var(--ok-t); }
+/* The state of a day, in the colours of dayTones.ts. */
+body.panel-font .st-in { background: var(--blue-bg); color: var(--info-t); }
+body.panel-font .st-allowed { background: var(--amber-bg); color: var(--warn-t); }
+body.panel-font .st-away { background: var(--purple-bg); color: var(--violet-t); }
+body.panel-font :is(.sp-chip.sp-leave, .sp-tag-leave) { border-color: color-mix(in srgb, var(--violet-t) 25%, transparent); background: var(--purple-bg); color: var(--violet-t); }
+body.panel-font .st-rest { background: var(--c100); color: var(--c600); }
+body.panel-font .att-worked.live { color: var(--info-t); }
+body.panel-font .sp-times::before { background: var(--blue); }
 
 /* White words on the green button. A company with a colour of its own (branding/accent.ts) keeps that colour. */
 html:not([style*="--on-leaf"]) body.panel-font :is(.btn-primary, .tdx-add-btn, .emp-bar-n) { border-color: var(--leaf-d); background: var(--leaf-d); color: #fff; }
@@ -24,7 +46,8 @@ body.panel-font .dash-attn-d { white-space: normal; }
 body.panel-font :is(.badge, .pill, .acc-badge, .apx-st, .emp-sev, .dash-pri, .dash-attn-b) { padding-block: 3px; font-size: 12px; font-weight: 600; line-height: 1.35; }
 
 /* ── Titles ───────────────────────────────────────────────────────────────────────────────────── */
-body.panel-font :is(.att-title, .lux-title, .tdx-title, .tb-title) { font-size: 22px; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
+body.panel-font .tb-title { font-size: 16px; font-weight: 700; }
+body.panel-font :is(.att-title, .lux-title, .tdx-title) { font-size: 22px; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
 body.panel-font :is(.att-sub, .lux-sub, .tdx-date) { font-size: 13px; }
 body.panel-font :is(.card-title, .att-tbar-t, .att-stats-t, .dash-attn-t, .lux-panel-h > span:first-child, .apx-panel-h h2, .hrs-ph-t) { font-size: 15px; font-weight: 700; }
 
@@ -32,13 +55,15 @@ body.panel-font :is(.card-title, .att-tbar-t, .att-stats-t, .dash-attn-t, .lux-p
 body.panel-font .content { --r-lg: 16px; }
 body.panel-font :is(.att-filters, .att-table, .att-minor, .att-kpi, .emp-kpi, .emp-panel, .lux-hero, .hrs-cat, .eq-head, .hl-stats, .apx-panel, .apx-strip, .tb-scroll, .tdx-list, .tdx-empty) { border-radius: 16px; }
 
+body.panel-font .apx-list > li:last-child > .apx-item { border-radius: 0 0 16px 16px; }
+
 /* ── Tables ───────────────────────────────────────────────────────────────────────────────────── */
 body.panel-font { --row-hover: var(--c50); }
 body.panel-font :is(.tbl-wrap th, table.tbl th, .hrs-tbl th, .hrs-lh, .apx-table th, .apx-diff th) { color: var(--c500); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 body.panel-font :is(.tbl-wrap td, table.tbl td, .apx-table td) { border-bottom-color: var(--c100); }
 body.panel-font .tbl-wrap tbody tr.is-picked td { background: color-mix(in srgb, var(--leaf) 9%, transparent); }
 /* Red on every row shouts louder than the row itself. */
-body.panel-font .tbl-wrap td .btn-danger { border-color: transparent; background: transparent; color: #A8432A; }
+body.panel-font .tbl-wrap td .btn-danger { border-color: transparent; background: transparent; color: var(--bad-t); }
 body.panel-font .tbl-wrap td .btn-link { white-space: nowrap; }
 body.panel-font .tbl-wrap td .btn-danger:hover { background: var(--clay-bg); }
 
@@ -47,8 +72,40 @@ body.panel-font :is(.seg, .att-seg, .hrs-seg, .acc-tabs, .apx-seg, .eq-view) { g
 body.panel-font .eq-view { overflow: visible; }
 body.panel-font :is(.seg-btn, .att-seg button, .hrs-seg button, .acc-tab, .apx-seg button, .eq-view button) { border: 0; border-radius: 9px; background: transparent; color: var(--c600); font-size: 13px; font-weight: 600; }
 body.panel-font :is(.seg-btn, .att-seg button, .hrs-seg button, .acc-tab, .apx-seg button, .eq-view button):hover { color: var(--c900); }
-body.panel-font :is(.seg-btn[aria-pressed="true"], .att-seg button.on, .hrs-seg button[aria-pressed="true"], .acc-tab.on, .apx-seg button[aria-selected="true"], .eq-view button.active) { background: var(--white); color: var(--c900); box-shadow: var(--sh-sm); }
+body.panel-font :is(.seg-btn[aria-pressed="true"], .att-seg button.on, .hrs-seg button[aria-pressed="true"], .acc-tab.on, .apx-seg button[aria-selected="true"], .eq-view button.active) { background: var(--chosen-bg, var(--white)); color: var(--c900); box-shadow: var(--sh-sm); }
 body.panel-font .chip:not(.active):hover { border-color: var(--c300); background: var(--c50); }
+/* A button that stays pressed looks like a chosen filter. */
+body.panel-font :is(.att-tool.on, .acc-chip.on) { border-color: var(--c900); background: var(--c900); color: var(--white); }
+
+/* ── Figures: a dot before the word says what colour the number belongs to ────────────────────── */
+body.panel-font :is(.lux-pill, .stat-card)::before { content: none; }
+body.panel-font .lux-pill { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; }
+body.panel-font .lux-pill-l { display: flex; align-items: baseline; }
+body.panel-font :is(.lux-pill, .stat-card).blue { --tone: var(--blue); }
+body.panel-font :is(.lux-pill, .stat-card).leaf { --tone: var(--ok-t); }
+body.panel-font :is(.lux-pill, .stat-card).clay { --tone: var(--clay); }
+body.panel-font :is(.lux-pill, .stat-card).amber { --tone: var(--amber); }
+body.panel-font :is(.lux-pill, .stat-card).purple { --tone: var(--purple); }
+body.panel-font :is(.lux-pill, .stat-card).teal { --tone: var(--teal); }
+body.panel-font :is(.lux-pill, .stat-card).slate { --tone: var(--c400); }
+body.panel-font :is(.lux-pill, .stat-card):is(.blue, .leaf, .clay, .amber, .purple, .teal, .slate) :is(.lux-pill-l, .stat-lbl)::before { content: ''; flex: none; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--tone); vertical-align: 1px; }
+
+/* ── Buttons: one loud button on a page ───────────────────────────────────────────────────────── */
+body.panel-font .btn-primary:disabled { opacity: 1; border-color: var(--c200); background: var(--c100); color: var(--c400); }
+body.panel-font .btn-go svg { color: var(--ok-t); }
+body.panel-font .btn-go:hover:not(:disabled) { border-color: var(--ok-line); background: var(--ok-bg); }
+body.panel-font .content .btn-sm.btn-danger:not([type="submit"]) { border-color: var(--c200); background: var(--white); color: var(--bad-t); }
+body.panel-font .content .btn-sm.btn-danger:not([type="submit"]):hover { border-color: var(--bad-line); background: var(--clay-bg); }
+/* Three or more buttons in every row: each keeps its place, and its frame comes with the mouse. */
+body.panel-font .tbl-wrap td:has(.btn ~ .btn ~ .btn) .btn:not(.btn-primary) { border-color: transparent; background: transparent; box-shadow: none; }
+body.panel-font .tbl-wrap td:has(.btn ~ .btn ~ .btn) .btn:not(.btn-primary):hover:not(:disabled) { border-color: var(--c200); background: var(--white); }
+
+/* ── Boxes to tick, and a line that unfolds ───────────────────────────────────────────────────── */
+body.panel-font :is(.content, .acc-modal, .acc-drawer, .sp-drawer) input:is([type="checkbox"], [type="radio"]) { width: 16px; height: 16px; accent-color: var(--leaf-d); }
+body.panel-font .content details:not([class]) > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; }
+body.panel-font .content details:not([class]) > summary::-webkit-details-marker { display: none; }
+body.panel-font .content details:not([class]) > summary::after { content: ''; width: 14px; height: 14px; background: var(--chevron) center / 14px no-repeat; }
+body.panel-font .content details[open]:not([class]) > summary::after { transform: rotate(180deg); }
 
 /* ── Drawers and dialogs ──────────────────────────────────────────────────────────────────────── */
 body.panel-font :is(.acc-backdrop, .acc-modal-backdrop, .eq-backdrop, .sp-overlay, .apx-sheet-back, .apx-modal-back) { background: rgba(24, 25, 26, .45); }
@@ -73,6 +130,68 @@ body.panel-font .eq-card::after { color: var(--leaf-d); }
 body.panel-font .eq-tile:not(.active):hover { border-color: var(--c200); }
 body.panel-font .eq-search:focus { border-color: var(--leaf); box-shadow: 0 0 0 3px color-mix(in srgb, var(--leaf) 18%, transparent); }
 body.panel-font .eq-group-n { background: var(--c100); color: var(--c600); }
+body.panel-font .eq-av:is(.t0, .t1, .t2, .t3, .t4) { border: 0; border-radius: 50%; background: var(--leaf-bg); color: var(--leaf-d); }
+
+/* ── A branch is written as the company wrote it, not in capitals ─────────────────────────────── */
+body.panel-font :is(.tbl-group td, .eq-group-h, .eq-group-t) { letter-spacing: 0; text-transform: none; }
+body.panel-font .tbl-group td { font-size: 12.5px; font-weight: 700; }
+
+/* ── No holes on the dashboard: two cards side by side end on one line ────────────────────────── */
+body.panel-font .lux-bottom { align-items: stretch; }
+body.panel-font .dash-perf-c { flex: 1; }
+body.panel-font .dash-perf-i { justify-content: space-between; }
+body.panel-font .apx-role-operator { background: var(--c100); color: var(--c700); }
+}
+
+/* ── Rows that broke in two, and holes ────────────────────────────────────────────────────────── */
+@media screen and (min-width: 681px) {
+/* A time, a date, a sum and a pair of coordinates stay in one piece. */
+body.panel-font .tbl-wrap:not(.tbl-dense) td.mono { white-space: nowrap; }
+body.panel-font .tbl-wrap :is(th, td).num { padding-inline: 8px; }
+body.panel-font .tbl-wrap td svg { flex: none; }
+body.panel-font .tb-controls > select.inp { width: 260px; }
+body.panel-font .wide-cell { min-width: 150px; }
+/* A wide table scrolls inside its card; the card itself never grows past the window. */
+body.panel-font .content .card { min-width: 0; }
+body.panel-font .own-table.tbl-wrap:not(.tbl-dense) td.mono.wide-cell, body.panel-font .own-table.tbl-wrap:not(.tbl-dense) td.mono:has(.keep) { white-space: normal; }
+body.panel-font .keep { white-space: nowrap; }
+@media (min-width: 721px) { body.panel-font .visits-table td:last-child > div { min-width: 184px; } }
+body.panel-font :is(.tag, .pill) { white-space: nowrap; }
+/* A switch is as wide as its words. */
+body.panel-font :is(.seg, .acc-tabs, .apx-seg) { width: fit-content; max-width: 100%; }
+body.panel-font .seg-btn { padding-inline: 16px; }
+@media (min-width: 721px) { body.panel-font .seg-btn { white-space: nowrap; } }
+body.panel-font .att-minor:has(.att-more.open) .att-minor-i { flex: 0 0 150px; }
+body.panel-font .eq-tile { flex-basis: 210px; }
+body.panel-font .acc-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 16px; }
+}
+/* The dashboard's cards: as many in a row as leaves no hole in the last one. */
+@media screen and (min-width: 1100px) {
+/* The best and the weakest branch one above the other: side by side they were two tall cards with a hole in each. */
+body.panel-font .dash-perf-c { grid-template-columns: 1fr; }
+body.panel-font .hl-search { flex-basis: 200px; }
+body.panel-font .lux-pills:has(> :nth-child(8):last-child) { grid-template-columns: repeat(4, 1fr); }
+body.panel-font .lux-pills:has(> :is(:nth-child(9), :nth-child(10)):last-child) { grid-template-columns: repeat(5, 1fr); }
+body.panel-font .lux-pills:has(> :is(:nth-child(11), :nth-child(12)):last-child) { grid-template-columns: repeat(6, 1fr); }
+body.panel-font .lux-pills:has(> :is(:nth-child(13), :nth-child(14)):last-child) { grid-template-columns: repeat(7, 1fr); }
+}
+/* A tablet: three in a row, and one or two left over share the last row between them. */
+@media screen and (min-width: 681px) and (max-width: 1099px) {
+body.panel-font .lux-pills { grid-template-columns: repeat(6, 1fr); }
+body.panel-font .lux-pills > * { grid-column: span 2; }
+body.panel-font .lux-pills > :is(:last-child:nth-child(3n + 2), :nth-last-child(2):nth-child(3n + 1)) { grid-column: span 3; }
+body.panel-font .lux-pills > :last-child:nth-child(3n + 1) { grid-column: span 6; }
+body.panel-font .emp-kpis { grid-template-columns: repeat(3, 1fr); }
+body.panel-font .emp-kpi-ic { display: none; }
+body.panel-font .emp-kpi :is(.emp-kpi-l, .emp-kpi-note) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Filters: the wide field on a line of its own, the others share the next one. */
+body.panel-font .emp-filters > .att-f { flex: 1 1 130px !important; }
+body.panel-font .emp-filters > .att-f:first-child { flex-basis: 100% !important; }
+body.panel-font .emp-filters .emp-sel { width: 100%; }
+body.panel-font .att-f-row > .att-f:not(:first-child) { flex: 1 1 200px !important; max-width: none !important; }
+body.panel-font .sp-search { flex-basis: 180px; }
+body.panel-font .content .tbl-wrap:not(.tbl-center-nums) :is(th, td) { padding-inline: 8px; }
+body.panel-font .tbl-dense .att-emp-n { white-space: normal; }
 }
 
 /* ── One height for what stands in one row: 40, in the dense filter bars 36. A phone keeps its own, made for a finger ── */
@@ -105,6 +224,76 @@ body.panel-font .card .tbl-wrap { border-radius: 12px; }
 /* On a phone the button stands at the left, and the list hung out of the screen. */
 body.panel-font .eq-more-menu { right: auto; left: 0; }
 body.panel-font .chip { min-height: 36px; }
+
+/* The work starts on the first screen: figures in short rows, not in a card each. */
+body.panel-font .att-kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
+body.panel-font .att-kpi { gap: 8px; padding: 12px; }
+body.panel-font .att-kpi-v { gap: 7px; }
+body.panel-font .att-kpi-n { font-size: 24px; }
+body.panel-font .emp-kpis { gap: 8px; }
+body.panel-font .emp-kpi { padding: 10px 14px; }
+body.panel-font .emp-kpi-ic { width: 32px; height: 32px; }
+body.panel-font .emp-kpi-t { flex: 1; display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; }
+body.panel-font .emp-kpi-v { grid-area: 1 / 2 / span 2; margin: 0; }
+body.panel-font .emp-kpi-n { font-size: 24px; }
+body.panel-font .emp-kpi-note { margin-top: 2px; }
+body.panel-font .att-seg { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+body.panel-font .att-seg button { flex: none; }
+/* A card's line is as wide as the card, and an empty one is not drawn. */
+body.panel-font .tbl-cards td { max-width: none !important; }
+body.panel-font .tbl-cards td:empty { display: none; }
+/* In a person's pay card the sum stands under the name. */
+body.panel-font .tbl-center-nums tr:has(.pay-sum) { display: flex; flex-direction: column; }
+body.panel-font .tbl-center-nums tr:has(.pay-sum) > td:first-child { order: -2; }
+body.panel-font .tbl-center-nums .pay-sum { order: -1; }
+}
+
+/* No keyboard, no shortcut. */
+@media screen and (hover: none) {
+body.panel-font :is(.att-kbd, .emp-bar-kbd) { display: none; }
+}
+
+@media screen and (max-width: 1099px) {
+/* The month scrolls sideways here anyway: the hours of two days must not run into one number. */
+body.panel-font .tb-grid td { min-width: 28px; }
+}
+
+/* Tables wider than the window: what a person needs in every row stays in sight while the rest moves under it - the buttons
+   at the right (the boards of attendance and of employees), the name at the left (reports, pay). */
+@media screen and (min-width: 721px) {
+body.panel-font :is(.att-table .tbl-wrap :is(th, td):last-child, .tbl-center-nums :is(th, td):first-child):not([colspan]) { position: sticky; z-index: 1; background: var(--white); }
+body.panel-font .att-table .tbl-wrap :is(th, td):last-child:not([colspan]) { right: 0; }
+body.panel-font .tbl-center-nums :is(th, td):first-child:not([colspan]) { left: 0; }
+body.panel-font :is(.att-table .tbl-wrap thead th:last-child, .tbl-center-nums thead th:first-child, .tbl-center-nums tfoot td:first-child):not([colspan]) { z-index: 3; background: var(--c50); }
+body.panel-font :is(.att-table .tbl-wrap tbody tr:hover td:last-child, .tbl-center-nums tbody tr:hover td:first-child):not([colspan]) { background: var(--row-hover); }
+body.panel-font .att-table .tbl-wrap tbody tr.emp-on td:last-child { background: color-mix(in srgb, var(--leaf) 7%, var(--white)); }
+/* A soft edge on the side where more of the table is hidden, and none when all of it is seen (Chrome, Edge, Safari 26). */
+body.panel-font :is(.att-table .tbl-wrap, .tbl-center-nums) table { animation: panel-table-edges linear both; animation-timeline: scroll(nearest inline); }
+body.panel-font .att-table .tbl-wrap :is(th, td):last-child:not([colspan]) { box-shadow: -8px 0 10px -8px var(--edge-right, transparent); }
+body.panel-font .tbl-center-nums :is(th, td):first-child:not([colspan]) { box-shadow: 8px 0 10px -8px var(--edge-left, transparent); }
+}
+
+@media screen and (min-width: 1100px) and (max-width: 1500px) {
+/* The last column of the pay table is the sum to be paid: on a laptop it must be seen without scrolling. */
+body.panel-font .tbl-wrap.tbl-center-nums .num { padding-inline: 7px; }
+/* A long name takes a second line, or the working time and the buttons beside it are pushed out of the window. */
+body.panel-font .tbl-dense .att-emp-n { white-space: normal; }
+/* The list of employees has ten columns: less air between them, and the ID may stand on its own line. */
+body.panel-font :is(.tbl-wrap:has(.emp-tick), .visits-table, .own-table) :is(th, td) { padding-inline: 9px; }
+body.panel-font .wide-cell { min-width: 132px; }
+body.panel-font .emp-meta { min-width: 152px; white-space: normal; }
+body.panel-font .emp-meta .mono { white-space: nowrap; }
+body.panel-font .lux-pill { padding-inline: 12px; }
+body.panel-font .lux-pill-l { font-size: 12.5px; }
+body.panel-font .sp-bar { gap: 8px; }
+body.panel-font .sp-bar .sp-select { min-width: 160px; }
+body.panel-font .sp-bar .seg-btn, body.panel-font .sp-bar .sp-seg button { padding-inline: 12px; }
+}
+
+/* A big screen: the days share the room, the names no longer take all of it. */
+@media screen and (min-width: 1501px) {
+body.panel-font .tb-grid .tb-name-col { width: 240px; min-width: 240px; max-width: 240px; }
+body.panel-font .tb-grid :is(th, td):not(.tb-name-col) { width: auto; min-width: 32px; }
 }
 
 @media screen and (min-width: 721px) and (max-width: 1180px) {
@@ -114,5 +303,10 @@ body.panel-font .ovr-form { grid-template-columns: 1fr 1fr !important; }
 @media screen and (prefers-reduced-motion: no-preference) {
 .panel-wait::before { animation: panel-turn .8s linear infinite; }
 body.panel-font :is(.acc-drawer, .sp-drawer) { animation: panel-drawer-in .24s cubic-bezier(.2, .8, .2, 1); }
+}
+@keyframes panel-table-edges {
+  0% { --edge-left: transparent; --edge-right: rgba(24, 25, 26, .3); }
+  2%, 98% { --edge-left: rgba(24, 25, 26, .3); --edge-right: rgba(24, 25, 26, .3); }
+  100% { --edge-left: rgba(24, 25, 26, .3); --edge-right: transparent; }
 }
 @keyframes panel-turn { to { transform: rotate(1turn); } }

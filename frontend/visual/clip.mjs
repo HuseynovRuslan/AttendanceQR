@@ -42,7 +42,7 @@ const results = await inParallel(pages.flatMap((page) => args.sizes.split(',').m
   if (!SIZES[size]) throw new Error(size)
   const p = await openPanel({ browser, role: target.role ?? 'admin', viewport: size, signedIn: target.signedIn !== false })
   try {
-    if (args.narrow) await p.context.addInitScript(() => localStorage.setItem('qrlog.panel.menu', JSON.stringify({ narrow: true, folded: [] })))
+    if (args.narrow) await p.context.addInitScript(() => localStorage.setItem('qrlog.panel', JSON.stringify({ narrow: true, folded: [] })))
     await p.visit(target)
     return { key: `${target.key}@${size}`, ...(await p.page.evaluate(inspect)), errors: [...p.log.pageErrors, ...p.log.consoleErrors] }
   } catch (e) { return { key: `${target.key}@${size}`, errors: [String(e)] } } finally { await p.close() }

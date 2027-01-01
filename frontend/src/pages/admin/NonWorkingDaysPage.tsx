@@ -147,7 +147,7 @@ export function NonWorkingDaysPage() {
                 <td data-label="Tarix" className="mono">{fmtDate(d.date)}</td>
                 <td data-label="Təsvir">{d.description}</td>
                 <td data-label="Filial">{d.locationName ?? 'Hamısı'}</td>
-                <td data-label="">
+                <td data-label="" style={{ textAlign: 'right' }}>
                   <button className="btn btn-danger btn-sm" disabled={deletingId === d.id} onClick={() => onDelete(d)}>
                     <IconTrash /> Sil
                   </button>

@@ -3,7 +3,7 @@ import { EmployeeLink } from '../../components/EmployeeLink'
 import { getStuckDevices, getProblems, type ProblemRow, type ProblemsReport , type StuckDeviceRow } from '../../api/admin'
 import { ProblemsMap, parseRejectPoints } from './ProblemsMap'
 import { IconX } from '../../components/icons'
-import { fmtTime } from '../../lib/format'
+import { fmtDateTime, fmtTime } from '../../lib/format'
 import { companyDate } from '../../lib/att'
 import { asAnswer } from '../../lib/asAnswer'
 
@@ -239,7 +239,7 @@ export function ProblemsPage() {
                     <td data-label="Cəhd" className="num mono">{r.failureCount30d}</td>
                     <td data-label="Son uğurlu" className="mono" style={{ fontSize: 12 }}>
                       {r.lastSuccessfulScanAtUtc
-                        ? new Date(r.lastSuccessfulScanAtUtc).toLocaleDateString('az-AZ', { day: '2-digit', month: '2-digit' })
+                        ? fmtDateTime(r.lastSuccessfulScanAtUtc).slice(0, 5)
                         : 'heç vaxt'}
                     </td>
                   </tr>
@@ -296,8 +296,8 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
 
       {/* Sites with a cluster — the "this whole location has a problem" signal. */}
       {topLocations.length > 0 && (
-        <div className="card card-pad" style={{ marginBottom: 14, borderColor: '#fed7aa', background: '#fff7ed' }}>
-          <div style={{ fontWeight: 700, color: '#9a3412', marginBottom: 6 }}>📍 Bu filiallarda çoxlu problem var</div>
+        <div className="card card-pad" style={{ marginBottom: 14, borderColor: 'var(--warn-line)', background: 'var(--warn-bg)' }}>
+          <div style={{ fontWeight: 700, color: 'var(--warn-t)', marginBottom: 6 }}>📍 Bu filiallarda çoxlu problem var</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {topLocations.map((l) => (
               <span key={l.name} className="badge bg-amber-100 text-amber-800" style={{ whiteSpace: 'normal' }}>
@@ -314,8 +314,8 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
 
       {/* Recurring blocking problems, most-frequent first — the actionable list. */}
       {recurring.length > 0 && (
-        <div className="card card-pad" style={{ marginBottom: 14, borderColor: '#fecaca', background: '#fef2f2' }}>
-          <div style={{ fontWeight: 700, color: '#991b1b', marginBottom: 10 }}>
+        <div className="card card-pad" style={{ marginBottom: 14, borderColor: 'var(--bad-line)', background: 'var(--bad-bg)' }}>
+          <div style={{ fontWeight: 700, color: 'var(--bad-t)', marginBottom: 10 }}>
             ⚠️ Təkrarlanan problemlər ({recurring.length})
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -327,7 +327,7 @@ Sonda: tətbiqi tam bağlayıb açın, bir skan edin — alınırsa düzəldi.`
                 <span className={`badge ${meta(g.reason).cls}`}>
                   {meta(g.reason).label}
                 </span>
-                <span style={{ fontWeight: 700, color: '#991b1b' }}>{g.count} dəfə</span>
+                <span style={{ fontWeight: 700, color: 'var(--bad-t)' }}>{g.count} dəfə</span>
                 <span className="muted" style={{ fontSize: 12 }}>
                   ({g.days.size} gün · son {fmtTime(g.lastAtUtc)})
                 </span>

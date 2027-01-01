@@ -1,0 +1,65 @@
+/* The dark look, chosen in «Ayarlar» (useTheme.ts puts the class on <body>). The pages are drawn with the variables of
+   theme.css, so most of it is those variables with other values: --white is the card, --sand the page, --c50 … --c900 go
+   from the faintest line to the strongest word. Below them stand the places that were written with a colour of their own.
+   Only for the screen: paper stays white. */
+@media screen {
+
+body.panel-dark {
+  color-scheme: dark;
+  --sand: #111315; --white: #1A1D20; --c50: #212529; --c100: #2B3035; --c200: #3A4046; --c300: #535A61;
+  --c400: #9AA1A8; --c500: #A7AEB5; --c600: #BFC5CA; --c700: #D3D7DB; --c800: #E3E6E9; --c900: #F3F5F6;
+  /* The company's colour: lighter as a word, darker as a tint. */
+  --leaf-d: color-mix(in srgb, var(--leaf) 58%, #fff); --leaf-bg: color-mix(in srgb, var(--leaf) 20%, #1A1D20);
+  --amber: #E8A95B; --amber-bg: #37291A; --clay: #EC8468; --clay-bg: #3C221C; --blue: #6FA3FF; --blue-bg: #1B2A45;
+  --purple: #AB93FB; --purple-bg: #2A2444; --teal: #35BDB0; --teal-bg: #133330;
+  --ok-t: #7FD698; --ok-bg: #17301F; --ok-line: #2B5638; --warn-t: #F0B469; --warn-bg: #33271A; --warn-line: #5C452A;
+  --bad-t: #F49A82; --bad-bg: #3A211C; --bad-line: #66372D; --info-t: #94BAFF; --violet-t: #C0ADFF; --teal-t: #66D3C8;
+  /* The round icons of the notifications (lib/notificationKinds.ts). */
+  --kind-in: #7FD698; --kind-in-bg: #1B3A26; --kind-out: #FFB37E; --kind-out-bg: #42291A; --kind-late: #F2CC6B; --kind-late-bg: #3D3217; --kind-other: #BFC5CA; --kind-other-bg: #2B3035;
+  --sh: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .28); --sh-sm: 0 1px 2px rgba(0, 0, 0, .35);
+  --pop-shadow: 0 2px 6px rgba(0, 0, 0, .4), 0 18px 40px -10px rgba(0, 0, 0, .7);
+  --row-hover: var(--c50); --chosen-bg: var(--c200); --unread-bg: #182233;
+  background: var(--sand); color: var(--c700);
+}
+body.panel-dark :is(.content, .acc-modal, .panel-drawer, .bell-panel) { --c400: #9AA1A8; --c500: #A7AEB5; }
+
+/* The menu is dark in both looks and keeps its own greys. */
+body.panel-dark :is(.sidebar, .nav-flyout) { --c900: #0B0C0D; --c400: #9A9B9B; --leaf-d: var(--leaf); }
+body.panel-dark .sidebar { border-right: 1px solid var(--c100); }
+
+/* What is chosen stands out by being light, so its words are dark. */
+body.panel-dark :is(.chip.active, .lux-chip.active, .eq-tile.active .eq-tile-l, .eq-tile.active .eq-tile-n, .sp-wdbtn[aria-pressed="true"], .sp-dayhead.sp-today .sp-dn, .sp-chip.sp-night.sp-planned, .sp-selection, .sp-selection .btn-ghost, .apx-tabs-n, .apx-toast, .apx-toast button) { color: #1A1D20; }
+body.panel-dark .apx-toast.bad { background: #5A2214; color: #fff; }
+body.panel-dark .btn-danger { border-color: #B4432C; background: #B4432C; color: #fff; }
+body.panel-dark .btn-danger:hover { border-color: #C75139; background: #C75139; }
+body.panel-dark :is(.btn-primary, .tdx-add-btn, .emp-bar-n) { border-color: var(--leaf); background: var(--leaf); color: var(--on-leaf, #10200A); }
+body.panel-dark .btn-primary:hover { border-color: color-mix(in srgb, var(--leaf) 85%, #fff); background: color-mix(in srgb, var(--leaf) 85%, #fff); }
+
+/* A company's logo is drawn for a white page. */
+body.panel-dark .company-mark { padding: 4px; border-radius: 9px; background: #DFE2E5; }
+body.panel-dark :is(.acc-modal, .sp-dialog, .apx-modal, .acc-drawer, .sp-drawer, .eq-drawer, .apx-sheet) { border: 1px solid var(--c200); }
+
+/* Marks and tints of theme.css, tabel.css and approvals.css that are written with colours of their own. */
+body.panel-dark :is(.b-permitted:not(.st-in, .st-rest), .badge.bg-amber-100, .tb-perm, .tb-holiday, .eq-tile.k-printer .eq-tile-ic, .eq-kit-chip.k-printer) { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-t); }
+body.panel-dark :is(.badge.bg-red-100, .tb-absent, .eq-tile.warn .eq-tile-ic) { background: var(--bad-bg); color: var(--bad-t); }
+body.panel-dark :is(.badge.bg-green-100, .tb-work) { background: var(--ok-bg); color: var(--ok-t); }
+body.panel-dark :is(.badge.bg-blue-100, .tb-leave, .apx-role-companyAdmin, .eq-tile.k-desktop .eq-tile-ic, .eq-tile.k-laptop .eq-tile-ic, .eq-group-kit-i.k-desktop, .eq-group-kit-i.k-laptop, .eq-kit-chip.k-desktop, .eq-kit-chip.k-laptop) { border-color: #2A3F63; background: var(--blue-bg); color: var(--info-t); }
+body.panel-dark .tb-sick { background: var(--purple-bg); color: var(--violet-t); }
+body.panel-dark :is(.tb-trip, .eq-tile.k-monitor .eq-tile-ic, .eq-group-kit-i.k-monitor, .eq-kit-chip.k-monitor) { border-color: #22524D; background: var(--teal-bg); color: var(--teal-t); }
+body.panel-dark :is(.badge.bg-slate-100, .tb-rest, .tb-pending, .apx-tag-direct, .eq-group-kit-i.k-printer, .eq-group-kit-i.k-ups, .eq-group-kit-i.k-other, .eq-kit-chip.k-ups, .eq-kit-chip.k-other) { border-color: var(--c200); background: var(--c100); color: var(--c700); }
+body.panel-dark .tb-pending { box-shadow: inset 0 0 0 1px var(--c300); }
+body.panel-dark .tb-future { background: repeating-linear-gradient(45deg, var(--white), var(--white) 3px, var(--c50) 3px, var(--c50) 6px); }
+body.panel-dark :is(.eq-tile-ic, .eq-kit-chip, .eq-group-kit-i) svg { color: inherit; }
+body.panel-dark .eq-tile.warn .eq-tile-n { color: var(--bad-t); }
+body.panel-dark .eq-av { border-color: var(--c200); background: var(--c100); color: var(--c800); }
+body.panel-dark .apx-note-bad { color: var(--bad-t); }
+body.panel-dark .hrs-rank.top { color: var(--teal-t); }
+body.panel-dark .sp-note-warn { color: var(--warn-t); }
+
+/* The map: the same streets, in the night's colours. */
+body.panel-dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.7); }
+body.panel-dark .leaflet-container { background: var(--c50) !important; }
+body.panel-dark :is(.leaflet-bar a, .leaflet-control-attribution, .leaflet-tooltip) { border-color: var(--c200); background: var(--c50); color: var(--c700); }
+body.panel-dark .leaflet-control-attribution a { color: var(--info-t); }
+body.panel-dark .leaflet-tooltip::before { border-color: transparent; }
+}

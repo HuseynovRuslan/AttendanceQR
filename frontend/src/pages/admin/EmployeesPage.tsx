@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { RowActions } from '../../components/RowActions'
 import { BulkInvitePage, LIST_GOES_QUESTION } from './BulkInvitePage'
+import { keyHint } from './keyHint'
 import { initials } from './todayShift'
 import { PositionSelect } from '../../components/PositionSelect'
 import { fenceSelectFrom, requireGeofenceFrom } from '../../lib/fenceOverride'
 import { NO_CYCLE, type WorkCycleValue } from '../../components/WorkCyclePicker'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { COMPANY_TZ, fmtFullDateTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
+import { formatPercent } from '../../lib/numberFormat'
+import { fmtDateTime, fmtFullDateTime, fmtTime, fromCompanyInputValue, toCompanyInputValue } from '../../lib/format'
 import {
   bulkResetPin,
   bulkSchedule,
@@ -1481,14 +1483,14 @@ ${back}`,
             key: 'on', tint: 'leaf', Icon: IconCheck,
             label: 'Aktivləşdirilib', value: stats.activated,
             note: stats.total > 0
-              ? `${Math.round((stats.activated / stats.total) * 1000) / 10}% tətbiqə qoşulub` : '—',
+              ? `${formatPercent((stats.activated / stats.total) * 100)} tətbiqə qoşulub` : '—',
             noteCls: 'emp-note-leaf',
           },
           {
             key: 'off', tint: 'amber', Icon: IconX,
             label: 'Aktivləşdirilməyib', value: stats.notStarted,
             note: stats.total > 0
-              ? `${Math.round((stats.notStarted / stats.total) * 1000) / 10}% aktivləşdirmə gözləyir` : '—',
+              ? `${formatPercent((stats.notStarted / stats.total) * 100)} aktivləşdirmə gözləyir` : '—',
             noteCls: 'emp-note-amber',
           },
         ]).map(({ key, tint, Icon, label, value, note, noteCls }) => (
@@ -1903,7 +1905,7 @@ ${back}`,
               </div>
               <div
                 className="muted"
-                style={{ fontSize: 11, marginTop: 4, color: form.managedLocationIds.length === 0 ? 'var(--clay)' : undefined }}
+                style={{ fontSize: 11, marginTop: 4, color: form.managedLocationIds.length === 0 ? 'var(--bad-t)' : undefined }}
               >
                 {form.managedLocationIds.length === 0
                   ? 'Heç biri seçilməyib — menecer panelə girə bilər, amma hər səhifə BOŞ olacaq.'
@@ -2048,7 +2050,7 @@ ${back}`,
             {!mayOverrideCheckIn && <NoRightNote />}
 
             {form.qrlessOverride === 'on' && form.fenceOverride === 'off' && (
-              <div style={{ fontSize: 12, color: '#b91c1c', marginTop: 8 }}>
+              <div style={{ fontSize: 12, color: 'var(--bad-t)', marginTop: 8 }}>
                 <b>Diqqət:</b> bu işçidə nə poster, nə GPS yoxlaması qalır — yeganə lövbər selfi və üz
                 tanımadır.
               </div>
@@ -2111,7 +2113,7 @@ ${back}`,
               <option value="__new__">＋ Yeni növbə yarat…</option>
             </select>
             {droppedShift && !form.scheduleId && (
-              <div className="fb" style={{ marginTop: 10, background: 'var(--amber-bg, #FFF7ED)', color: '#9a3412' }}>
+              <div className="fb" style={{ marginTop: 10, background: 'var(--amber-bg, #FFF7ED)', color: 'var(--warn-t)' }}>
                 <span>
                   {droppedShift.name ? `«${droppedShift.name}»` : 'Əvvəlki növbə'} əvvəlki filialın növbəsidir və
                   yeni filiala keçmir. Yeni filial üçün növbə seçin.
@@ -2125,7 +2127,7 @@ ${back}`,
             {/* This employee still carries old per-person hours / rotation and no shift — nudge to
                 move them onto a named shift so the whole team is managed in one place. */}
             {!form.scheduleId && (form.workStart || form.cycle.days) && (
-              <div className="fb" style={{ marginTop: 10, background: 'var(--amber-bg, #FFF7ED)', color: '#9a3412' }}>
+              <div className="fb" style={{ marginTop: 10, background: 'var(--amber-bg, #FFF7ED)', color: 'var(--warn-t)' }}>
                 <span>
                   Bu işçidə köhnə fərdi qrafik var
                   {form.workStart && form.workEnd ? ` (🕒 ${form.workStart}–${form.workEnd})` : ''}
@@ -2349,7 +2351,7 @@ ${back}`,
                 Əməliyyat üçün cədvəldən işçiləri seçin
               </span>
               <span className="emp-bar-kbd">
-                <span className="att-kbd">⌘A</span> hamısını seç
+                <span className="att-kbd">{keyHint('A')}</span> hamısını seç
               </span>
             </div>
           )
@@ -2540,7 +2542,7 @@ ${back}`,
                     <IconX />
                   </button>
                 )
-                : <span className="att-kbd">⌘K</span>}
+                : <span className="att-kbd">{keyHint('K')}</span>}
             </span>
           </div>
           {/* Status reads push, device and PIN facts a manager's roster does not carry. */}
@@ -2632,7 +2634,7 @@ ${back}`,
                       {e.fullName}{e.fatherName ? ` ${e.fatherName}` : ''}
                     </Link>
                     {!e.isActive && (
-                      <span className="tag" style={{ marginLeft: 8, background: 'rgba(154,52,18,0.12)', color: '#9a3412' }}>
+                      <span className="tag" style={{ marginLeft: 8, background: 'rgba(154,52,18,0.12)', color: 'var(--warn-t)' }}>
                         Deaktiv
                       </span>
                     )}
@@ -2663,13 +2665,13 @@ ${back}`,
                   </span>
                 </td>
                 {cols.position && <td data-label="Vəzifə">{e.position || '—'}</td>}
-                {cols.location && <td data-label="Filial">
+                {cols.location && <td data-label="Filial" className="wide-cell">
                   {e.locationName ?? '—'}
                   {/* Shown right under the branch, because the whole point is the CONTRAST between
                       where this person works and where their paperwork says they belong. On its own
                       line elsewhere it would read as a second branch. */}
                   {e.paperEmployer && (
-                    <div style={{ fontSize: 11, color: '#b45309', marginTop: 2 }}>
+                    <div style={{ fontSize: 11, color: 'var(--warn-t)', marginTop: 2 }}>
                       sənəd: {e.paperEmployer}{e.paperSite ? ` / ${e.paperSite}` : ''}
                     </div>
                   )}
@@ -2705,7 +2707,7 @@ ${back}`,
                         👁 {e.managedLocationNames.join(', ')}
                       </div>
                     ) : (
-                      <div style={{ fontSize: 11, color: 'var(--clay)', fontWeight: 600, marginTop: 2 }}>
+                      <div style={{ fontSize: 11, color: 'var(--bad-t)', fontWeight: 600, marginTop: 2 }}>
                         filial seçilməyib — boş panel
                       </div>
                     )
@@ -2715,8 +2717,8 @@ ${back}`,
                 {cols.push && <td data-label="Bildiriş">
                   {/* Whether an announcement/reminder actually reaches this person's phone. */}
                   {e.pushEnabled
-                    ? pill('Açıq', '#2e7d32', 'rgba(124,179,66,0.15)')
-                    : pill('Bağlı', '#9a3412', 'rgba(154,52,18,0.12)')}
+                    ? pill('Açıq', 'var(--ok-t)', 'rgba(124,179,66,0.15)')
+                    : pill('Bağlı', 'var(--warn-t)', 'rgba(154,52,18,0.12)')}
                 </td>}
                 {cols.lastActive && <td data-label="Son aktivlik">{lastActiveBadge(e.lastActiveAtUtc)}</td>}
                 {cols.status && <td data-label="Qeydiyyat">{statusBadge(e.activated)}</td>}
@@ -2871,32 +2873,29 @@ function pill(text: string, color: string, bg: string) {
 
 function deviceBadge(hasDevice: boolean, deviceLabel: string | null) {
   return hasDevice ? (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: '#2e7d32' }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--ok-t)' }}>
       <IconPhone /> {deviceLabel ?? 'Naməlum cihaz'}
     </span>
   ) : (
-    pill('Yoxdur', '#9a3412', 'rgba(154,52,18,0.12)')
+    pill('Yoxdur', 'var(--warn-t)', 'rgba(154,52,18,0.12)')
   )
 }
 
 function statusBadge(activated: boolean) {
   return activated
-    ? pill('Tamamlandı', '#2e7d32', 'rgba(124,179,66,0.15)')
-    : pill('Gözləyir', '#9a6a00', 'rgba(227,150,62,0.16)')
+    ? pill('Tamamlandı', 'var(--ok-t)', 'rgba(124,179,66,0.15)')
+    : pill('Gözləyir', 'var(--warn-t)', 'rgba(227,150,62,0.16)')
 }
 
 // "Son aktivlik" — when the employee last opened the app. Colour by recency so a glance down the
 // column shows who's dropped off: green today, amber this week, muted older, clay if never.
 function lastActiveBadge(lastActiveAtUtc: string | null) {
-  if (!lastActiveAtUtc) return pill('Heç vaxt açmayıb', '#9a3412', 'rgba(154,52,18,0.12)')
+  if (!lastActiveAtUtc) return pill('Heç vaxt açmayıb', 'var(--warn-t)', 'rgba(154,52,18,0.12)')
   const d = new Date(lastActiveAtUtc)
   const ageMs = Date.now() - d.getTime()
   const day = 24 * 60 * 60 * 1000
-  const label = ageMs < day
-    ? d.toLocaleTimeString('az-AZ', { hour: '2-digit', minute: '2-digit', timeZone: COMPANY_TZ })
-    : d.toLocaleDateString('az-AZ', { day: '2-digit', month: '2-digit', timeZone: COMPANY_TZ }) +
-      ' ' + d.toLocaleTimeString('az-AZ', { hour: '2-digit', minute: '2-digit', timeZone: COMPANY_TZ })
-  if (ageMs < day) return pill(label, '#2e7d32', 'rgba(124,179,66,0.15)')
-  if (ageMs < 7 * day) return pill(label, '#9a6a00', 'rgba(227,150,62,0.16)')
-  return <span style={{ fontSize: 11, color: 'var(--c400)', fontFamily: "'IBM Plex Mono',monospace" }}>{label}</span>
+  const label = ageMs < day ? fmtTime(lastActiveAtUtc) : fmtDateTime(lastActiveAtUtc)
+  if (ageMs < day) return pill(label, 'var(--ok-t)', 'rgba(124,179,66,0.15)')
+  if (ageMs < 7 * day) return pill(label, 'var(--warn-t)', 'rgba(227,150,62,0.16)')
+  return <span style={{ fontSize: 11, color: 'var(--c400)' }}>{label}</span>
 }

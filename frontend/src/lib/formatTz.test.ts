@@ -3,6 +3,7 @@ import {
   COMPANY_TZ,
   fmtDateOfInstant,
   fmtDateTime,
+  fmtFullDateTime,
   fmtTime,
   fromCompanyInputValue,
   toCompanyInputValue,
@@ -45,6 +46,8 @@ describe('reading a time', () => {
     // 22:30 UTC on the 26th is 02:30 on the 27th in Baku. A reader on UTC-5 would otherwise be shown
     // the 26th — the day a summary, a tabel row and a day's pay all hang off.
     expect(fmtDateOfInstant('2026-08-26T22:30:00Z')).toBe('27.08.2026')
+    // Written by hand: the browser's own Azerbaijani form came out as 2026-08-27 in Chrome.
+    expect(fmtFullDateTime('2026-08-26T22:30:00Z')).toBe('27.08.2026 02:30')
   })
 })
 

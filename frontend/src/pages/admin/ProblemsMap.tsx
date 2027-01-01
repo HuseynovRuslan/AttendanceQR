@@ -88,8 +88,8 @@ export function ProblemsMap({ rows, geofences }: { rows: ProblemRow[]; geofences
       <div className="card-pad" style={{ paddingBottom: 8 }}>
         <div style={{ fontWeight: 700, color: 'var(--c900)' }}>🗺️ Skanlar xəritədə</div>
         <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-          Mavi dairə — icazə verilən ərazi. <b style={{ color: '#dc2626' }}>Qırmızı</b> nöqtələr — rədd
-          alınan yerlər. <b style={{ color: '#0284c7' }}>Mavi</b> nöqtələr — GPS divarı sönülü filialda
+          Mavi dairə — icazə verilən ərazi. <b style={{ color: 'var(--bad-t)' }}>Qırmızı</b> nöqtələr — rədd
+          alınan yerlər. <b style={{ color: 'var(--info-t)' }}>Mavi</b> nöqtələr — GPS divarı sönülü filialda
           radiusdan kənarda <b>qeydə alınan</b> girişlər: radiusu bunlara baxa-baxa təyin edin.
           Nöqtələr bir tərəfə yığılıbsa mərkəz səhvdir; kənarda düzülübsə ərazi radiusdan böyükdür.
         </div>

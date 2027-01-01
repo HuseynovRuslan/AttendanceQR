@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IconClock, IconHome, IconUsers } from '../../../components/icons'
 import { MenuGroups, type MenuGroup } from './MenuGroups'
 import { useHoverGroups } from './menuHover'
-import { MENU_PREFS_KEY, readMenuPrefs, updateMenuPrefs, useMenuPrefs } from './menuPrefs'
+import { PANEL_PREFS_KEY, readPanelPrefs, updatePanelPrefs, usePanelPrefs } from '../panelPrefs'
 
 /** The menu's own behaviour: what folds, what is remembered, what the narrow menu offers. Who sees which row is panel.component.test. */
 
@@ -20,15 +20,15 @@ const GROUPS: MenuGroup[] = [
 ]
 
 function Menu() {
-  const prefs = useMenuPrefs()
+  const prefs = usePanelPrefs()
   const hover = useHoverGroups()
   const navigate = useNavigate()
   const [counts] = useState({ '/admin/device-changes': 3 })
   return (
     <aside onPointerEnter={hover.onMenuEnter} onPointerLeave={hover.onMenuLeave} data-testid="menu">
-      <button onClick={() => updateMenuPrefs({ narrow: !prefs.narrow })}>en</button>
+      <button onClick={() => updatePanelPrefs({ narrow: !prefs.narrow })}>en</button>
       <button onClick={() => navigate('/admin/dashboard')}>panelə</button>
-      <MenuGroups groups={GROUPS} counts={counts} isNarrow={prefs.narrow} folded={prefs.folded} update={updateMenuPrefs} hover={hover} />
+      <MenuGroups groups={GROUPS} counts={counts} isNarrow={prefs.narrow} folded={prefs.folded} update={updatePanelPrefs} hover={hover} />
     </aside>
   )
 }
@@ -72,7 +72,7 @@ describe('the groups of the menu', () => {
   })
 
   it('open for the page on screen even if folded, a person’s page under them included', () => {
-    localStorage.setItem(MENU_PREFS_KEY, JSON.stringify({ narrow: false, folded: ['İşçilər'] }))
+    localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ narrow: false, folded: ['İşçilər'] }))
     show('/admin/employees/42')
     expect(isOpen('İşçilər')).toBe(true)
     fireEvent.click(screen.getByText('panelə'))
@@ -80,7 +80,7 @@ describe('the groups of the menu', () => {
   })
 
   it('unfold under a resting mouse, not a passing one, and fold when it has left the menu', () => {
-    localStorage.setItem(MENU_PREFS_KEY, JSON.stringify({ narrow: false, folded: ['İşçilər'] }))
+    localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ narrow: false, folded: ['İşçilər'] }))
     show()
     fireEvent.pointerEnter(screen.getByTestId('menu'), { pointerType: 'mouse' })
     fireEvent.pointerEnter(head('İşçilər'), { pointerType: 'mouse' })
@@ -91,7 +91,7 @@ describe('the groups of the menu', () => {
     fireEvent.pointerLeave(screen.getByTestId('menu'), { pointerType: 'mouse' })
     later(400)
     expect(isOpen('İşçilər')).toBe(false)
-    expect(readMenuPrefs().folded).toEqual(['İşçilər'])
+    expect(readPanelPrefs().folded).toEqual(['İşçilər'])
   })
 })
 
@@ -101,7 +101,7 @@ describe('the narrow menu', () => {
   it('is remembered, and offers a group’s rows in a list beside its icon', () => {
     show()
     fireEvent.click(screen.getByText('en'))
-    expect(readMenuPrefs().narrow).toBe(true)
+    expect(readPanelPrefs().narrow).toBe(true)
     expect(list()).toBeNull()
     fireEvent.click(head('İşçilər'))
     expect([...list()!.querySelectorAll('a')].map((a) => a.textContent)).toEqual(['İşçilər siyahısı', 'Məzuniyyət'])
@@ -109,7 +109,7 @@ describe('the narrow menu', () => {
   })
 
   it('closes the list on Esc, on a click elsewhere and when a page is opened from it', () => {
-    localStorage.setItem(MENU_PREFS_KEY, JSON.stringify({ narrow: true, folded: [] }))
+    localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ narrow: true, folded: [] }))
     show()
     fireEvent.click(head('İşçilər'))
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
@@ -129,9 +129,9 @@ describe('the narrow menu', () => {
 describe('what is remembered', () => {
   it('survives anything else written under its name', () => {
     for (const junk of ['', '{', '"x"', '{"narrow":"yes","folded":"all"}', '{"folded":[1,"Hesabat"]}']) {
-      localStorage.setItem(MENU_PREFS_KEY, junk)
-      expect(readMenuPrefs().narrow).toBe(false)
+      localStorage.setItem(PANEL_PREFS_KEY, junk)
+      expect(readPanelPrefs().narrow).toBe(false)
     }
-    expect(readMenuPrefs().folded).toEqual(['Hesabat'])
+    expect(readPanelPrefs().folded).toEqual(['Hesabat'])
   })
 })

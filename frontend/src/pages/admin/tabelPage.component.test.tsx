@@ -81,7 +81,7 @@ describe('«Aylıq Tabel»', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })))
     renderPage()
     await screen.findByText('Bir İşçi')
-    fireEvent.click(screen.getByRole('button', { name: 'Excel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Excel-ə çıxar' }))
     expect(await screen.findByText('Excel çıxarıla bilmədi')).toBeTruthy()
   })
 

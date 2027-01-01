@@ -18,7 +18,7 @@ import { usePolling } from '../lib/usePolling'
 import { IconBell, IconX } from './icons'
 import { NotificationEntryIcon } from './NotificationKindIcon'
 
-const UNREAD_BG = '#EEF4FF'
+const UNREAD_BG = 'var(--unread-bg, var(--blue-bg))'
 const UNREAD_BAR = '#2563EB'
 
 /**
@@ -186,11 +186,11 @@ export function NotificationBell({ actionItems = true }: { actionItems?: boolean
                     style={{
                       display: 'flex', gap: 12, alignItems: 'center', width: '100%', padding: '11px 16px', border: 'none',
                       borderBottom: '1px solid var(--c100)', textAlign: 'left', cursor: 'pointer', font: 'inherit',
-                      ['--row-bg' as string]: g.unread ? UNREAD_BG : '#fff',
+                      ['--row-bg' as string]: g.unread ? UNREAD_BG : 'var(--white)',
                       boxShadow: g.unread ? 'inset 3px 0 0 ' + UNREAD_BAR : undefined,
                     }}
                   >
-                    <NotificationEntryIcon typeKeys={kinds} size={34} ring={g.unread ? UNREAD_BG : '#fff'} />
+                    <NotificationEntryIcon typeKeys={kinds} size={34} ring={g.unread ? UNREAD_BG : 'var(--white)'} />
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span
                         style={{

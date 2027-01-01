@@ -86,7 +86,7 @@ export function BirthdaysPage() {
                     🎉 Bu gün!
                   </span>
                 ) : upcoming ? (
-                  <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--amber)' }}>
+                  <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--warn-t)' }}>
                     yaxınlaşır
                   </span>
                 ) : (

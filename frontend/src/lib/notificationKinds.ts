@@ -28,10 +28,10 @@ export function lookOf(typeKey: string): KindLook {
 
 /** Foreground / background pairs, ≥ 4.5:1 for the foreground on white and on its own background. */
 export const TONE_COLORS: Record<KindTone, { fg: string; bg: string }> = {
-  in: { fg: '#15803D', bg: '#DCFCE7' },
-  out: { fg: '#C2410C', bg: '#FFEDD5' },
-  late: { fg: '#A16207', bg: '#FEF3C7' },
-  other: { fg: '#475569', bg: '#F1F5F9' },
+  in: { fg: 'var(--kind-in, #15803D)', bg: 'var(--kind-in-bg, #DCFCE7)' },
+  out: { fg: 'var(--kind-out, #C2410C)', bg: 'var(--kind-out-bg, #FFEDD5)' },
+  late: { fg: 'var(--kind-late, #A16207)', bg: 'var(--kind-late-bg, #FEF3C7)' },
+  other: { fg: 'var(--kind-other, #475569)', bg: 'var(--kind-other-bg, #F1F5F9)' },
 }
 
 /** The company day (Asia/Baku) of an instant, as YYYY-MM-DD — never the viewer's device zone. */

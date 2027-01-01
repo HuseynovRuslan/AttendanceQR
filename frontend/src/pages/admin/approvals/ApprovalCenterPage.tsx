@@ -239,7 +239,7 @@ function Detail({ id, onBack, onChanged, toast }: {
       <RouteLine stops={routeOf(d)} />
 
       {problem && (
-        <p className="apx-lock" role="alert" style={{ margin: 0, background: 'var(--clay-bg)', color: '#6E2A18' }}>
+        <p className="apx-lock" role="alert" style={{ margin: 0, background: 'var(--clay-bg)', color: 'var(--warn-t)' }}>
           <IconAlert aria-hidden /> {problem}
         </p>
       )}

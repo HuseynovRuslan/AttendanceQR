@@ -185,7 +185,7 @@ export function BillingPage() {
 function Usage({ label, used, max }: { label: string; used: number; max: number | null }) {
   const pct = max && max > 0 ? Math.min(100, Math.round((used / max) * 100)) : null
   // Amber from four-fifths, because the useful moment to notice a limit is before it is reached.
-  const tone = pct === null ? 'var(--blue)' : pct >= 100 ? 'var(--clay)' : pct >= 80 ? 'var(--amber)' : 'var(--leaf)'
+  const tone = pct === null ? 'var(--blue)' : pct >= 100 ? 'var(--clay)' : pct >= 80 ? 'var(--amber)' : 'var(--ok-t)'
 
   return (
     <div>

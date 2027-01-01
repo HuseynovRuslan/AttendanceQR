@@ -1,6 +1,9 @@
 import { useState } from 'react'
-import { updateMenuPrefs, useIsDesk, useMenuPrefs } from '../menu/menuPrefs'
-import { SettingRow, Toggle } from './parts'
+import { LANGS, LANG_NAMES } from '../lang/languages'
+import { THEMES, updatePanelPrefs, useIsDesk, usePanelPrefs, type Theme } from '../panelPrefs'
+import { Choice, SettingRow, Toggle } from './parts'
+
+const THEME_NAMES: Record<Theme, string> = { light: 'İşıqlı', dark: 'Tünd', system: 'Cihaz kimi' }
 
 /** Where the two boards keep the columns somebody chose (TodayPage, EmployeesPage). */
 const COLUMN_KEYS = ['qrlog.today.cols', 'qrlog.employees.cols']
@@ -16,7 +19,7 @@ function hasOwnColumns(): boolean {
 
 /** What this browser remembers about the look of the panel. */
 export function ComfortCard() {
-  const { narrow } = useMenuPrefs()
+  const { narrow, theme, lang } = usePanelPrefs()
   const isDesk = useIsDesk()
   const [isChanged, setIsChanged] = useState(hasOwnColumns)
 
@@ -28,8 +31,10 @@ export function ComfortCard() {
   return (
     <section className="card card-pad" aria-labelledby="set-comfort">
       <h2 className="card-title" id="set-comfort">Panelin görünüşü</h2>
+      <Choice title="Dil" hint="Yalnız bu brauzerdə və yalnız paneldə. Çap və Excel azərbaycanca qalır." options={LANGS} names={LANG_NAMES} value={lang} onChange={(next) => updatePanelPrefs({ lang: next })} />
+      <Choice title="Rəng" hint="«Cihaz kimi» kompüterin və ya telefonun öz ayarına baxır." options={THEMES} names={THEME_NAMES} value={theme} onChange={(next) => updatePanelPrefs({ theme: next })} />
       {isDesk && (
-        <Toggle label="Yığcam menyu" hint="Menyuda yalnız işarələr qalır, səhifəyə daha çox yer olur." checked={narrow} onChange={(isOn) => updateMenuPrefs({ narrow: isOn })} />
+        <Toggle label="Yığcam menyu" hint="Menyuda yalnız işarələr qalır, səhifəyə daha çox yer olur." checked={narrow} onChange={(isOn) => updatePanelPrefs({ narrow: isOn })} />
       )}
       <SettingRow title="Cədvəl sütunları" hint="«Bugünkü davamiyyət» və «İşçilər» cədvəllərində seçdiyiniz sütunlar yadda qalır.">
         <button type="button" className="btn btn-sm" disabled={!isChanged} onClick={resetColumns}>Sıfırla</button>

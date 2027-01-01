@@ -35,7 +35,7 @@ const TYPES: { key: string; label: string }[] = [
 ]
 
 /** Unread: a blue-tinted row with a bar on its leading edge, bold text and a dot — never colour alone. */
-const UNREAD_BG = '#EEF4FF'
+const UNREAD_BG = 'var(--unread-bg, var(--blue-bg))'
 const UNREAD_BAR = '#2563EB'
 
 type Line = CenterNotification
@@ -209,7 +209,7 @@ export function NotificationCenterPage() {
   const filtered = !!(type || branch || onlyUnread)
 
   return (
-    <div style={{ maxWidth: 760 }}>
+    <div style={{ maxWidth: 1080 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
         <div style={{ flex: '1 1 260px', minWidth: 0 }}>
           <h1 className="att-title">Bildirişlər</h1>
@@ -259,7 +259,7 @@ export function NotificationCenterPage() {
               style={{
                 minWidth: 22, height: 22, padding: '0 6px', borderRadius: 999, display: 'inline-flex', alignItems: 'center',
                 justifyContent: 'center', fontSize: 12, fontVariantNumeric: 'tabular-nums',
-                background: onlyUnread ? 'rgba(255,255,255,.22)' : '#DBE7FE', color: onlyUnread ? '#fff' : '#1E40AF',
+                background: onlyUnread ? 'rgba(255,255,255,.22)' : 'var(--blue-bg)', color: onlyUnread ? '#fff' : 'var(--info-t)',
               }}
             >
               {unreadLabel}
@@ -277,7 +277,7 @@ export function NotificationCenterPage() {
             </select>
           </label>
         )}
-        <div className="seg" role="group" aria-label="Bildiriş növü" style={{ flex: '1 1 320px' }}>
+        <div className="seg" role="group" aria-label="Bildiriş növü" style={{ flex: '1 1 320px', maxWidth: 480 }}>
           {TYPES.map((t) => (
             <button
               key={t.key || 'all'}
@@ -390,14 +390,14 @@ function EntryRow({ entry, first, onOpen }: { entry: EventGroup<Line>; first: bo
         border: 'none',
         borderTop: first ? 'none' : '1px solid var(--c100)',
         // theme.css .notif-row paints it, and darkens it a touch on hover / press.
-        ['--row-bg' as string]: unread ? UNREAD_BG : '#fff',
+        ['--row-bg' as string]: unread ? UNREAD_BG : 'var(--white)',
         boxShadow: unread ? `inset 3px 0 0 ${UNREAD_BAR}` : undefined,
         textAlign: 'left',
         cursor: 'pointer',
         font: 'inherit',
       }}
     >
-      <NotificationEntryIcon typeKeys={kinds} ring={unread ? UNREAD_BG : '#fff'} />
+      <NotificationEntryIcon typeKeys={kinds} ring={unread ? UNREAD_BG : 'var(--white)'} />
       {/* One sentence carries it — «Əliyev Elvin işə 25 dəqiqə gecikdi» — so it is the line; the type is the icon and the
           accessible name, not a bold «İşçi gecikdi» above it saying the same thing again. */}
       <span style={{ flex: 1, minWidth: 0 }}>

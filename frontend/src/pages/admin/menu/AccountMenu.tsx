@@ -26,7 +26,7 @@ export function AccountMenu({ roleLabel, isNarrow, onHelp }: Props) {
   const rows = [
     { label: 'Ayarlar', Icon: IconSettings, onSelect: () => navigate(SETTINGS) },
     { label: 'Kömək', Icon: IconCircleHelp, onSelect: onHelp },
-    { label: 'Çıxış', Icon: IconLogout, onSelect: logout },
+    { label: 'Çıxış', words: 'Hesabdan çıxış', Icon: IconLogout, onSelect: logout },
   ]
 
   function choose(onSelect: () => void) {
@@ -57,10 +57,10 @@ export function AccountMenu({ roleLabel, isNarrow, onHelp }: Props) {
       </button>
       {isOpen && (
         <MenuFlyout anchor={button} label="Hesab" side={isNarrow ? 'beside' : 'above'} onClose={() => setIsOpen(false)}>
-          {rows.map(({ label, Icon, onSelect }) => (
+          {rows.map(({ label, words, Icon, onSelect }) => (
             <button key={label} type="button" className="nav-item" onClick={() => choose(onSelect)}>
               <Icon />
-              <span className="nav-label">{label}</span>
+              <span className="nav-label" data-words={words}>{label}</span>
             </button>
           ))}
         </MenuFlyout>

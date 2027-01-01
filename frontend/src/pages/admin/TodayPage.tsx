@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { bucketOf, countToday, matchesLeaveCard, sortRows, type SortColumn } from './todayCounts'
 import { areaOf, boardExitOf, exportRow, uniqueAreas, unlistedAreas, type AreaView } from './exportRows'
+import { DAY_TONE, dayDot } from './dayTones'
+import { keyHint } from './keyHint'
 import { formatWorked, workedMinutes } from './todayShift'
 import { TodayRow } from './TodayRow'
 import { useSearchParams } from 'react-router-dom'
@@ -33,15 +35,14 @@ function localDateISO(d: Date): string {
 }
 
 
-// The reasons an admin/manager can pin on a Qayıb row — each with the colour dot that matches the
-// badge it becomes (İcazə green, Məzuniyyət purple, Xəstəlik blue, Ödənişsiz amber, İstirahət grey).
+// The reasons an admin/manager can pin on a Qayıb row — each with the dot of the badge it becomes (dayTones.ts).
 const LEAVE_OPTIONS: { type: LeaveType; label: string; dot: string }[] = [
-  { type: 'Permission', label: 'İcazə', dot: 'var(--amber)' },
-  { type: 'Vacation', label: 'Məzuniyyət', dot: 'var(--purple)' },
-  { type: 'Sick', label: 'Xəstəlik', dot: 'var(--blue)' },
-  { type: 'Unpaid', label: 'Ödənişsiz', dot: 'var(--clay)' },
-  { type: 'Rest', label: 'İstirahət', dot: 'var(--c400)' },
-  { type: 'BusinessTrip', label: 'Ezamiyyət', dot: 'var(--teal)' },
+  { type: 'Permission', label: 'İcazə', dot: dayDot('permission') },
+  { type: 'Vacation', label: 'Məzuniyyət', dot: dayDot('vacation') },
+  { type: 'Sick', label: 'Xəstəlik', dot: dayDot('sick') },
+  { type: 'Unpaid', label: 'Ödənişsiz', dot: dayDot('unpaid') },
+  { type: 'Rest', label: 'İstirahət', dot: dayDot('rest') },
+  { type: 'BusinessTrip', label: 'Ezamiyyət', dot: dayDot('trip') },
 ]
 
 /** Which optional columns are on. Remembered per browser: an admin who works branch by branch turns
@@ -628,22 +629,22 @@ export function TodayPage() {
    * filter, just not a headline.
    */
   const KPIS = [
-    { key: 'incomplete', label: incompleteLabel, n: counts.incomplete, tint: isToday ? 'blue' : 'clay', Icon: IconClock },
-    { key: 'present', label: STATUS_MAP.OnTime.label, n: counts.present, tint: 'leaf', Icon: IconCheck },
-    { key: 'absent', label: STATUS_MAP.Absent.label, n: counts.absent, tint: 'clay', Icon: IconUserX },
-    { key: 'dayOff', label: 'Həftəlik istirahət', n: counts.dayOff, tint: 'purple', Icon: IconCalendar },
+    { key: 'incomplete', label: incompleteLabel, n: counts.incomplete, tint: isToday ? DAY_TONE.atWork : 'clay', Icon: IconClock },
+    { key: 'present', label: STATUS_MAP.OnTime.label, n: counts.present, tint: DAY_TONE.done, Icon: IconCheck },
+    { key: 'absent', label: STATUS_MAP.Absent.label, n: counts.absent, tint: DAY_TONE.absent, Icon: IconUserX },
+    { key: 'dayOff', label: 'Həftəlik istirahət', n: counts.dayOff, tint: DAY_TONE.dayOff, Icon: IconCalendar },
   ]
 
   const MINOR = [
-    { key: 'pending', label: STATUS_MAP.Pending.label, n: counts.pending, dot: 'var(--c400)' },
-    { key: 'onboarding', label: STATUS_MAP.Onboarding.label, n: counts.onboarding, dot: 'var(--c400)' },
-    { key: 'onLeave', label: STATUS_MAP.OnLeave.label, n: counts.onLeave, dot: 'var(--purple)' },
-    { key: 'permission', label: STATUS_MAP.Permission.label, n: counts.permission, dot: 'var(--amber)' },
-    { key: 'sick', label: 'Xəstəlik', n: counts.sick, dot: 'var(--blue)' },
-    { key: 'trip', label: 'Ezamiyyət', n: counts.trip, dot: 'var(--teal)' },
-    { key: 'unpaid', label: 'Ödənişsiz', n: counts.unpaid, dot: 'var(--clay)' },
-    { key: 'rest', label: 'İstirahət (təyin edilmiş)', n: counts.rest, dot: 'var(--c400)' },
-    { key: 'flexNoScan', label: 'Sərbəst qrafik, giriş yoxdur', n: counts.flexNoScan, dot: 'var(--c400)' },
+    { key: 'pending', label: STATUS_MAP.Pending.label, n: counts.pending, dot: dayDot('pending') },
+    { key: 'onboarding', label: STATUS_MAP.Onboarding.label, n: counts.onboarding, dot: dayDot('onboarding') },
+    { key: 'onLeave', label: STATUS_MAP.OnLeave.label, n: counts.onLeave, dot: dayDot('vacation') },
+    { key: 'permission', label: STATUS_MAP.Permission.label, n: counts.permission, dot: dayDot('permission') },
+    { key: 'sick', label: 'Xəstəlik', n: counts.sick, dot: dayDot('sick') },
+    { key: 'trip', label: 'Ezamiyyət', n: counts.trip, dot: dayDot('trip') },
+    { key: 'unpaid', label: 'Ödənişsiz', n: counts.unpaid, dot: dayDot('unpaid') },
+    { key: 'rest', label: 'İstirahət (təyin edilmiş)', n: counts.rest, dot: dayDot('rest') },
+    { key: 'flexNoScan', label: 'Sərbəst qrafik, giriş yoxdur', n: counts.flexNoScan, dot: dayDot('flexNoScan') },
   ]
   // Inline: the ones that happened today, up to four. A status with nobody in it is still reachable —
   // it is behind «Digər statuslar», so a filter never disappears, it only stops taking up a row.
@@ -804,7 +805,7 @@ export function TodayPage() {
                     <IconX />
                   </button>
                 )
-                : <span className="att-kbd">⌘K</span>}
+                : <span className="att-kbd">{keyHint('K')}</span>}
             </span>
           </div>
         </div>
@@ -1095,7 +1096,7 @@ export function TodayPage() {
             {reasonRow.leaveId && (
               <button
                 className="reason-pop-item"
-                style={{ color: 'var(--clay)' }}
+                style={{ color: 'var(--bad-t)' }}
                 onClick={() => void removeLeave(reasonRow.employeeId, reasonRow.leaveId!)}
               >
                 <span className="reason-dot" style={{ background: 'var(--clay)' }} />
@@ -1106,7 +1107,7 @@ export function TodayPage() {
             {!reasonRow.leaveId && !reasonRow.absenceMarkedBy && reasonRow.status !== 'Absent' && (
               <button
                 className="reason-pop-item"
-                style={{ color: 'var(--clay)' }}
+                style={{ color: 'var(--bad-t)' }}
                 onClick={() => void markDayAbsent(reasonRow.employeeId)}
               >
                 <span className="reason-dot" style={{ background: 'var(--clay)' }} />
@@ -1272,7 +1273,7 @@ export function ExportDialog({
                     concludes the switch is broken rather than that the field is unfilled. */}
                 {!hasPaper && (
                   <>
-                    {' '}<b style={{ color: '#b45309' }}>Bu lövhədə hələ heç kimin «sənəd üzrə ərazi»si
+                    {' '}<b style={{ color: 'var(--warn-t)' }}>Bu lövhədə hələ heç kimin «sənəd üzrə ərazi»si
                     yazılmayıb</b> — ona görə fayl faktiki ilə eyni çıxacaq.
                   </>
                 )}

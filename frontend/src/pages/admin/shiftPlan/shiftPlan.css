@@ -10,7 +10,7 @@
 .sp-select,.sp-input{font:inherit;font-size:13px;color:var(--c900);background:var(--white);border:1px solid var(--c200);border-radius:10px;min-height:36px;padding:7px 10px}
 .sp-select:focus-visible,.sp-input:focus-visible{outline:2px solid var(--leaf);outline-offset:1px;border-color:var(--leaf)}
 .sp-bar .sp-select{min-width:180px;font-weight:700}
-.sp-search{position:relative;flex:1 1 180px;max-width:280px}
+.sp-search{position:relative;flex:1 1 100px;max-width:280px}
 .sp-search svg{position:absolute;left:10px;width:15px;height:15px;color:var(--c400);pointer-events:none}
 .sp-search input{width:100%;font:inherit;font-size:13px;border:1px solid var(--c200);border-radius:10px;min-height:36px;padding:7px 10px 7px 32px;background:var(--white);color:var(--c900)}
 .sp-search input:focus-visible{outline:2px solid var(--leaf);outline-offset:1px}
@@ -29,7 +29,8 @@
 .sp-table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .sp-table th,.sp-table td{border-bottom:1px solid var(--c100);text-align:left;vertical-align:middle}
 .sp-table thead th{position:sticky;top:0;z-index:2;background:var(--white);font-size:11px;font-weight:700;color:var(--c500);padding:8px 6px;border-bottom:1px solid var(--c200)}
-.sp-check{width:40px;padding:0 0 0 14px!important}
+/* Never narrower: the name beside it is pinned at 40px, and would cover the edge of the first day. */
+.sp-check{width:40px;min-width:40px;padding:0 0 0 14px!important}
 .sp-check input{width:16px;height:16px;accent-color:var(--leaf);cursor:pointer}
 .sp-person{padding:8px 10px;font-weight:400;min-width:170px;max-width:220px}
 .sp-name{display:block;font-weight:700;color:var(--c900);font-size:13px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -220,6 +221,6 @@
   .sp-daytable tr > th, .sp-daytable tr > td{padding:0;border:0}
   .sp-daytable thead th:nth-child(3), .sp-daytable .sp-actual{display:none}
   .sp-daytable tbody td:nth-child(3){grid-column:2;padding-top:6px}
-  .sp-daytable .sp-person{min-width:0}
+  .sp-daytable :is(.sp-check,.sp-person){min-width:0}
   .sp-daytable .sp-shiftselect{max-width:none}
 }

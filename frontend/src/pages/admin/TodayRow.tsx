@@ -69,7 +69,7 @@ function PlaceTags({ accuracy, mock }: { accuracy?: number | null; mock?: boolea
         <span
           className="tag"
           title="Android tətbiqi telefonda saxta məkan proqramı tapıb — göstərilən yer saxta ola bilər. Skan bloklanmayıb: selfiyə və vaxta baxın."
-          style={{ marginLeft: 6, background: 'var(--clay-bg, #FDECEA)', color: 'var(--clay, #B91C1C)' }}
+          style={{ marginLeft: 6, background: 'var(--clay-bg, #FDECEA)', color: 'var(--bad-t)' }}
         >
           ⚠ saxta GPS
         </span>
@@ -78,7 +78,7 @@ function PlaceTags({ accuracy, mock }: { accuracy?: number | null; mock?: boolea
         <span
           className="tag"
           title={`Telefonun GPS-i kobud idi (±${accuracy} m): işçi filialdan bu qədər aralıda ola bilərdi. Skan bloklanmayıb.`}
-          style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--amber)' }}
+          style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--warn-t)' }}
         >
           📡 kobud GPS ±{accuracy} m
         </span>
@@ -194,7 +194,7 @@ function Row({
         {r.absenceMarkedBy && <span className="tbl-by" title={`Qayıbı yazan: ${r.absenceMarkedBy}`}>✋</span>}
         {/* This giriş-çıxış was entered/changed by hand, not scanned — attribute it. */}
         {r.manualBy && (
-          <div style={{ fontSize: 11, marginTop: 4, color: 'var(--amber)' }}>
+          <div style={{ fontSize: 11, marginTop: 4, color: 'var(--warn-t)' }}>
             Əl ilə daxil edilib · {r.manualBy}
           </div>
         )}
@@ -212,7 +212,7 @@ function Row({
           <span
             className="tag"
             title="Sahə ziyarəti — GPS ilə"
-            style={{ marginLeft: 6, background: 'var(--leaf-bg)', color: 'var(--leaf-d)' }}
+            style={{ marginLeft: 6, background: 'var(--ok-bg)', color: 'var(--ok-t)' }}
           >
             📍 sahə
           </span>
@@ -221,7 +221,7 @@ function Row({
           <span
             className="tag"
             title="Oflayn qeydə alınıb — vaxt telefonun saatı ilədir"
-            style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--amber)' }}
+            style={{ marginLeft: 6, background: 'var(--amber-bg)', color: 'var(--warn-t)' }}
           >
             📴 oflayn
           </span>
@@ -231,13 +231,13 @@ function Row({
           <span
             className="tag"
             title="Bu günü işçi özü düzəldib — şirkətdə başqa düzəliş edən yox idi. Səbəb və əvvəlki vaxtlar «Öz düzəlişləri»ndədir."
-            style={{ marginLeft: 6, background: 'var(--clay-bg, #FDECEA)', color: 'var(--clay, #B91C1C)' }}
+            style={{ marginLeft: 6, background: 'var(--clay-bg, #FDECEA)', color: 'var(--bad-t)' }}
           >
             öz düzəlişi
           </span>
         )}
         {r.lateArrivalReason && (
-          <div style={{ fontSize: 11, color: 'var(--amber)', fontWeight: 600, marginTop: 2 }}>
+          <div style={{ fontSize: 11, color: 'var(--warn-t)', fontWeight: 600, marginTop: 2 }}>
             Gec: {r.lateArrivalReason}
           </div>
         )}

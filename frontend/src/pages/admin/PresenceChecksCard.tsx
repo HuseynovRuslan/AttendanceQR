@@ -9,9 +9,9 @@ import { presenceDistance, presenceResultLabel, presenceWeekLine } from '../../l
 import { IconCheck, IconX } from '../../components/icons'
 
 const TONE: Record<'ok' | 'bad' | 'muted' | 'warn', { color: string; background: string }> = {
-  ok: { color: 'var(--leaf-d)', background: 'var(--leaf-bg)' },
-  bad: { color: 'var(--clay)', background: 'var(--clay-bg)' },
-  warn: { color: 'var(--amber)', background: 'var(--amber-bg)' },
+  ok: { color: 'var(--ok-t)', background: 'var(--ok-bg)' },
+  bad: { color: 'var(--bad-t)', background: 'var(--clay-bg)' },
+  warn: { color: 'var(--warn-t)', background: 'var(--amber-bg)' },
   muted: { color: 'var(--c600)', background: 'var(--c100)' },
 }
 
@@ -100,7 +100,7 @@ export function PresenceChecksCard({ employeeId }: { employeeId: string }) {
           {view.on ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
               <div style={{ flex: 1, minWidth: 220, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <IconCheck style={{ width: 15, height: 15, flexShrink: 0, color: 'var(--leaf-d)' }} />
+                <IconCheck style={{ width: 15, height: 15, flexShrink: 0, color: 'var(--ok-t)' }} />
                 <span>
                   <b>{view.untilUtc ? fmtFullDateTime(view.untilUtc) : ''}</b>-dək açıqdır
                   {view.setByName && <span className="muted"> · {view.setByName} açıb</span>}

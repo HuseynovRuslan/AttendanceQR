@@ -624,7 +624,7 @@ export function EquipmentPage() {
                   {/* Not cut to fit on the server: this is the kit somebody orders against, and a description
                       cut mid-sentence is a wrong count nobody notices. The line keeps what it had until the
                       file is fixed and uploaded again. */}
-                  <div style={{ marginTop: 6, color: 'var(--clay)' }}>
+                  <div style={{ marginTop: 6, color: 'var(--bad-t)' }}>
                     {imported.tooLong!.length} sətir idxal olunmadı — xanadakı mətn sütuna sığmır. Faylda qısaldıb
                     yenidən yükləyin:
                   </div>

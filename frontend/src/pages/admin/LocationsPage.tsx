@@ -333,7 +333,7 @@ export function LocationsPage() {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
-        <div className="card-title" style={{ marginBottom: 0 }}>Filiallar</div>
+        <div className="card-title" style={{ marginBottom: 0 }}>{rows.length > 0 && `${rows.length} filial`}</div>
         {/* Adding a branch is 5 ₼ a month on the customer's bill, so it belongs to whoever pays it.
             A manager edits the branches they already have — which is the half they actually know. */}
         {!isManager && (
@@ -405,7 +405,7 @@ export function LocationsPage() {
           {linkNote && (
             <p
               className="muted"
-              style={{ fontSize: 12, marginTop: 6, color: linkNote.kind === 'ok' ? 'var(--leaf-d)' : 'var(--clay)' }}
+              style={{ fontSize: 12, marginTop: 6, color: linkNote.kind === 'ok' ? 'var(--ok-t)' : 'var(--bad-t)' }}
             >
               {linkNote.text}
             </p>
@@ -678,7 +678,7 @@ export function LocationsPage() {
               <th>Koordinat</th>
               <th className="num">Radius</th>
               <th>Növbə</th>
-              <th className="num">Gecikmə</th>
+              <th className="num">Gecikmə həddi</th>
               <th>Status</th>
               <th style={{ textAlign: 'right' }}>Əməliyyat</th>
             </tr>

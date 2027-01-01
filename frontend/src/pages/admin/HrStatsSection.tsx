@@ -3,13 +3,14 @@ import { getHrStats, type HrStatsEmployee, type HrStatsLocation, type HrStatsRep
 import { EmployeeLink } from '../../components/EmployeeLink'
 import { matchesSearch } from '../../lib/searchFold'
 import { formatPercent } from '../../lib/numberFormat'
+import { DAY_TONE } from './dayTones'
 import {
   IconAlarmClock, IconAlert, IconCalendarCheck, IconChart, IconCheck, IconChevronLeft, IconChevronRight,
   IconMapPin, IconSearch, IconThermometer, IconTrophy, IconUsers, IconUserX, IconX,
 } from '../../components/icons'
 
 /**
- * «İşçi Statistikaları» — the leadership section of the dashboard.
+ * «İşçi statistikaları» — the leadership section of the dashboard.
  *
  * Every number comes from /api/reports/hr-stats: the period from finished days (the same stored days the
  * tabel and the reports read), today from the live computation. The five category cards and the «Bu gün»
@@ -53,11 +54,11 @@ const byName = (a: HrStatsEmployee, b: HrStatsEmployee) => a.name.localeCompare(
 const smooth = (): ScrollBehavior => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')
 
 const TODAY: Record<string, { label: string; tone: Tone }> = {
-  present: { label: 'İşdə', tone: 'teal' },
+  present: { label: 'İşdə', tone: DAY_TONE.atWork },
   late: { label: 'Gecikib', tone: 'amber' },
-  permission: { label: 'İcazəli', tone: 'blue' },
-  sick: { label: 'Xəstəlik', tone: 'purple' },
-  leave: { label: 'Məzuniyyət', tone: 'slate' },
+  permission: { label: 'İcazəli', tone: DAY_TONE.permission },
+  sick: { label: 'Xəstəlik', tone: DAY_TONE.sick },
+  leave: { label: 'Məzuniyyət', tone: DAY_TONE.vacation },
   absent: { label: 'Hələ gəlməyib', tone: 'clay' },
   // Start + late grace not passed yet (the server's PendingRule) — not an absence.
   pending: { label: 'Gözlənilir', tone: 'slate' },
@@ -303,7 +304,7 @@ export function HrStatsSection() {
     <section className="hrs" aria-labelledby="hrs-title">
       <div className="hrs-head">
         <div>
-          <h2 id="hrs-title" className="hrs-title">İşçi Statistikaları</h2>
+          <h2 id="hrs-title" className="hrs-title">İşçi statistikaları</h2>
           <p className="hrs-sub">
             {report ? (
               <>

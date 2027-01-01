@@ -365,7 +365,7 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
               <div className="muted" style={{ fontSize: 12 }}>İnternetsiz qeyd olunub, göndərilmə vaxtı: {fmtDateTime(v.receivedAtUtc)}</div>
             )}
             {v.clockAdjusted && (
-              <div style={{ fontSize: 12, color: 'var(--clay)' }}>Telefonun saatı etibarsız idi — server vaxtı yazılıb</div>
+              <div style={{ fontSize: 12, color: 'var(--bad-t)' }}>Telefonun saatı etibarsız idi — server vaxtı yazılıb</div>
             )}
             {v.faceCheckedAtUtc && v.wasOffline && (
               <div className="muted" style={{ fontSize: 12 }}>Üz yoxlandı: {fmtTime(v.faceCheckedAtUtc)}</div>
@@ -378,7 +378,7 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
             <div className="muted" style={{ fontSize: 12 }}>
               {v.accuracyMeters != null ? `±${Math.round(v.accuracyMeters)} m` : 'dəqiqlik bilinmir'}
             </div>
-            {v.lowAccuracy && <div style={{ fontSize: 12, color: 'var(--clay)' }}>Yer dəqiq deyil</div>}
+            {v.lowAccuracy && <div style={{ fontSize: 12, color: 'var(--bad-t)' }}>Yer dəqiq deyil</div>}
           </div>
         </td>
         <td data-label="Qeyd">
@@ -391,7 +391,7 @@ function Row({ visit: v, mayManage, mayPhotos, deciding, onDecide, onClose, onDe
             <span className={`badge ${STATUS_BADGE[v.status]}`}>{STATUS_TEXT[v.status]}</span>
             {reason && v.status !== 'Verified' && <div style={{ fontSize: 12, marginTop: 4 }}>{reason}</div>}
             {/* A late send waits for a decision even with a matching face — the reason has to be on the row. */}
-            {v.syncedLate && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--clay)' }}>{LATE_SYNC_TEXT}</div>}
+            {v.syncedLate && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--bad-t)' }}>{LATE_SYNC_TEXT}</div>}
             {v.reviewedByName && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Qərar: {v.reviewedByName}</div>}
             {v.reviewNote && <div style={{ fontSize: 12, marginTop: 2 }}>«{v.reviewNote}»</div>}
           </div>

@@ -51,31 +51,25 @@ import { CompanyMark } from './menu/CompanyMark'
 import { MenuGroups, type MenuGroup } from './menu/MenuGroups'
 import { MenuLogo } from './menu/MenuLogo'
 import { useHoverGroups } from './menu/menuHover'
-import { updateMenuPrefs, useIsDesk, useMenuPrefs } from './menu/menuPrefs'
+import { updatePanelPrefs, useIsDesk, usePanelPrefs } from './panelPrefs'
 import { usePageSlide } from './menu/usePageSlide'
 import { useListEscape } from './useListEscape'
+import { useLanguage } from './lang/useLanguage'
+import { useTheme } from './useTheme'
 import './menu/menu.css'
 import './look.css'
 import './panel.css'
+import './dark.css'
 
-const PAGE_META: Record<string, { title: string; sub: string }> = {
-  // Deliberately EMPTY — see the topbar below. The dashboard writes its own «İdarəetmə paneli»
-  // heading, and the bar repeating it word for word two lines higher was the first thing anyone saw.
-  '/admin/dashboard': { title: '', sub: '' },
-  // EMPTY for the same reason as the dashboard's: the page writes its own «Bildirişlər» heading (with the way to its
-  // settings), and the bar repeating it right above was the first thing on a phone.
-  '/admin/notifications': { title: '', sub: 'İdarəetmə · bildirişlər' },
-  '/admin/tenants': { title: 'Şirkətlər', sub: 'Bütün müştərilər — yarat, söndür, aç' },
+/** The heading over a page. A page that is not here writes its own, with its buttons beside it. */
+const PAGE_HEAD: Record<string, { title: string; sub?: string }> = {
   '/admin/tasks': { title: 'Tapşırıqlar', sub: 'Komandanın ortaq görüləcək işlər siyahısı' },
-  '/admin/today': { title: 'Davamiyyət', sub: 'Gün seçin — bugün canlı, keçmiş günlərə də baxın' },
-  '/admin/reports': { title: 'Hesabatlar', sub: 'Tarix aralığı üzrə statistika' },
+  '/admin/reports': { title: 'Hesabat', sub: 'Tarix aralığı üzrə statistika' },
   '/admin/announcements': { title: 'Elanlar', sub: 'Bütün işçilərə bildiriş göndər' },
   '/admin/birthdays': { title: 'Doğum günləri', sub: 'Bu ay doğum günü olan işçilər' },
+  '/admin/vote': { title: 'Ayın işçisi', sub: 'Səsvermə və nəticələri' },
   '/admin/tabel': { title: 'Aylıq tabel', sub: 'Günlər üzrə davamiyyət cədvəli — çap və Excel' },
   '/admin/daily-report': { title: 'Rəhbərlik hesabatı', sub: 'Gündəlik davamiyyət xülasəsi Telegram-a — PDF və link' },
-  '/admin/my-leaves': { title: 'Məzuniyyət / İcazə', sub: 'Öz işçiləriniz üçün icazə və məzuniyyət' },
-  // EMPTY like the dashboard's: the page writes its own «Saatlıq icazələr» heading beside its «+ İcazə yaz».
-  '/admin/hourly-leaves': { title: '', sub: 'İdarəetmə · saatlıq icazələr' },
   '/admin/site-visits': { title: 'Ziyarət qeydləri', sub: 'İşçilərin qeyd etdiyi ziyarətlər — yer, selfi, qeyd və rəhbər qərarı' },
   '/admin/positions': { title: 'Vəzifələr', sub: 'İşçi əlavə edərkən seçilən vəzifələrin siyahısı' },
   '/admin/access': { title: 'Səlahiyyətlər', sub: 'Kimə hansı rol, harada — verilən hüquq növbəti açılışdan qüvvədədir' },
@@ -87,20 +81,14 @@ const PAGE_META: Record<string, { title: string; sub: string }> = {
   '/admin/schedules': { title: 'Növbələr', sub: 'Saatlar, iş günləri və rotasiya — bir dəfə qurulur, işçilərə təyin edilir' },
   '/admin/payroll': { title: 'Maaş', sub: 'Aylıq maaş − qayıb = ödəniləcək; Excel-ə çıxar' },
   '/admin/billing': { title: 'Abunəlik', sub: 'Paketiniz, aylıq məbləğ və ödəniş tarixçəsi' },
-  '/admin/problems': { title: 'Problemlər', sub: 'Rədd edilmiş skanlar — kim, nə vaxt, niyə' },
   '/admin/shift-mismatch': { title: 'Növbə uyğunsuzluğu', sub: 'Faktiki iş saatı təyin olunmuş növbə ilə uyuşmayan işçilər' },
   '/admin/geofence-fit': { title: 'Radius uyğunsuzluğu', sub: 'Filialda dayanıb skan vura bilməyən işçilər' },
-  '/admin/field-visits': { title: 'Sahə ziyarətləri', sub: 'Səyyar işçilər — tapşır, görülən işi və şəkli yoxla' },
-  '/admin/open-records': { title: 'Çıxışı unudulan günlər', sub: 'Giriş edib çıxış etməyən günlər' },
-  '/admin/self-corrections': { title: 'Öz düzəlişləri', sub: 'Öz gününə edilən düzəlişlər — səbəb və əvvəlki vaxtlarla' },
-  '/admin/locations': { title: 'Filiallar', sub: 'Filial əlavə et / redaktə et' },
+  '/admin/locations': { title: 'Filiallar', sub: 'Ünvan, iş saatı, radius və çap üçün QR' },
   '/admin/non-working-days': { title: 'Qeyri-iş günləri', sub: 'Bayram və istirahət günləri' },
   '/admin/leaves': { title: 'Məzuniyyət / İcazə', sub: 'Təsdiqlənmiş yoxluq qeydləri' },
-  '/admin/employees': { title: 'İşçilər', sub: 'İşçilərin idarəsi və qeydiyyatı' },
-  '/admin/bulk-invite': { title: 'Toplu əlavə', sub: 'Çoxlu işçini birdən əlavə et' },
   '/admin/device-changes': { title: 'Cihazlar', sub: 'Gözləyən tələblər və bağlı cihazlar' },
   '/admin/pin-resets': { title: 'PIN sıfırlama', sub: 'PIN-ini unudan işçilərin tələbləri' },
-  '/admin/settings': { title: 'Ayarlar', sub: 'Hesabınız, bildirişləriniz və menyu' },
+  '/admin/settings': { title: 'Ayarlar', sub: 'Hesabınız, bildirişləriniz və panelin görünüşü' },
 }
 
 const MOBILE_BREAKPOINT = 680
@@ -144,13 +132,11 @@ function AdminLayoutFrame() {
 
   // The team board is no longer allowlisted — it is tenant-scoped, so every admin and manager of the
   // company shares theirs and sees no other. The /api/tasks/access probe it used to need is gone.
-  const meta = PAGE_META[location.pathname]
-    ?? (location.pathname.endsWith('/print-qr') ? { title: 'Çap üçün QR', sub: 'Filial üçün sabit kod' }
-      : location.pathname.startsWith('/admin/employees/') ? { title: 'İşçi profili', sub: 'İşçinin tam məlumatı və əməliyyatlar' }
-      : { title: 'Panel', sub: '' })
+  const head = PAGE_HEAD[location.pathname]
+    ?? (location.pathname.endsWith('/print-qr') ? { title: 'Çap üçün QR', sub: 'Filial üçün sabit kod' } : null)
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const menu = useMenuPrefs()
+  const menu = usePanelPrefs()
   const isDesk = useIsDesk()
   const isNarrow = menu.narrow && isDesk
   const [isHelpOpen, setIsHelpOpen] = useState(false)
@@ -163,6 +149,8 @@ function AdminLayoutFrame() {
     return () => document.body.classList.remove('panel-font')
   }, [])
   useListEscape()
+  useTheme(menu.theme)
+  useLanguage(menu.lang)
 
   const sidebar = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
@@ -176,15 +164,6 @@ function AdminLayoutFrame() {
     shownPath.current = location.pathname
     if (navigationType !== 'POP') window.scrollTo(0, 0)
   }, [location.pathname, navigationType])
-
-  // The row of the open page may stand below the edge of a long menu.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const row = isNarrow ? '.has-current > .nav-group' : '.nav-item.active'
-      nav.current?.querySelector(row)?.scrollIntoView?.({ block: 'nearest' })
-    }, MENU_UNFOLD_MS)
-    return () => window.clearTimeout(timer)
-  }, [location.pathname, isNarrow, sidebarOpen])
 
   // Shelf counts for the rows that WAIT on the admin. Refetched on every navigation rather than on a
   // timer: approving a device request is itself a navigation, so the badge drops the moment the work
@@ -392,6 +371,17 @@ function AdminLayoutFrame() {
     && (p.path !== 'hourly-leaves' || hourlyLeaveOn)
     && (p.path !== 'site-visits' || siteVisitsOn))
 
+  // The row of the open page may stand below the edge of a long menu. Asked again when the number of rows changes: after a
+  // reload the person's rights arrive a little later and add rows above it.
+  const rowCount = sections.reduce((sum, section) => sum + section.links.length, laterPages.length)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const row = isNarrow ? '.has-current > .nav-group' : '.nav-item.active'
+      nav.current?.querySelector(row)?.scrollIntoView?.({ block: 'nearest' })
+    }, MENU_UNFOLD_MS)
+    return () => window.clearTimeout(timer)
+  }, [location.pathname, isNarrow, sidebarOpen, rowCount])
+
   return (
     <div className={`app${isNarrow ? ' menu-narrow' : ''}`}>
       {sidebarOpen && <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />}
@@ -404,10 +394,23 @@ function AdminLayoutFrame() {
         onPointerEnter={hover.onMenuEnter}
         onPointerLeave={hover.onMenuLeave}
       >
-        <MenuLogo />
+        <div className="menu-head">
+          <MenuLogo />
+          <button
+            type="button"
+            className="menu-toggle"
+            onClick={() => updatePanelPrefs({ narrow: !isNarrow })}
+            aria-label={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
+            title={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
+            aria-expanded={!isNarrow}
+            aria-controls="panel-menu"
+          >
+            <IconPanelLeft />
+          </button>
+        </div>
 
         <nav ref={nav} className="sidebar-nav" aria-label="Bölmələr">
-          <MenuGroups groups={sections} counts={badgeFor} isNarrow={isNarrow} folded={menu.folded} update={updateMenuPrefs} hover={hover} />
+          <MenuGroups groups={sections} counts={badgeFor} isNarrow={isNarrow} folded={menu.folded} update={updatePanelPrefs} hover={hover} />
           {laterPages.length > 0 && (
             <div className="nav-section nav-later">
               <div className="nav-section-title">Keçiddən sonra açılacaq</div>
@@ -437,7 +440,7 @@ function AdminLayoutFrame() {
 
       <main ref={main} className="main">
         <div className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <div className="topbar-company">
             <button
               className="hamburger-btn"
               onClick={() => setSidebarOpen((v) => !v)}
@@ -445,32 +448,18 @@ function AdminLayoutFrame() {
             >
               {sidebarOpen ? <IconX /> : <IconMenu />}
             </button>
-            <button
-              type="button"
-              className="menu-toggle"
-              onClick={() => updateMenuPrefs({ narrow: !isNarrow })}
-              aria-label={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
-              title={isNarrow ? 'Menyunu genişləndir' : 'Menyunu yığ'}
-              aria-expanded={!isNarrow}
-              aria-controls="panel-menu"
-            >
-              <IconPanelLeft />
-            </button>
             <CompanyMark />
-            <div style={{ minWidth: 0 }}>
-              {/* The company is named here and nowhere else (the menu has the product's logo): beside the page's sub-title,
-                  or in the place of the title where a page names itself, as the dashboard does. */}
-              <div className="topbar-title">{meta.title || company || 'Şirkət'}</div>
-              <div className="topbar-sub">
-                {/* A phone has no room for both: there the company's sign stands beside, and the words are the page's. */}
-                {meta.title && company && <span className="topbar-company">{company}{meta.sub && ' · '}</span>}
-                {meta.sub || (!meta.title && 'İdarəetmə · canlı davamiyyət')}
-              </div>
-            </div>
+            <div className="topbar-name">{company || 'Şirkət'}</div>
           </div>
           <div className="topbar-right">{hasBell && <NotificationBell actionItems={hasActionItems} />}</div>
         </div>
         <div className="content">
+          {head && (
+            <header className="page-head">
+              <h1 className="att-title">{head.title}</h1>
+              {head.sub && <div className="att-sub">{head.sub}</div>}
+            </header>
+          )}
           {/* Its own boundary: with only the app's (App.tsx), the whole panel, menu included, went blank each time a page
               was opened for the first time. */}
           <Suspense fallback={<div className="page-wait" aria-busy="true">Yüklənir…</div>}>

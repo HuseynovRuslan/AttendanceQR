@@ -7,6 +7,7 @@ import { IconWhatsApp } from '../../../components/panelIcons'
 import { canOpen } from '../../../lib/panelAccess'
 import { matchesSearch } from '../../../lib/searchFold'
 import { useModal } from '../useModal'
+import { asShown } from '../lang/useLanguage'
 import { HELP_TOPICS, type HelpTopic } from './helpTopics'
 import { whatsAppLink } from './support'
 import './help.css'
@@ -21,7 +22,7 @@ export function HelpDrawer({ onClose }: { onClose: () => void }) {
   const { access } = useAccess()
   const [search, setSearch] = useState('')
   const drawer = useModal<HTMLElement>(onClose)
-  const found = HELP_TOPICS.filter(({ page, question, steps }) => canOpen(page, role, access) && matchesSearch(search, question, ...steps))
+  const found = HELP_TOPICS.filter(({ page, question, steps }) => canOpen(page, role, access) && matchesSearch(search, ...[question, ...steps].flatMap((text) => [text, asShown(text)])))
 
   return (
     <>

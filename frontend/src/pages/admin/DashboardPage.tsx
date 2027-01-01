@@ -15,6 +15,7 @@ import { IconAlert, IconBuilding, IconCheck, IconClock, IconMapPin, IconPhone, I
 import { faceIsFlagged } from '../../components/FaceFlagBadge'
 import { bucketOf, countToday, type TodayBucket } from './todayCounts'
 import { fmtTime } from '../../lib/format'
+import { DAY_TONE, type DayTone } from './dayTones'
 import { matchesSearch } from '../../lib/searchFold'
 import { HrStatsSection } from './HrStatsSection'
 
@@ -119,7 +120,7 @@ function RateRing({ pct }: { pct: number }) {
   const R = 26
   const C = 2 * Math.PI * R
   // Below half the day is going badly and the ring should say so without anyone reading the label.
-  const stroke = safe >= 75 ? 'var(--leaf-d)' : safe >= 50 ? '#3B82F6' : 'var(--clay)'
+  const stroke = safe >= 75 ? 'var(--ok-t)' : safe >= 50 ? '#3B82F6' : 'var(--clay)'
 
   return (
     <span className="lux-ring" role="img" aria-label={`Bugünkü iştirak ${safe}%`}>
@@ -448,7 +449,7 @@ export function DashboardPage() {
         <div className="lux-hero-main">
           <div className="lux-hero-label">İndi iş başında</div>
           <div className="lux-hero-num"><CountUp value={onDutyNow} /><span className="lux-hero-unit">nəfər</span></div>
-          <div className="lux-hero-note"><CountUp value={total} /> işçidən <CountUp value={onDutyNow} /> nəfər hazırda işdədir</div>
+          <div className="lux-hero-note"><CountUp value={total} /> <span data-words="işçidən indi">işçidən</span> <CountUp value={onDutyNow} /> nəfər hazırda işdədir</div>
         </div>
         {/* One number leads; the day's rate is the SHAPE beside it. As bare text in the corner it was
             a second figure competing with the first — as a ring it is read before it is read, and the
@@ -463,21 +464,21 @@ export function DashboardPage() {
           (rightmost); the day's live states sit between. Leave/permission/rest appear only when > 0. */}
       <section className="lux-pills lux-rise lux-d3">
         <Pill tone="slate" n={<CountUp value={total} />} label="Ümumi işçi" active={openBucket === 'total'} onClick={() => openPill('total')} />
-        <Pill tone="blue" n={<CountUp value={onDutyNow} />} label="İşdə" active={openBucket === 'in'} onClick={() => openPill('in')} />
-        <Pill tone="clay" n={<CountUp value={counts.absent} />} label="Qayıb" active={openBucket === 'absent'} onClick={() => openPill('absent')} />
-        {counts.pending > 0 && <Pill tone="slate" n={counts.pending} label="Gözlənilir" active={openBucket === 'pending'} onClick={() => openPill('pending')} />}
-        {counts.onboarding > 0 && <Pill tone="slate" n={counts.onboarding} label="Aktivləşdirməyib" active={openBucket === 'onboarding'} onClick={() => openPill('onboarding')} />}
-        {counts.sick > 0 && <Pill tone="clay" n={counts.sick} label="Xəstəlik" active={openBucket === 'sick'} onClick={() => openPill('sick')} />}
-        {counts.onLeave > 0 && <Pill tone="purple" n={counts.onLeave} label="Məzuniyyət" active={openBucket === 'vacation'} onClick={() => openPill('vacation')} />}
-        {counts.unpaid > 0 && <Pill tone="purple" n={counts.unpaid} label="Ödənişsiz" active={openBucket === 'unpaid'} onClick={() => openPill('unpaid')} />}
-        {counts.permission > 0 && <Pill tone="purple" n={counts.permission} label="İcazə" active={openBucket === 'permission'} onClick={() => openPill('permission')} />}
-        {counts.trip > 0 && <Pill tone="teal" n={counts.trip} label="Ezamiyyət" active={openBucket === 'trip'} onClick={() => openPill('trip')} />}
+        <Pill tone={DAY_TONE.atWork} n={<CountUp value={onDutyNow} />} label="İşdə" active={openBucket === 'in'} onClick={() => openPill('in')} />
+        <Pill tone={DAY_TONE.absent} n={<CountUp value={counts.absent} />} label="Qayıb" active={openBucket === 'absent'} onClick={() => openPill('absent')} />
+        {counts.pending > 0 && <Pill tone={DAY_TONE.pending} n={counts.pending} label="Gözlənilir" active={openBucket === 'pending'} onClick={() => openPill('pending')} />}
+        {counts.onboarding > 0 && <Pill tone={DAY_TONE.onboarding} n={counts.onboarding} label="Aktivləşdirməyib" active={openBucket === 'onboarding'} onClick={() => openPill('onboarding')} />}
+        {counts.sick > 0 && <Pill tone={DAY_TONE.sick} n={counts.sick} label="Xəstəlik" active={openBucket === 'sick'} onClick={() => openPill('sick')} />}
+        {counts.onLeave > 0 && <Pill tone={DAY_TONE.vacation} n={counts.onLeave} label="Məzuniyyət" active={openBucket === 'vacation'} onClick={() => openPill('vacation')} />}
+        {counts.unpaid > 0 && <Pill tone={DAY_TONE.unpaid} n={counts.unpaid} label="Ödənişsiz" active={openBucket === 'unpaid'} onClick={() => openPill('unpaid')} />}
+        {counts.permission > 0 && <Pill tone={DAY_TONE.permission} n={counts.permission} label="İcazə" active={openBucket === 'permission'} onClick={() => openPill('permission')} />}
+        {counts.trip > 0 && <Pill tone={DAY_TONE.trip} n={counts.trip} label="Ezamiyyət" active={openBucket === 'trip'} onClick={() => openPill('trip')} />}
         {/* The one somebody DECIDED, first and only when there is one — that is what a manager files
             the record to be able to see. The roster's own day off follows it, and says so. */}
-        {counts.rest > 0 && <Pill tone="purple" n={counts.rest} label="İstirahət (təyin edilmiş)" active={openBucket === 'rest'} onClick={() => openPill('rest')} />}
-        {counts.dayOff > 0 && <Pill tone="purple" n={counts.dayOff} label="Həftəlik istirahət" active={openBucket === 'dayOff'} onClick={() => openPill('dayOff')} />}
-        {counts.flexNoScan > 0 && <Pill tone="purple" n={counts.flexNoScan} label="Sərbəst qrafik, giriş yoxdur" active={openBucket === 'flexNoScan'} onClick={() => openPill('flexNoScan')} />}
-        <Pill tone="leaf" n={<CountUp value={counts.present} />} label="Tamamlayıb" active={openBucket === 'done'} onClick={() => openPill('done')} />
+        {counts.rest > 0 && <Pill tone={DAY_TONE.rest} n={counts.rest} label="İstirahət (təyin edilmiş)" active={openBucket === 'rest'} onClick={() => openPill('rest')} />}
+        {counts.dayOff > 0 && <Pill tone={DAY_TONE.dayOff} n={counts.dayOff} label="Həftəlik istirahət" active={openBucket === 'dayOff'} onClick={() => openPill('dayOff')} />}
+        {counts.flexNoScan > 0 && <Pill tone={DAY_TONE.flexNoScan} n={counts.flexNoScan} label="Sərbəst qrafik, giriş yoxdur" active={openBucket === 'flexNoScan'} onClick={() => openPill('flexNoScan')} />}
+        <Pill tone={DAY_TONE.done} n={<CountUp value={counts.present} />} label="Tamamlayıb" active={openBucket === 'done'} onClick={() => openPill('done')} />
       </section>
 
       {/* Tapping a pill opens the matching employee list right here. */}
@@ -566,7 +567,7 @@ export function DashboardPage() {
             <div className="lux-feed">
               {shownActivity.map((e, i) => (
                 <div key={e.id} className={`lux-feed-row${i === 0 ? ' is-new' : ''}`}>
-                  <span className="lux-feed-dot" style={{ background: e.type === 'in' ? 'var(--leaf)' : 'var(--blue)' }} />
+                  <span className="lux-feed-dot" style={{ background: e.type === 'in' ? 'var(--ok-t)' : 'var(--blue)' }} />
                   <span className="lux-feed-nm"><EmployeeLink id={e.empId} name={e.name} /></span>
                   <span className="muted lux-feed-a">
                     {e.visitId ? '📍 ' : ''}{e.type === 'in' ? 'giriş' : 'çıxış'} ·{' '}
@@ -720,7 +721,7 @@ export function DashboardPage() {
 }
 
 function Pill({ tone, n, label, active, onClick }:
-  { tone: string; n: ReactNode; label: string; active?: boolean; onClick?: () => void }) {
+  { tone: DayTone; n: ReactNode; label: string; active?: boolean; onClick?: () => void }) {
   return (
     <button className={`lux-pill ${tone}${active ? ' active' : ''}${onClick ? '' : ' static'}`} onClick={onClick} disabled={!onClick}>
       <span className="lux-pill-n">{n}</span>

@@ -285,7 +285,7 @@ export function AnnouncementsPage() {
                           {a.audience === 'Selected' && ` (${a.recipientCount})`}
                         </span>
                         {scheduledFuture && (
-                          <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--amber)' }}>
+                          <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--warn-t)' }}>
                             🕒 {fmtFullDateTime(a.scheduledForUtc!)}
                           </span>
                         )}

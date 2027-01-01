@@ -107,7 +107,7 @@ export function PayrollPage() {
           </button>
           <button className="btn" onClick={onExport} disabled={exporting || !report}>
             <IconDownload />
-            {exporting ? 'Hazırlanır…' : 'Excel export'}
+            {exporting ? 'Hazırlanır…' : 'Excel-ə çıxar'}
           </button>
         </div>
         <p style={{ fontSize: 12, color: 'var(--c500)', marginTop: 10, marginBottom: 0 }}>
@@ -171,7 +171,7 @@ export function PayrollPage() {
                   <td data-label="Aylıq maaş" className="num mono">{azn(r.monthlySalary)}</td>
                   <td data-label="İş günü" className="num mono">{r.scheduledDays}</td>
                   <td data-label="Gəlib" className="num mono">{r.workDays}</td>
-                  <td data-label="Qayıb" className="num mono" style={{ color: r.absentDays > 0 ? 'var(--clay)' : undefined }}>
+                  <td data-label="Qayıb" className="num mono" style={{ color: r.absentDays > 0 ? 'var(--bad-t)' : undefined }}>
                     {r.absentDays}
                   </td>
                   <td data-label="Məzuniyyət" className="num mono">{r.vacationDays ?? r.leaveDays}</td>
@@ -180,14 +180,14 @@ export function PayrollPage() {
                   <td data-label="İstirahət" className="num mono">{r.restDays ?? 0}</td>
                   <td data-label="Ezamiyyət" className="num mono">{r.tripDays}</td>
                   <td data-label="İcazə" className="num mono">{r.permissionDays}</td>
-                  <td data-label="Çıxılan" className="num mono" style={{ color: r.deduction > 0 ? 'var(--clay)' : undefined }}>
+                  <td data-label="Çıxılan" className="num mono" style={{ color: r.deduction > 0 ? 'var(--bad-t)' : undefined }}>
                     {r.monthlySalary == null ? '—' : azn(r.deduction)}
                   </td>
-                  <td data-label="Ödəniləcək" className="num mono" style={{ fontWeight: 700, color: 'var(--c900)' }}>
+                  <td data-label="Ödəniləcək" className="num mono pay-sum" style={{ fontWeight: 700, color: 'var(--c900)' }}>
                     {r.monthlySalary == null ? '—' : azn(r.payable)}
                   </td>
                   {hasSelf && (
-                    <td data-label="Öz düzəlişi" className="num mono" style={{ color: r.selfCorrectedDays ? 'var(--clay)' : undefined }}>
+                    <td data-label="Öz düzəlişi" className="num mono" style={{ color: r.selfCorrectedDays ? 'var(--bad-t)' : undefined }}>
                       {r.selfCorrectedDays || ''}
                     </td>
                   )}

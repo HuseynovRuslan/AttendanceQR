@@ -113,7 +113,7 @@ export function ShiftMismatchPage() {
                     {HOURS(r.earliestIn)} – {HOURS(r.latestIn)}
                   </td>
                   <td data-label="Fərq">
-                    <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--amber)', fontWeight: 700 }}>
+                    <span className="tag" style={{ background: 'var(--amber-bg)', color: 'var(--warn-t)', fontWeight: 700 }}>
                       {r.worstGapHours} saat
                     </span>
                   </td>

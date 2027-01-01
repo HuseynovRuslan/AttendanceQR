@@ -1,9 +1,12 @@
 /* The admin panel's frame: its typeface, and how the menu folds and narrows. Colours and sizes of the menu are in
    theme.css, as before. The class on <body> is put there by AdminLayout and taken away with it. */
 
-body.panel-font { --app-font: 'Onest', sans-serif; }
-/* Times and sums. Digits of one width keep the columns straight, so a typeface of code is not needed for them. */
-body.panel-font .mono { font-family: var(--app-font); font-variant-numeric: tabular-nums; }
+body.panel-font { --app-font: 'Onest', 'Panel Signs', sans-serif; }
+body.panel-font .mono { font-family: var(--app-font); }
+/* Onest has digits of one width too (tabular-nums), but its «1» then stands in a hole: «1 09», «1 1 dəq». They are switched
+   off for all of the panel and kept for a clock, which would tremble without them. */
+body.panel-font { font-feature-settings: 'tnum' 0; }
+body.panel-font :is(.lux-clock, .live-clock) { font-feature-settings: normal; }
 /* The map's own style sheet asks for Helvetica. */
 body.panel-font .leaflet-container { font-family: var(--app-font); }
 
@@ -12,19 +15,34 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
 /* While the menu widens, this is what shows for a moment on the right. */
 @media screen { .app { background: var(--sand); } }
 
-/* ── The product's logo at the top ────────────────────────────────────────────────────────────── */
+/* ── The top: the product's logo, and the button that folds the menu ──────────────────────────── */
+.menu-head { position: relative; flex: none; }
 .sidebar .sidebar-logo { display: block; padding: 18px 18px 14px; color: inherit; text-decoration: none; }
 .sidebar .sidebar-logo:focus-visible { outline: 2px solid var(--leaf); outline-offset: -4px; border-radius: 12px; }
-.menu-logo { display: block; width: 100px; height: 30px; transform-origin: left center; }
+/* max-width: theme.css lets no picture be wider than its box, and the box of the narrow menu would squeeze the logo. */
+.menu-logo { display: block; width: 100px; max-width: none; height: 30px; transform-origin: left center; }
 .sidebar .logo-text { display: block; }
 .sidebar .logo-text .t2 { display: block; margin-top: 5px; }
 
+.menu-toggle { position: absolute; top: 15px; right: 12px; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--c400); cursor: pointer; }
+.menu-toggle:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.menu-toggle:focus-visible { outline: 2px solid var(--leaf); outline-offset: -2px; }
+.menu-toggle svg { width: 18px; height: 18px; }
+/* On a phone the menu is a drawer: the button in the bar over the page opens it. */
+@media (max-width: 680px) { .menu-toggle { display: none; } }
+
 /* ── Rows ─────────────────────────────────────────────────────────────────────────────────────── */
 .sidebar .nav-item { min-height: 36px; }
+/* The open page's row stops a little before the edge, so it is seen that the menu goes on. */
+.sidebar-nav :is(.nav-item, .nav-group) { scroll-margin-block: 20px; }
 .sidebar .nav-item svg, .nav-flyout .nav-item svg { flex: none; }
 .sidebar-nav { overflow-x: hidden; }
 .sidebar .role-name, .sidebar .role-area, .sidebar-footer .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar :is(.nav-item, .nav-group):focus-visible, .nav-flyout .nav-item:focus-visible { outline: 2px solid var(--leaf); outline-offset: -2px; }
+
+/* The company's colour is often too dark for words on a black menu, so it is lightened there. */
+.sidebar .nav-item.active, .nav-flyout .nav-item.active, .menu-narrow .has-current > .nav-group { color: color-mix(in srgb, var(--leaf) 55%, #fff); }
+.sidebar .nav-item.active svg, .nav-flyout .nav-item.active svg { color: inherit; }
 
 /* ── Groups ───────────────────────────────────────────────────────────────────────────────────── */
 .nav-group { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--c400); font: inherit; text-align: left; cursor: pointer; }
@@ -52,13 +70,6 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
 .account .role-area { font-weight: 500; }
 .account .role-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
 
-/* ── The button for the width ─────────────────────────────────────────────────────────────────── */
-.menu-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--c500); cursor: pointer; }
-.menu-toggle:hover { background: var(--c100); color: var(--c900); }
-.menu-toggle:focus-visible { outline: 2px solid var(--leaf-d); outline-offset: 0; }
-.menu-toggle svg { width: 18px; height: 18px; }
-@media (max-width: 680px) { .menu-toggle { display: none; } }
-
 /* ── The narrow menu: the same menu, only icons. A group's rows stand in a list beside its icon ─ */
 @media (min-width: 681px) {
   .app.menu-narrow { --menu-w: var(--menu-narrow); }
@@ -73,8 +84,11 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
   .menu-narrow .sidebar .nav-section + .nav-section { margin-top: 4px; padding-top: 0; border-color: transparent; }
   .menu-narrow .sidebar .nav-top + .nav-section { margin-top: 10px; padding-top: 10px; border-color: rgba(255, 255, 255, .07); }
   .menu-narrow .nav-later { display: none; }
-  .menu-narrow .menu-logo { transform: translateX(-7px) scale(.5); }
-  .menu-narrow .has-current > .nav-group { background: color-mix(in srgb, var(--leaf) 15%, transparent); color: var(--leaf); }
+  /* The logo above, the button under it, both in the middle. The head keeps its height, so no row of the menu moves. */
+  .menu-narrow .menu-logo { transform: translate(-7px, -9px) scale(.5); }
+  .menu-narrow .menu-toggle { right: calc((var(--menu-narrow) - 36px) / 2); transform: translateY(26px); }
+  .menu-narrow .sidebar-footer { padding-inline: 8px; }
+  .menu-narrow .has-current > .nav-group { background: color-mix(in srgb, var(--leaf) 15%, transparent); }
   .menu-narrow .has-current > .nav-group::before { content: ''; position: absolute; top: 7px; bottom: 7px; left: 0; width: 3px; border-radius: 2px; background: var(--leaf); }
   .menu-narrow .has-current > .nav-group .nav-group-icon { opacity: 1; }
 }
@@ -111,8 +125,13 @@ body.panel-font .leaflet-container { font-family: var(--app-font); }
   .nav-rows { transition: min-width 0s var(--menu-glide); }
   .menu-narrow .nav-rows { transition: none; }
   .menu-logo { transition: transform var(--menu-glide) var(--menu-soft); }
+  .menu-toggle { transition: background .15s, color .15s, right var(--menu-glide) var(--menu-soft), transform var(--menu-glide) var(--menu-soft); }
   .nav-dot { animation: nav-dot-in 200ms 160ms var(--menu-soft) backwards; }
 }
+
+/* The panel opens in the chosen language at once, never in Azerbaijani first: lang/useLanguage.ts. */
+.panel-wait .app { visibility: hidden; }
+
 @keyframes nav-row-in { from { opacity: 0; transform: translateX(-10px); } }
 @keyframes nav-flyout-in { from { opacity: 0; transform: translateX(-10px); } }
 @keyframes nav-flyout-up { from { opacity: 0; transform: translateY(8px); } }

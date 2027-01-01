@@ -115,7 +115,7 @@ export function MissedCheckoutPage() {
                   <td data-label="">
                     {mayCorrect && <>
                     <button
-                      className="btn btn-sm btn-primary"
+                      className="btn btn-sm btn-go"
                       disabled={busyId === r.id}
                       onClick={() => act(r, 'approve')}
                       style={{ marginRight: 6 }}

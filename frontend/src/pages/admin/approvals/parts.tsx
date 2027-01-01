@@ -76,7 +76,7 @@ export function RouteLine({ stops }: { stops: RouteStop[] }) {
 export function ErrorState({ what, message, onRetry }: { what: string; message: string; onRetry: () => void }) {
   return (
     <div className="apx-state" role="alert">
-      <IconAlert width={22} height={22} style={{ color: 'var(--clay)' }} />
+      <IconAlert width={22} height={22} style={{ color: 'var(--bad-t)' }} />
       <h3>{what} yüklənmədi</h3>
       <p>{message}</p>
       <button type="button" className="apx-btn apx-btn-sm" onClick={onRetry}>
